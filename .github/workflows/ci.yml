@@ -21,3 +21,13 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build
+  docker:
+    # Guards the demo path: compose file must validate and every Dockerfile
+    # must build from a clean checkout (the company-server demo depends on it).
+    runs-on: ubuntu-latest
+    env:
+      PROVIDER_MODE: fake
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose config --quiet
+      - run: docker compose build api worker web
