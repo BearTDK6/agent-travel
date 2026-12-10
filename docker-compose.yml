@@ -1,0 +1,115 @@
+# Full demo stack: `docker compose up --build` then open http://localhost:3000
+# Defaults below are safe for an internal demo only — override via .env for
+# any real deployment. No real secrets, provider is always fake in demo.
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-ota}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ota}
+      POSTGRES_DB: ${POSTGRES_DB:-ota_dev}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-ota} -d $${POSTGRES_DB:-ota_dev}"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    networks: [data]
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "127.0.0.1:6379:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    networks: [data]
+
+  mongo:
+    image: mongo:7
+    ports:
+      - "127.0.0.1:27017:27017"
+    volumes:
+      - mongo-data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping')"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    networks: [data]
+
+  api:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    environment:
+      NODE_ENV: production
+      API_PORT: 3001
+      PROVIDER_MODE: ${PROVIDER_MODE:-fake}
+      DATABASE_URL: postgres://${POSTGRES_USER:-ota}:${POSTGRES_PASSWORD:-ota}@postgres:5432/${POSTGRES_DB:-ota_dev}
+      REDIS_URL: redis://redis:6379
+      MONGO_URL: mongodb://mongo:27017/ota_dev
+      SESSION_SECRET: ${SESSION_SECRET:-demo-local-only-change-me}
+    command: ["sh", "-c", "node dist/migrate.js && node dist/index.js"]
+    ports:
+      - "127.0.0.1:3001:3001"
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      mongo: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+    networks: [data]
+    restart: unless-stopped
+
+  worker:
+    build:
+      context: .
+      dockerfile: apps/worker/Dockerfile
+    environment:
+      NODE_ENV: production
+      PROVIDER_MODE: ${PROVIDER_MODE:-fake}
+      DATABASE_URL: postgres://${POSTGRES_USER:-ota}:${POSTGRES_PASSWORD:-ota}@postgres:5432/${POSTGRES_DB:-ota_dev}
+      REDIS_URL: redis://redis:6379
+      MONGO_URL: mongodb://mongo:27017/ota_dev
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      mongo: { condition: service_healthy }
+      api: { condition: service_healthy }
+    networks: [data]
+    restart: unless-stopped
+
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+    ports:
+      - "${WEB_PORT:-3000}:80"
+    depends_on:
+      api: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    networks: [data]
+    restart: unless-stopped
+
+volumes:
+  postgres-data:
+  redis-data:
+  mongo-data:
+networks:
+  data:
