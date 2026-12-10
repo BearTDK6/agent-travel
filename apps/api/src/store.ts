@@ -1,0 +1,478 @@
+/**
+ * Repository layer. PostgreSQL implementation is the source of truth in
+ * Docker/demo; the in-memory implementation mirrors the same semantics
+ * (idempotency, unique quote->order, unique hold command) so API tests run
+ * without a database. Both enforce: wrong session == not found (404).
+ */
+import { DEFAULT_SYSTEM_CONFIG } from "@ota/contracts";
+import type {
+  FlightOffer,
+  OrderContact,
+  OrderPassenger,
+  OrderStatus,
+  PassengerCounts,
+  Scenario,
+  SystemConfig,
+} from "@ota/contracts";
+import type { Pool, PoolClient } from "pg";
+
+export class StoreError extends Error {
+  constructor(
+    public status: number,
+    public code: string,
+    message: string,
+    public action: string,
+    public retryable: boolean,
+  ) {
+    super(message);
+  }
+}
+
+export const errNotFound = (what = "Dữ liệu") =>
+  new StoreError(404, "NOT_FOUND", `${what} không tồn tại hoặc không thuộc phiên của bạn.`, "NONE", false);
+export const errIdempotencyConflict = () =>
+  new StoreError(409, "IDEMPOTENCY_CONFLICT", "Idempotency-Key đã được dùng với nội dung khác.", "NONE", false);
+export const errQuoteExpired = () =>
+  new StoreError(410, "QUOTE_EXPIRED", "Báo giá đã hết hạn, vui lòng tìm chuyến và chọn lại giá.", "REQUOTE", false);
+
+export interface SearchRecord {
+  searchId: string;
+  sessionId: string;
+  origin: string;
+  destination: string;
+  departureDate: string;
+  passengers: PassengerCounts;
+  scenario: Scenario;
+  offers: FlightOffer[];
+}
+export interface QuoteRecord {
+  quoteId: string;
+  searchId: string;
+  sessionId: string;
+  offerId: string;
+  packageId: string;
+  status: "ACTIVE" | "PRICE_CHANGED";
+  totalPriceVnd: number;
+  previousTotalPriceVnd: number | null;
+  serviceFeeVnd: number;
+  expiresAt: string;
+  offer: FlightOffer;
+  passengers: PassengerCounts;
+  scenario: Scenario;
+}
+export interface OrderRecord {
+  orderId: string;
+  orderCode: string;
+  quoteId: string;
+  sessionId: string;
+  status: OrderStatus;
+  totalPriceVnd: number;
+  serviceFeeVnd: number;
+  holdCode: string | null;
+  holdUntil: string | null;
+  payBy: string | null;
+  passengers: OrderPassenger[];
+  contact: OrderContact;
+  offer: FlightOffer;
+  scenario: Scenario;
+  createdAt: string;
+}
+
+export interface CreateOrderInput {
+  orderId: string;
+  orderCode: string;
+  sessionId: string;
+  quoteId: string;
+  passengers: OrderPassenger[];
+  contact: OrderContact;
+  idempotencyKey: string;
+  payloadHash: string;
+}
+export interface BookOrderInput {
+  orderId: string;
+  sessionId: string;
+  commandId: string;
+  clientRef: string;
+  idempotencyKey: string;
+  payloadHash: string;
+}
+
+export interface Store {
+  getSystemConfig(): Promise<SystemConfig>;
+  createSearch(rec: SearchRecord): Promise<void>;
+  getSearch(searchId: string, sessionId: string): Promise<SearchRecord | null>;
+  hasQuoteFor(sessionId: string, searchId: string, offerId: string, packageId: string): Promise<boolean>;
+  createQuote(rec: QuoteRecord): Promise<void>;
+  getQuote(quoteId: string, sessionId: string): Promise<QuoteRecord | null>;
+  acceptQuote(quoteId: string, sessionId: string): Promise<QuoteRecord>;
+  createOrder(input: CreateOrderInput): Promise<OrderRecord>;
+  getOrder(orderId: string, sessionId: string): Promise<OrderRecord | null>;
+  bookOrder(input: BookOrderInput): Promise<OrderRecord>;
+  close(): Promise<void>;
+}
+
+function checkQuoteUsable(quote: QuoteRecord): void {
+  if (new Date(quote.expiresAt).getTime() <= Date.now()) throw errQuoteExpired();
+  if (quote.status !== "ACTIVE") {
+    throw new StoreError(
+      422,
+      "PRICE_NOT_ACCEPTED",
+      "Giá đã thay đổi, vui lòng chấp thuận giá mới trước khi tạo đơn.",
+      "ACCEPT_PRICE",
+      false,
+    );
+  }
+}
+
+/* ---------------- In-memory (tests / local without DATABASE_URL) ---------------- */
+
+export class InMemoryStore implements Store {
+  private searches = new Map<string, SearchRecord>();
+  private quotes = new Map<string, QuoteRecord>();
+  private orders = new Map<string, OrderRecord>();
+  private commands = new Map<string, { commandId: string; orderId: string; clientRef: string }>();
+  private idempotency = new Map<string, { hash: string; resourceId: string }>();
+
+  constructor(private systemConfig: SystemConfig = DEFAULT_SYSTEM_CONFIG) {}
+
+  async getSystemConfig(): Promise<SystemConfig> {
+    return this.systemConfig;
+  }
+  async createSearch(rec: SearchRecord): Promise<void> {
+    this.searches.set(rec.searchId, rec);
+  }
+  async getSearch(searchId: string, sessionId: string): Promise<SearchRecord | null> {
+    const rec = this.searches.get(searchId);
+    return rec && rec.sessionId === sessionId ? rec : null;
+  }
+  async hasQuoteFor(sessionId: string, searchId: string, offerId: string, packageId: string): Promise<boolean> {
+    return [...this.quotes.values()].some(
+      (q) => q.sessionId === sessionId && q.searchId === searchId && q.offerId === offerId && q.packageId === packageId,
+    );
+  }
+  async createQuote(rec: QuoteRecord): Promise<void> {
+    this.quotes.set(rec.quoteId, rec);
+  }
+  async getQuote(quoteId: string, sessionId: string): Promise<QuoteRecord | null> {
+    const rec = this.quotes.get(quoteId);
+    return rec && rec.sessionId === sessionId ? rec : null;
+  }
+  async acceptQuote(quoteId: string, sessionId: string): Promise<QuoteRecord> {
+    const quote = await this.getQuote(quoteId, sessionId);
+    if (!quote) throw errNotFound("Báo giá");
+    if (new Date(quote.expiresAt).getTime() <= Date.now()) throw errQuoteExpired();
+    quote.status = "ACTIVE";
+    return quote;
+  }
+  async createOrder(input: CreateOrderInput): Promise<OrderRecord> {
+    const idemKey = `${input.sessionId}|create-order|${input.idempotencyKey}`;
+    const existing = this.idempotency.get(idemKey);
+    if (existing) {
+      if (existing.hash !== input.payloadHash) throw errIdempotencyConflict();
+      const order = this.orders.get(existing.resourceId);
+      if (order) return order;
+    }
+    const quote = await this.getQuote(input.quoteId, input.sessionId);
+    if (!quote) throw errNotFound("Báo giá");
+    checkQuoteUsable(quote);
+    if ([...this.orders.values()].some((o) => o.quoteId === input.quoteId)) {
+      throw new StoreError(409, "QUOTE_ALREADY_USED", "Báo giá này đã tạo đơn, không thể tạo đơn thứ hai.", "NONE", false);
+    }
+    const order: OrderRecord = {
+      orderId: input.orderId,
+      orderCode: input.orderCode,
+      quoteId: input.quoteId,
+      sessionId: input.sessionId,
+      status: "DRAFT",
+      totalPriceVnd: quote.totalPriceVnd,
+      serviceFeeVnd: quote.serviceFeeVnd,
+      holdCode: null,
+      holdUntil: null,
+      payBy: null,
+      passengers: input.passengers,
+      contact: input.contact,
+      offer: quote.offer,
+      scenario: quote.scenario,
+      createdAt: new Date().toISOString(),
+    };
+    this.orders.set(order.orderId, order);
+    this.idempotency.set(idemKey, { hash: input.payloadHash, resourceId: order.orderId });
+    return order;
+  }
+  async getOrder(orderId: string, sessionId: string): Promise<OrderRecord | null> {
+    const rec = this.orders.get(orderId);
+    return rec && rec.sessionId === sessionId ? rec : null;
+  }
+  async bookOrder(input: BookOrderInput): Promise<OrderRecord> {
+    const order = await this.getOrder(input.orderId, input.sessionId);
+    if (!order) throw errNotFound("Đơn hàng");
+    const idemKey = `${input.sessionId}|book|${input.idempotencyKey}`;
+    const existing = this.idempotency.get(idemKey);
+    if (existing) {
+      if (existing.hash !== input.payloadHash) throw errIdempotencyConflict();
+      return order;
+    }
+    // One hold command per order: re-book in any non-DRAFT state just
+    // returns current state, never creates a second command.
+    if (order.status === "DRAFT" && !this.commands.has(order.orderId)) {
+      this.commands.set(order.orderId, { commandId: input.commandId, orderId: order.orderId, clientRef: input.clientRef });
+      order.status = "PENDING";
+    }
+    this.idempotency.set(idemKey, { hash: input.payloadHash, resourceId: order.orderId });
+    return order;
+  }
+  /** Test/inspection helper: number of hold commands created. */
+  commandCount(): number {
+    return this.commands.size;
+  }
+  async close(): Promise<void> {}
+}
+
+/* ---------------- PostgreSQL ---------------- */
+
+type Row = Record<string, unknown>;
+const iso = (v: unknown): string | null =>
+  v === null || v === undefined ? null : v instanceof Date ? v.toISOString() : new Date(String(v)).toISOString();
+
+function mapQuote(r: Row): QuoteRecord {
+  return {
+    quoteId: String(r.quote_id),
+    searchId: String(r.search_id),
+    sessionId: String(r.session_id),
+    offerId: String(r.offer_id),
+    packageId: String(r.package_id),
+    status: r.status as QuoteRecord["status"],
+    totalPriceVnd: Number(r.total_price_vnd),
+    previousTotalPriceVnd: r.previous_total_price_vnd === null ? null : Number(r.previous_total_price_vnd),
+    serviceFeeVnd: Number(r.service_fee_vnd),
+    expiresAt: iso(r.expires_at) as string,
+    offer: r.offer as FlightOffer,
+    passengers: r.passengers as PassengerCounts,
+    scenario: r.scenario as Scenario,
+  };
+}
+
+export class PgStore implements Store {
+  constructor(private pool: Pool) {}
+
+  async getSystemConfig(): Promise<SystemConfig> {
+    const { rows } = await this.pool.query(`SELECT config FROM "SystemConfig" WHERE id = 'global'`);
+    return rows[0] ? (rows[0].config as SystemConfig) : DEFAULT_SYSTEM_CONFIG;
+  }
+  async createSearch(rec: SearchRecord): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO flight_searches (search_id, session_id, origin, destination, departure_date, passengers, scenario, offers)
+       VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,$8::jsonb)`,
+      [rec.searchId, rec.sessionId, rec.origin, rec.destination, rec.departureDate,
+       JSON.stringify(rec.passengers), rec.scenario, JSON.stringify(rec.offers)],
+    );
+  }
+  async getSearch(searchId: string, sessionId: string): Promise<SearchRecord | null> {
+    const { rows } = await this.pool.query(
+      `SELECT * FROM flight_searches WHERE search_id = $1 AND session_id = $2`,
+      [searchId, sessionId],
+    );
+    if (!rows[0]) return null;
+    const r = rows[0] as Row;
+    return {
+      searchId: String(r.search_id), sessionId: String(r.session_id),
+      origin: String(r.origin), destination: String(r.destination),
+      departureDate: String(r.departure_date),
+      passengers: r.passengers as PassengerCounts,
+      scenario: r.scenario as Scenario,
+      offers: r.offers as FlightOffer[],
+    };
+  }
+  async hasQuoteFor(sessionId: string, searchId: string, offerId: string, packageId: string): Promise<boolean> {
+    const { rows } = await this.pool.query(
+      `SELECT 1 FROM quotes WHERE session_id=$1 AND search_id=$2 AND offer_id=$3 AND package_id=$4 LIMIT 1`,
+      [sessionId, searchId, offerId, packageId],
+    );
+    return rows.length > 0;
+  }
+  async createQuote(rec: QuoteRecord): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO quotes (quote_id, search_id, session_id, offer_id, package_id, status,
+         total_price_vnd, previous_total_price_vnd, service_fee_vnd, expires_at, offer, passengers, scenario)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,$12::jsonb,$13)`,
+      [rec.quoteId, rec.searchId, rec.sessionId, rec.offerId, rec.packageId, rec.status,
+       rec.totalPriceVnd, rec.previousTotalPriceVnd, rec.serviceFeeVnd, rec.expiresAt,
+       JSON.stringify(rec.offer), JSON.stringify(rec.passengers), rec.scenario],
+    );
+  }
+  async getQuote(quoteId: string, sessionId: string): Promise<QuoteRecord | null> {
+    const { rows } = await this.pool.query(
+      `SELECT * FROM quotes WHERE quote_id = $1 AND session_id = $2`, [quoteId, sessionId],
+    );
+    return rows[0] ? mapQuote(rows[0] as Row) : null;
+  }
+  async acceptQuote(quoteId: string, sessionId: string): Promise<QuoteRecord> {
+    const quote = await this.getQuote(quoteId, sessionId);
+    if (!quote) throw errNotFound("Báo giá");
+    if (new Date(quote.expiresAt).getTime() <= Date.now()) throw errQuoteExpired();
+    if (quote.status !== "ACTIVE") {
+      await this.pool.query(`UPDATE quotes SET status='ACTIVE' WHERE quote_id=$1`, [quoteId]);
+      quote.status = "ACTIVE";
+    }
+    return quote;
+  }
+
+  private async fetchOrder(client: Pool | PoolClient, orderId: string, sessionId: string): Promise<OrderRecord | null> {
+    const { rows } = await client.query(
+      `SELECT * FROM orders WHERE id = $1 AND session_id = $2`, [orderId, sessionId],
+    );
+    if (!rows[0]) return null;
+    const r = rows[0] as Row;
+    const pax = await client.query(
+      `SELECT type, first_name, last_name, date_of_birth FROM order_passengers WHERE order_id=$1 ORDER BY id`,
+      [orderId],
+    );
+    return {
+      orderId: String(r.id), orderCode: String(r.order_code), quoteId: String(r.quote_id),
+      sessionId: String(r.session_id), status: r.status as OrderStatus,
+      totalPriceVnd: Number(r.total_price_vnd), serviceFeeVnd: Number(r.service_fee_vnd),
+      holdCode: (r.hold_code as string | null) ?? null,
+      holdUntil: iso(r.hold_until), payBy: iso(r.pay_by),
+      passengers: pax.rows.map((p: Row) => ({
+        type: p.type as OrderPassenger["type"],
+        firstName: String(p.first_name), lastName: String(p.last_name),
+        dateOfBirth: String(p.date_of_birth),
+      })),
+      contact: r.contact as OrderContact,
+      offer: r.offer as FlightOffer,
+      scenario: r.scenario as Scenario,
+      createdAt: iso(r.created_at) as string,
+    };
+  }
+
+  async getOrder(orderId: string, sessionId: string): Promise<OrderRecord | null> {
+    return this.fetchOrder(this.pool, orderId, sessionId);
+  }
+
+  async createOrder(input: CreateOrderInput): Promise<OrderRecord> {
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const idem = await client.query(
+        `SELECT payload_hash, resource_id FROM idempotency_keys
+         WHERE session_id=$1 AND operation='create-order' AND key=$2`,
+        [input.sessionId, input.idempotencyKey],
+      );
+      if (idem.rows[0]) {
+        if (idem.rows[0].payload_hash !== input.payloadHash) throw errIdempotencyConflict();
+        const existing = await this.fetchOrder(client, String(idem.rows[0].resource_id), input.sessionId);
+        await client.query("COMMIT");
+        if (existing) return existing;
+        throw errNotFound("Đơn hàng");
+      }
+      const q = await client.query(
+        `SELECT * FROM quotes WHERE quote_id=$1 AND session_id=$2 FOR UPDATE`,
+        [input.quoteId, input.sessionId],
+      );
+      if (!q.rows[0]) throw errNotFound("Báo giá");
+      const quote = mapQuote(q.rows[0] as Row);
+      checkQuoteUsable(quote);
+      try {
+        await client.query(
+          `INSERT INTO orders (id, order_code, quote_id, session_id, status,
+             total_price_vnd, service_fee_vnd, contact, offer, scenario)
+           VALUES ($1,$2,$3,$4,'DRAFT',$5,$6,$7::jsonb,$8::jsonb,$9)`,
+          [input.orderId, input.orderCode, input.quoteId, input.sessionId,
+           quote.totalPriceVnd, quote.serviceFeeVnd, JSON.stringify(input.contact),
+           JSON.stringify(quote.offer), quote.scenario],
+        );
+      } catch (e) {
+        if ((e as { code?: string }).code === "23505") {
+          throw new StoreError(409, "QUOTE_ALREADY_USED", "Báo giá này đã tạo đơn, không thể tạo đơn thứ hai.", "NONE", false);
+        }
+        throw e;
+      }
+      for (const p of input.passengers) {
+        await client.query(
+          `INSERT INTO order_passengers (order_id, type, first_name, last_name, date_of_birth)
+           VALUES ($1,$2,$3,$4,$5)`,
+          [input.orderId, p.type, p.firstName, p.lastName, p.dateOfBirth],
+        );
+      }
+      await client.query(
+        `INSERT INTO idempotency_keys (session_id, operation, key, payload_hash, resource_id)
+         VALUES ($1,'create-order',$2,$3,$4)`,
+        [input.sessionId, input.idempotencyKey, input.payloadHash, input.orderId],
+      );
+      const order = await this.fetchOrder(client, input.orderId, input.sessionId);
+      await client.query("COMMIT");
+      if (!order) throw new Error("order vanished after insert");
+      return order;
+    } catch (e) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      // Concurrent same-key insert may have committed meanwhile: replay it.
+      if (e instanceof StoreError && e.code === "QUOTE_ALREADY_USED") {
+        const idem = await this.pool.query(
+          `SELECT payload_hash, resource_id FROM idempotency_keys
+           WHERE session_id=$1 AND operation='create-order' AND key=$2`,
+          [input.sessionId, input.idempotencyKey],
+        );
+        if (idem.rows[0] && idem.rows[0].payload_hash === input.payloadHash) {
+          const existing = await this.fetchOrder(this.pool, String(idem.rows[0].resource_id), input.sessionId);
+          if (existing) return existing;
+        }
+      }
+      throw e;
+    } finally {
+      client.release();
+    }
+  }
+
+  async bookOrder(input: BookOrderInput): Promise<OrderRecord> {
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const locked = await client.query(
+        `SELECT status, scenario FROM orders WHERE id=$1 AND session_id=$2 FOR UPDATE`,
+        [input.orderId, input.sessionId],
+      );
+      if (!locked.rows[0]) throw errNotFound("Đơn hàng");
+      const idem = await client.query(
+        `SELECT payload_hash FROM idempotency_keys
+         WHERE session_id=$1 AND operation='book' AND key=$2`,
+        [input.sessionId, input.idempotencyKey],
+      );
+      if (idem.rows[0] && idem.rows[0].payload_hash !== input.payloadHash) {
+        throw errIdempotencyConflict();
+      }
+      if (!idem.rows[0]) {
+        if (locked.rows[0].status === "DRAFT") {
+          // Command + outbox row in the same transaction as the status
+          // change; UNIQUE(order_id) guarantees a single hold command.
+          await client.query(
+            `INSERT INTO hold_commands (id, order_id, client_ref, scenario, status)
+             VALUES ($1,$2,$3,$4,'PENDING') ON CONFLICT (order_id) DO NOTHING`,
+            [input.commandId, input.orderId, input.clientRef, locked.rows[0].scenario],
+          );
+          await client.query(
+            `UPDATE orders SET status='PENDING', updated_at=now() WHERE id=$1`,
+            [input.orderId],
+          );
+        }
+        await client.query(
+          `INSERT INTO idempotency_keys (session_id, operation, key, payload_hash, resource_id)
+           VALUES ($1,'book',$2,$3,$4) ON CONFLICT DO NOTHING`,
+          [input.sessionId, input.idempotencyKey, input.payloadHash, input.orderId],
+        );
+      }
+      const order = await this.fetchOrder(client, input.orderId, input.sessionId);
+      await client.query("COMMIT");
+      if (!order) throw errNotFound("Đơn hàng");
+      return order;
+    } catch (e) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw e;
+    } finally {
+      client.release();
+    }
+  }
+
+  async close(): Promise<void> {
+    await this.pool.end();
+  }
+}

@@ -1,20 +1,344 @@
-import express, { type Express } from "express";
-import { DEFAULT_SYSTEM_CONFIG } from "@ota/contracts";
+/**
+ * Demo S0 API (OTA-003..007/010). Fixed contract for FE — see
+ * packages/contracts. Guest session via httpOnly cookie `ota_session`;
+ * every object is scoped to its session (wrong session -> 404).
+ * Errors: { code, message, traceId, action, retryable }.
+ */
+import { randomUUID } from "node:crypto";
+import express, { type Express, type NextFunction, type Request, type Response } from "express";
+import type { FlightQuote, Order, PassengerCounts, Scenario } from "@ota/contracts";
+import { fakeOffers, orderPresentation, payloadHash, roundToThousand, searchAirports, AIRPORTS } from "./domain.js";
+import {
+  errNotFound,
+  InMemoryStore,
+  StoreError,
+  type OrderRecord,
+  type QuoteRecord,
+  type Store,
+} from "./store.js";
 
-export function createApp(): Express {
+const QUOTE_TTL_MS = 15 * 60_000;
+const SCENARIOS: Scenario[] = ["success", "price-change", "lost-response"];
+
+function fail(res: Response, status: number, code: string, message: string, action = "NONE", retryable = false): void {
+  res.status(status).json({ code, message, traceId: randomUUID(), action, retryable });
+}
+const badRequest = (res: Response, message: string) => fail(res, 400, "VALIDATION_ERROR", message);
+
+function sessionIdOf(req: Request, res: Response): string {
+  const cookie = req.headers.cookie ?? "";
+  const match = cookie.split(";").map((c) => c.trim()).find((c) => c.startsWith("ota_session="));
+  const existing = match?.slice("ota_session=".length);
+  if (existing && /^[A-Za-z0-9-]{8,128}$/.test(existing)) return existing;
+  const sessionId = randomUUID();
+  // Secure only over HTTPS: the demo runs on plain HTTP (localhost/LAN),
+  // where a Secure cookie would silently break the guest session.
+  const isHttps = req.protocol === "https" || req.header("x-forwarded-proto") === "https";
+  const secure =
+    process.env.COOKIE_SECURE === "true" || (process.env.COOKIE_SECURE !== "false" && isHttps)
+      ? "; Secure"
+      : "";
+  res.setHeader(
+    "Set-Cookie",
+    `ota_session=${sessionId}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${30 * 24 * 3600}${secure}`,
+  );
+  return sessionId;
+}
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+function validDateString(v: unknown): v is string {
+  if (typeof v !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(v)) return false;
+  const d = new Date(`${v}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === v;
+}
+function todayInVietnam(): string {
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Ho_Chi_Minh" }).format(new Date());
+}
+
+function quoteView(q: QuoteRecord): FlightQuote {
+  return {
+    quoteId: q.quoteId,
+    status: q.status,
+    totalPriceVnd: q.totalPriceVnd,
+    ...(q.previousTotalPriceVnd !== null ? { previousTotalPriceVnd: q.previousTotalPriceVnd } : {}),
+    serviceFeeVnd: q.serviceFeeVnd,
+    expiresAt: q.expiresAt,
+    offer: q.offer,
+    passengers: q.passengers,
+  };
+}
+
+function orderView(o: OrderRecord): Order {
+  const { nextStep, actions } = orderPresentation(o.status);
+  return {
+    orderId: o.orderId,
+    orderCode: o.orderCode,
+    status: o.status,
+    totalPriceVnd: o.totalPriceVnd,
+    serviceFeeVnd: o.serviceFeeVnd,
+    holdCode: o.holdCode,
+    holdUntil: o.holdUntil,
+    payBy: o.payBy ?? o.holdUntil,
+    passengers: o.passengers,
+    contact: o.contact,
+    offer: o.offer,
+    scenario: o.scenario,
+    createdAt: o.createdAt,
+    nextStep,
+    actions,
+  };
+}
+
+export function createApp(store: Store = new InMemoryStore()): Express {
   const app = express();
   app.use(express.json({ limit: "100kb" }));
+
+  const wrap = (fn: (req: Request, res: Response) => Promise<void>) =>
+    (req: Request, res: Response, next: NextFunction) => {
+      fn(req, res).catch((e: unknown) => {
+        if (e instanceof StoreError) {
+          fail(res, e.status, e.code, e.message, e.action, e.retryable);
+        } else {
+          next(e);
+        }
+      });
+    };
 
   app.get("/health", (_req, res) => {
     res.json({ status: "ok", providerMode: process.env.PROVIDER_MODE ?? "fake" });
   });
 
-  // TODO(OTA-004/OTA-005): read from the PostgreSQL `SystemConfig` table
-  // (seeded with these Muse defaults, versioned + audited) instead of
-  // returning the seed constant. Response shape must stay SystemConfig.
-  app.get("/api/v1/system-config", (_req, res) => {
+  app.get("/api/v1/session", (req, res) => {
+    const sessionId = sessionIdOf(req, res);
+    res.json({ sessionId, serverTime: new Date().toISOString() });
+  });
+
+  app.get("/api/v1/system-config", wrap(async (req, res) => {
+    sessionIdOf(req, res);
     res.setHeader("Cache-Control", "public, max-age=60");
-    res.json(DEFAULT_SYSTEM_CONFIG);
+    res.json(await store.getSystemConfig());
+  }));
+
+  app.get("/api/v1/airports", (req, res) => {
+    sessionIdOf(req, res);
+    res.json(searchAirports(typeof req.query.q === "string" ? req.query.q : ""));
+  });
+
+  app.post("/api/v1/flight-searches", wrap(async (req, res) => {
+    const sessionId = sessionIdOf(req, res);
+    const body = req.body as unknown;
+    if (!isRecord(body)) return badRequest(res, "Nội dung tìm kiếm không hợp lệ.");
+    const origin = typeof body.origin === "string" ? body.origin.toUpperCase() : "";
+    const destination = typeof body.destination === "string" ? body.destination.toUpperCase() : "";
+    if (!AIRPORTS.some((a) => a.code === origin) || !AIRPORTS.some((a) => a.code === destination)) {
+      return badRequest(res, "Sân bay đi/đến không hợp lệ.");
+    }
+    if (origin === destination) return badRequest(res, "Sân bay đi và đến phải khác nhau.");
+    if (!validDateString(body.departureDate)) return badRequest(res, "Ngày bay phải có dạng YYYY-MM-DD.");
+    if (body.departureDate < todayInVietnam()) return badRequest(res, "Ngày bay không được ở quá khứ.");
+    const p = isRecord(body.passengers) ? body.passengers : {};
+    const passengers: PassengerCounts = {
+      adults: Number(p.adults),
+      children: Number(p.children ?? 0),
+      infants: Number(p.infants ?? 0),
+    };
+    if (
+      !Number.isInteger(passengers.adults) || passengers.adults < 1 ||
+      !Number.isInteger(passengers.children) || passengers.children < 0 ||
+      !Number.isInteger(passengers.infants) || passengers.infants < 0 ||
+      passengers.infants > passengers.adults ||
+      passengers.adults + passengers.children + passengers.infants > 9
+    ) {
+      return badRequest(res, "Số hành khách không hợp lệ (tối đa 9, em bé không nhiều hơn người lớn).");
+    }
+    const scenario = (typeof body.scenario === "string" ? body.scenario : "success") as Scenario;
+    if (!SCENARIOS.includes(scenario)) return badRequest(res, "Kịch bản demo không hợp lệ.");
+
+    const searchId = randomUUID();
+    await store.createSearch({
+      searchId, sessionId, origin, destination,
+      departureDate: body.departureDate, passengers, scenario,
+      offers: fakeOffers(origin, destination, body.departureDate, passengers),
+    });
+    res.status(202).json({ searchId, status: "COMPLETED" });
+  }));
+
+  app.get("/api/v1/flight-searches/:searchId", wrap(async (req, res) => {
+    const sessionId = sessionIdOf(req, res);
+    const search = await store.getSearch(String(req.params.searchId), sessionId);
+    if (!search) throw errNotFound("Kết quả tìm kiếm");
+    res.json({
+      searchId: search.searchId,
+      status: "COMPLETED",
+      origin: search.origin,
+      destination: search.destination,
+      departureDate: search.departureDate,
+      passengers: search.passengers,
+      scenario: search.scenario,
+      offers: search.offers,
+    });
+  }));
+
+  app.post("/api/v1/flight-quotes", wrap(async (req, res) => {
+    const sessionId = sessionIdOf(req, res);
+    const body = req.body as unknown;
+    if (!isRecord(body) || typeof body.searchId !== "string" ||
+        typeof body.offerId !== "string" || typeof body.packageId !== "string") {
+      return badRequest(res, "Thiếu searchId/offerId/packageId.");
+    }
+    const search = await store.getSearch(body.searchId, sessionId);
+    if (!search) throw errNotFound("Kết quả tìm kiếm");
+    const offer = search.offers.find((o) => o.offerId === body.offerId);
+    const pkg = offer?.farePackages.find((p) => p.packageId === body.packageId);
+    if (!offer || !pkg) throw errNotFound("Chuyến bay/gói giá");
+
+    let status: QuoteRecord["status"] = "ACTIVE";
+    let totalPriceVnd = pkg.totalPriceVnd;
+    let previousTotalPriceVnd: number | null = null;
+    let selectedPackage = { ...pkg };
+    if (search.scenario === "price-change") {
+      const alreadyQuoted = await store.hasQuoteFor(sessionId, search.searchId, offer.offerId, pkg.packageId);
+      // Scale fare lines +8% (fee unchanged) so the invariant
+      // totalPriceVnd = sum(priceBreakdown) + serviceFeeVnd still holds.
+      const priceBreakdown = pkg.priceBreakdown.map((line) => {
+        const unitPriceVnd = roundToThousand(line.unitPriceVnd * 1.08);
+        return { ...line, unitPriceVnd, totalVnd: unitPriceVnd * line.count };
+      });
+      totalPriceVnd =
+        priceBreakdown.reduce((sum, l) => sum + l.totalVnd, 0) + pkg.serviceFeeVnd;
+      selectedPackage = { ...pkg, priceBreakdown, totalPriceVnd };
+      if (!alreadyQuoted) {
+        status = "PRICE_CHANGED";
+        previousTotalPriceVnd = pkg.totalPriceVnd;
+      }
+    }
+    const quote: QuoteRecord = {
+      quoteId: randomUUID(),
+      searchId: search.searchId,
+      sessionId,
+      offerId: offer.offerId,
+      packageId: pkg.packageId,
+      status,
+      totalPriceVnd,
+      previousTotalPriceVnd,
+      serviceFeeVnd: pkg.serviceFeeVnd,
+      expiresAt: new Date(Date.now() + QUOTE_TTL_MS).toISOString(),
+      offer: { ...offer, farePackages: [selectedPackage], selectedPackage },
+      passengers: search.passengers,
+      scenario: search.scenario,
+    };
+    await store.createQuote(quote);
+    res.status(201).json(quoteView(quote));
+  }));
+
+  app.post("/api/v1/flight-quotes/:quoteId/accept", wrap(async (req, res) => {
+    const sessionId = sessionIdOf(req, res);
+    const quote = await store.acceptQuote(String(req.params.quoteId), sessionId);
+    res.json(quoteView(quote));
+  }));
+
+  app.post("/api/v1/orders", wrap(async (req, res) => {
+    const sessionId = sessionIdOf(req, res);
+    const idempotencyKey = req.header("Idempotency-Key");
+    if (!idempotencyKey) return badRequest(res, "Thiếu header Idempotency-Key.");
+    const body = req.body as unknown;
+    if (!isRecord(body) || typeof body.quoteId !== "string") {
+      return badRequest(res, "Thiếu quoteId.");
+    }
+    if (body.acceptedTerms !== true) {
+      return fail(res, 422, "TERMS_NOT_ACCEPTED", "Vui lòng chấp thuận điều kiện vé trước khi tạo đơn.", "ACCEPT_TERMS");
+    }
+    const quote = await store.getQuote(body.quoteId, sessionId);
+    if (!quote) throw errNotFound("Báo giá");
+    // Expiry/status enforced in store.createOrder so idempotent replay
+    // of an already-created order still returns it after quote expiry.
+
+    if (!Array.isArray(body.passengers)) return badRequest(res, "Thiếu danh sách hành khách.");
+    const passengers = body.passengers.map((p) => (isRecord(p) ? p : {}));
+    const counts = { ADT: 0, CHD: 0, INF: 0 } as Record<string, number>;
+    for (const p of passengers) {
+      if (p.type !== "ADT" && p.type !== "CHD" && p.type !== "INF") {
+        return badRequest(res, "Loại hành khách phải là ADT/CHD/INF.");
+      }
+      if (typeof p.firstName !== "string" || !p.firstName.trim() ||
+          typeof p.lastName !== "string" || !p.lastName.trim() ||
+          !validDateString(p.dateOfBirth) || p.dateOfBirth >= todayInVietnam()) {
+        return badRequest(res, "Thông tin hành khách không hợp lệ (họ tên, ngày sinh).");
+      }
+      counts[p.type as string] += 1;
+    }
+    if (counts.ADT !== quote.passengers.adults || counts.CHD !== quote.passengers.children ||
+        counts.INF !== quote.passengers.infants) {
+      return badRequest(res, "Số hành khách không khớp với báo giá đã chọn.");
+    }
+    const contact = isRecord(body.contact) ? body.contact : {};
+    if (typeof contact.name !== "string" || !contact.name.trim() ||
+        typeof contact.email !== "string" || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contact.email) ||
+        typeof contact.phone !== "string" || contact.phone.replace(/\D/g, "").length < 9) {
+      return badRequest(res, "Thông tin liên hệ không hợp lệ (tên, email, số điện thoại).");
+    }
+
+    const order = await store.createOrder({
+      orderId: randomUUID(),
+      orderCode: `OTA${randomUUID().replace(/-/g, "").slice(0, 6).toUpperCase()}`,
+      sessionId,
+      quoteId: body.quoteId,
+      passengers: passengers.map((p) => ({
+        type: p.type as "ADT" | "CHD" | "INF",
+        firstName: String(p.firstName).trim(),
+        lastName: String(p.lastName).trim(),
+        dateOfBirth: String(p.dateOfBirth),
+      })),
+      contact: {
+        name: contact.name.trim(),
+        email: contact.email.trim(),
+        phone: contact.phone.trim(),
+      },
+      idempotencyKey,
+      payloadHash: payloadHash(body),
+    });
+    res.status(201).json(orderView(order));
+  }));
+
+  app.post("/api/v1/orders/:orderId/book", wrap(async (req, res) => {
+    const sessionId = sessionIdOf(req, res);
+    const idempotencyKey = req.header("Idempotency-Key");
+    if (!idempotencyKey) return badRequest(res, "Thiếu header Idempotency-Key.");
+    const orderId = String(req.params.orderId);
+    const order = await store.bookOrder({
+      orderId,
+      sessionId,
+      commandId: randomUUID(),
+      clientRef: `ota-${randomUUID()}`,
+      idempotencyKey,
+      payloadHash: payloadHash({ orderId, body: isRecord(req.body) ? req.body : {} }),
+    });
+    res.status(202).json(orderView(order));
+  }));
+
+  app.get("/api/v1/orders/:orderId", wrap(async (req, res) => {
+    const sessionId = sessionIdOf(req, res);
+    const order = await store.getOrder(String(req.params.orderId), sessionId);
+    if (!order) throw errNotFound("Đơn hàng");
+    res.json(orderView(order));
+  }));
+
+  app.use((_req, res) => fail(res, 404, "NOT_FOUND", "Đường dẫn không tồn tại."));
+  // Every error leaves as JSON {code,message,traceId,action,retryable} —
+  // never Express' default HTML/stack (FE error parsing depends on it).
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    const e = err as { type?: string; status?: number; statusCode?: number };
+    if (e.type === "entity.too.large" || e.status === 413 || e.statusCode === 413) {
+      return fail(res, 413, "PAYLOAD_TOO_LARGE", "Nội dung gửi lên quá lớn.");
+    }
+    if (e.type === "entity.parse.failed" || err instanceof SyntaxError || e.status === 400) {
+      return fail(res, 400, "VALIDATION_ERROR", "Nội dung gửi lên không phải JSON hợp lệ.");
+    }
+    console.error("[api] unhandled error", err instanceof Error ? err.message : err);
+    return fail(res, 500, "INTERNAL_ERROR", "Hệ thống gặp sự cố, vui lòng thử lại.", "RETRY", true);
   });
 
   return app;
