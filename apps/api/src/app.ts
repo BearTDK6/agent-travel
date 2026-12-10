@@ -2,9 +2,11 @@
  * Demo S0 API (OTA-003..007/010). Fixed contract for FE — see
  * packages/contracts. Guest session via httpOnly cookie `ota_session`;
  * every object is scoped to its session (wrong session -> 404).
+ * POST /api/v1/* additionally requires header `x-csrf-token` matching
+ * the csrfToken issued by GET /api/v1/session (else 403 CSRF_FAILED).
  * Errors: { code, message, traceId, action, retryable }.
  */
-import { randomUUID } from "node:crypto";
+import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import express, { type Express, type NextFunction, type Request, type Response } from "express";
 import type { FlightQuote, Order, PassengerCounts, Scenario } from "@ota/contracts";
 import { fakeOffers, orderPresentation, payloadHash, roundToThousand, searchAirports, AIRPORTS } from "./domain.js";
@@ -25,11 +27,35 @@ function fail(res: Response, status: number, code: string, message: string, acti
 }
 const badRequest = (res: Response, message: string) => fail(res, 400, "VALIDATION_ERROR", message);
 
-function sessionIdOf(req: Request, res: Response): string {
+/** Existing guest session from the cookie, or null (never creates one). */
+function existingSessionId(req: Request): string | null {
   const cookie = req.headers.cookie ?? "";
   const match = cookie.split(";").map((c) => c.trim()).find((c) => c.startsWith("ota_session="));
   const existing = match?.slice("ota_session=".length);
-  if (existing && /^[A-Za-z0-9-]{8,128}$/.test(existing)) return existing;
+  return existing && /^[A-Za-z0-9-]{8,128}$/.test(existing) ? existing : null;
+}
+
+/**
+ * CSRF token bound to the guest session: HMAC(sessionId) keyed by
+ * SESSION_SECRET. The fallback is a public dev placeholder, NOT a real
+ * secret — compose/production must set SESSION_SECRET (see .env.example).
+ * Stateless: any API instance with the same secret verifies the token.
+ */
+function csrfTokenFor(sessionId: string): string {
+  const secret = process.env.SESSION_SECRET || "dev-only-not-a-real-secret-change-me";
+  return createHmac("sha256", secret).update(`csrf:${sessionId}`).digest("base64url");
+}
+
+function csrfTokenValid(sessionId: string, presented: string | undefined): boolean {
+  if (!presented) return false;
+  const expected = Buffer.from(csrfTokenFor(sessionId));
+  const actual = Buffer.from(presented);
+  return actual.length === expected.length && timingSafeEqual(actual, expected);
+}
+
+function sessionIdOf(req: Request, res: Response): string {
+  const existing = existingSessionId(req);
+  if (existing) return existing;
   const sessionId = randomUUID();
   // Secure only over HTTPS: the demo runs on plain HTTP (localhost/LAN),
   // where a Secure cookie would silently break the guest session.
@@ -93,7 +119,26 @@ function orderView(o: OrderRecord): Order {
 
 export function createApp(store: Store = new InMemoryStore()): Express {
   const app = express();
+  // JSON parsing first: malformed/oversized bodies keep their 400/413
+  // contract even before CSRF is checked (qa4).
   app.use(express.json({ limit: "100kb" }));
+
+  // CSRF: every POST under /api/v1 requires the ota_session cookie plus a
+  // matching x-csrf-token header (issued by GET /api/v1/session). GETs are
+  // read-only and need no token. A POST without a session cookie is
+  // rejected here instead of silently minting a fresh session.
+  app.use("/api/v1", (req, res, next) => {
+    if (req.method !== "POST") return next();
+    const sessionId = existingSessionId(req);
+    if (!sessionId || !csrfTokenValid(sessionId, req.header("x-csrf-token"))) {
+      return fail(
+        res, 403, "CSRF_FAILED",
+        "Phiên làm việc đã thay đổi hoặc thiếu mã bảo vệ CSRF. Vui lòng tải lại phiên và thử lại.",
+        "REFRESH_SESSION", false,
+      );
+    }
+    return next();
+  });
 
   const wrap = (fn: (req: Request, res: Response) => Promise<void>) =>
     (req: Request, res: Response, next: NextFunction) => {
@@ -112,7 +157,7 @@ export function createApp(store: Store = new InMemoryStore()): Express {
 
   app.get("/api/v1/session", (req, res) => {
     const sessionId = sessionIdOf(req, res);
-    res.json({ sessionId, serverTime: new Date().toISOString() });
+    res.json({ sessionId, csrfToken: csrfTokenFor(sessionId), serverTime: new Date().toISOString() });
   });
 
   app.get("/api/v1/system-config", wrap(async (req, res) => {

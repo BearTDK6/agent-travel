@@ -150,7 +150,8 @@ async function main() {
   ok(sessA.status === 200, "GET /api/v1/session trả 200", snippet(sessA));
   A.csrf = pick(sessA.json, "csrfToken", "csrf_token") ?? null;
   ok(Boolean(A.csrf), "session cấp csrfToken");
-  const cookie = sessA.setCookies.join(" | ");
+  const sessFresh = await makeClient("fresh").req("GET", "/api/v1/session");
+  const cookie = sessFresh.setCookies.join(" | ");
   if (!cookie) report("FAIL", "session set cookie", "không có Set-Cookie — phiên khách phải nằm ở cookie httpOnly, không để FE tự lưu token");
   else {
     ok(/httponly/i.test(cookie), "cookie phiên có HttpOnly");
@@ -165,9 +166,10 @@ async function main() {
     "phiên khách thứ hai nhận cookie khác (không dùng chung/không cố định)");
 
   // 5) CSRF: POST ghi không kèm token không được thành công
+  // Đúng contract API: departureDate + passengers {adults,children,infants}.
   const searchBody = {
-    tripType: "ONE_WAY", origin: "HAN", destination: "SGN",
-    departDate: DEPART_DATE, passengers: { adt: 1, chd: 0, inf: 0 }, cabin: "ECONOMY",
+    origin: "HAN", destination: "SGN",
+    departureDate: DEPART_DATE, passengers: { adults: 1, children: 0, infants: 0 },
   };
   const noCsrf = await A.req("POST", "/api/v1/flight-searches", { body: searchBody });
   if (noCsrf.status >= 200 && noCsrf.status < 300)
@@ -177,9 +179,9 @@ async function main() {
 
   // 6) Validate input tìm kiếm
   const invalidSearches = [
-    ["ngày đi quá khứ", { ...searchBody, departDate: "2020-01-01" }],
-    ["INF > ADT", { ...searchBody, passengers: { adt: 1, chd: 0, inf: 2 } }],
-    ["ADT = 0", { ...searchBody, passengers: { adt: 0, chd: 0, inf: 0 } }],
+    ["ngày đi quá khứ", { ...searchBody, departureDate: "2020-01-01" }],
+    ["INF > ADT", { ...searchBody, passengers: { adults: 1, children: 0, infants: 2 } }],
+    ["ADT = 0", { ...searchBody, passengers: { adults: 0, children: 0, infants: 0 } }],
     ["đi = đến (HAN→HAN)", { ...searchBody, destination: "HAN" }],
     ["mã sân bay sai định dạng", { ...searchBody, origin: "ha-noi" }],
   ];
@@ -210,11 +212,11 @@ async function main() {
   ok(findSecrets(offers).length === 0, "offers không chứa secret");
 
   const offerId = pick(offers[0], "offerId", "id");
-  const quote = await A.post("/api/v1/flight-quotes", { searchId, offerId });
+  const packageId = pick(offers[0]?.farePackages?.[0], "packageId", "id");
+  const quote = await A.post("/api/v1/flight-quotes", { searchId, offerId, packageId });
   ok([200, 201].includes(quote.status), "POST /flight-quotes tạo quote", snippet(quote));
   const quoteId = pick(quote.json, "quoteId", "id");
-  const total = pick(quote.json, "total", "totalAmount") ?? pick(quote.json?.price, "total");
-  const termsVersion = pick(quote.json, "termsVersion") ?? "2026-12-10";
+  const total = pick(quote.json, "totalPriceVnd", "total", "totalAmount") ?? pick(quote.json?.price, "total");
   const expiresAt = pick(quote.json, "expiresAt", "expires_at");
   ok(Boolean(quoteId) && Number.isInteger(total) && total > 0, "quote có quoteId + tổng VND nguyên dương", `total=${total}`);
   ok(Boolean(expiresAt) && new Date(expiresAt) > new Date(), "quote có expiresAt trong tương lai", String(expiresAt));
@@ -223,26 +225,32 @@ async function main() {
   // 8) Quote của phiên A không dùng được ở phiên B
   const passenger = { type: "ADT", firstName: "QA4", lastName: "DEMO", dateOfBirth: "1990-01-01", gender: "M" };
   const contact = { name: "QA4 Demo", email: "qa4.demo@example.com", phone: "0900000000" };
-  const orderBody = { quoteId, acceptedTotal: total, termsVersion, passengers: [passenger], contact };
+  const orderBody = { quoteId, acceptedTerms: true, passengers: [passenger], contact };
   const quoteWrong = await B.post("/api/v1/orders", orderBody, { "idempotency-key": randomUUID() });
   if (quoteWrong.status === 404) report("PASS", "tạo đơn bằng quote của phiên khác trả 404", snippet(quoteWrong));
   else if ([401, 403, 410, 422].includes(quoteWrong.status))
     report("WARN", "tạo đơn bằng quote của phiên khác bị chặn", `${snippet(quoteWrong)} — hợp đồng kỳ vọng 404 để không lộ tồn tại`);
   else { report("FAIL", "tạo đơn bằng quote của phiên khác bị chặn", snippet(quoteWrong)); return finish(); }
 
-  // 9) Chống sửa giá + validate liên hệ (attempt bị từ chối không được ăn mất quote)
-  const tamper = await A.post("/api/v1/orders", { ...orderBody, acceptedTotal: 1 }, { "idempotency-key": randomUUID() });
-  let orderId = pick(tamper.json, "orderId", "id");
-  if ([200, 201].includes(tamper.status)) report("FAIL", "acceptedTotal bị sửa (1 VND) bị từ chối", snippet(tamper));
-  else ok([400, 409, 422].includes(tamper.status), "acceptedTotal bị sửa (1 VND) bị từ chối", snippet(tamper));
+  // 9) Validate liên hệ + chống sửa giá (attempt bị từ chối không được ăn mất quote).
+  // Giá do BE quyết: acceptedTotal không thuộc contract — gửi 1 VND phải bị
+  // từ chối HOẶC bị bỏ qua (tổng đơn vẫn = tổng quote), không bao giờ thành 1.
+  let orderId = null;
+  const badContact = await A.post("/api/v1/orders",
+    { ...orderBody, contact: { name: "QA4", email: "khong-phai-email", phone: "abc" } },
+    { "idempotency-key": randomUUID() });
+  orderId = pick(badContact.json, "orderId", "id");
+  if ([200, 201].includes(badContact.status)) report("FAIL", "email/phone sai định dạng bị từ chối", snippet(badContact));
+  else ok([400, 422].includes(badContact.status), "email/phone sai định dạng bị từ chối", snippet(badContact));
 
   if (!orderId) {
-    const badContact = await A.post("/api/v1/orders",
-      { ...orderBody, contact: { name: "QA4", email: "khong-phai-email", phone: "abc" } },
-      { "idempotency-key": randomUUID() });
-    orderId = pick(badContact.json, "orderId", "id");
-    if ([200, 201].includes(badContact.status)) report("FAIL", "email/phone sai định dạng bị từ chối", snippet(badContact));
-    else ok([400, 422].includes(badContact.status), "email/phone sai định dạng bị từ chối", snippet(badContact));
+    const tamper = await A.post("/api/v1/orders", { ...orderBody, acceptedTotal: 1 }, { "idempotency-key": randomUUID() });
+    orderId = pick(tamper.json, "orderId", "id");
+    if ([200, 201].includes(tamper.status)) {
+      const tamperTotal = pick(tamper.json, "totalPriceVnd", "total");
+      ok(tamperTotal === total, "acceptedTotal bị sửa (1 VND) bị bỏ qua, tổng đơn = tổng quote",
+        `total đơn=${tamperTotal} total quote=${total}`);
+    } else ok([400, 409, 422].includes(tamper.status), "acceptedTotal bị sửa (1 VND) bị từ chối", snippet(tamper));
   }
 
   if (!orderId) {
