@@ -7,6 +7,7 @@
  * idempotency key.
  */
 import { DEFAULT_SYSTEM_CONFIG } from "@ota/contracts";
+import { AIRLINE_CATALOG, AIRPORT_CATALOG } from "./catalog.js";
 import type { Pool } from "pg";
 
 export const MIGRATION_SQL = `
@@ -95,6 +96,24 @@ CREATE TABLE IF NOT EXISTS idempotency_keys (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   PRIMARY KEY (session_id, operation, key)
 );
+CREATE TABLE IF NOT EXISTS airports (
+  code TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  city TEXT NOT NULL,
+  country_code TEXT NOT NULL,
+  timezone TEXT NOT NULL,
+  active BOOLEAN NOT NULL DEFAULT true,
+  aliases JSONB NOT NULL DEFAULT '[]'::jsonb,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS airlines (
+  code TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  country_code TEXT NOT NULL,
+  active BOOLEAN NOT NULL DEFAULT true,
+  aliases JSONB NOT NULL DEFAULT '[]'::jsonb,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
 `;
 
 export async function runMigrations(pool: Pool): Promise<void> {
@@ -105,4 +124,27 @@ export async function runMigrations(pool: Pool): Promise<void> {
      ON CONFLICT (id) DO NOTHING`,
     [JSON.stringify(DEFAULT_SYSTEM_CONFIG), DEFAULT_SYSTEM_CONFIG.version],
   );
+  // OTA-015 (#16): mirror the code catalog into DB (idempotent upsert;
+  // catalog fields win, rows are never deleted here so provider mappings
+  // referencing a retired code keep their FK target).
+  for (const a of AIRPORT_CATALOG) {
+    await pool.query(
+      `INSERT INTO airports (code, name, city, country_code, timezone, active, aliases)
+       VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb)
+       ON CONFLICT (code) DO UPDATE SET name=EXCLUDED.name, city=EXCLUDED.city,
+         country_code=EXCLUDED.country_code, timezone=EXCLUDED.timezone,
+         active=EXCLUDED.active, aliases=EXCLUDED.aliases, updated_at=now()`,
+      [a.code, a.name, a.city, a.countryCode, a.timezone, a.active, JSON.stringify(a.aliases)],
+    );
+  }
+  for (const a of AIRLINE_CATALOG) {
+    await pool.query(
+      `INSERT INTO airlines (code, name, country_code, active, aliases)
+       VALUES ($1,$2,$3,$4,$5::jsonb)
+       ON CONFLICT (code) DO UPDATE SET name=EXCLUDED.name,
+         country_code=EXCLUDED.country_code, active=EXCLUDED.active,
+         aliases=EXCLUDED.aliases, updated_at=now()`,
+      [a.code, a.name, a.countryCode, a.active, JSON.stringify(a.aliases)],
+    );
+  }
 }
