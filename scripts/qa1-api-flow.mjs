@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-/* global process, console, fetch, setTimeout -- Node globals; eslint.config.mjs only declares them for *.ts/*.tsx */
 /**
  * QA1 — contract/API flow test cho demo S0 HAN->SGN (issue #77).
  * Ma trận đầy đủ: docs/qa/qa1-api.md. Không dependency, Node >= 18 (global fetch).
