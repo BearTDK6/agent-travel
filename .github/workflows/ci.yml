@@ -1,30 +1,80 @@
 name: CI
+
 on:
   push:
-    branches: [main]
+    # Demo branches (dev*/qa*) must get CI too, not only main — a broken
+    # branch merged the night before the demo would otherwise go unchecked.
+    branches: [main, "dev*", "qa*"]
   pull_request:
+  # Manual re-run from the Actions tab (e.g. right before the demo).
+  workflow_dispatch:
+
+# A newer push to the same ref makes the older run pointless; cancel it.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
 jobs:
   ci:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     env:
       PROVIDER_MODE: fake
     steps:
       - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+
+      # No `version:` here on purpose: pnpm/action-setup reads the pinned
+      # version from "packageManager" in package.json (single source of
+      # truth). Must run before setup-node so `cache: pnpm` can find pnpm.
+      - name: Install pnpm (version from packageManager)
+        uses: pnpm/action-setup@v4
+
+      # Node 24 matches "engines": { "node": ">=24" } in package.json.
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v4
         with:
           node-version: 24
           cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm --filter @ota/contracts build
-      - run: pnpm lint
-      - run: pnpm typecheck
-      - run: pnpm test
-      - run: pnpm build
+          cache-dependency-path: pnpm-lock.yaml
+
+      - name: Install dependencies (frozen lockfile)
+        run: pnpm install --frozen-lockfile
+
+      # @ota/contracts is consumed via its dist/ types, so build it before
+      # lint/typecheck/test of the apps that import it.
+      - name: Build @ota/contracts
+        run: pnpm --filter @ota/contracts build
+
+      - name: Lint
+        run: pnpm lint
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Test
+        run: pnpm test
+
+      - name: Build
+        run: pnpm build
+
+      # Demo helper scripts must at least parse; they run on the company
+      # server on demo morning, where a syntax error is most expensive.
+      # (docker-compose.yml validation lives in the docker job below.)
+      - name: Check demo shell scripts (bash -n)
+        run: |
+          for script in scripts/*.sh; do
+            echo "bash -n $script"
+            bash -n "$script"
+          done
+
   docker:
     # Guards the demo path: compose file must validate and every Dockerfile
     # must build from a clean checkout (the company-server demo depends on it).
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     env:
       PROVIDER_MODE: fake
     steps:
