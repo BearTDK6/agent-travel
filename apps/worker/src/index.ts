@@ -1,14 +1,91 @@
 /**
  * Worker process (separate from api): PostgreSQL outbox consumer for hold
- * commands, sync and notifications. Scaffold only — the outbox loop lands
- * with OTA-005/OTA-029. On restart it must re-read durable state before
- * acting; never guess whether a provider command was already sent.
+ * commands. Polls hold_commands every second; on restart it re-reads durable
+ * state (DONE is never reprocessed, stale DISPATCHING/UNKNOWN reconcile by
+ * client_ref) and never guesses whether a provider command was sent.
+ *
+ * Logs carry ids/status/scenario/attempts only — no customer data, no PNR,
+ * no connection string.
  */
+import { Pool } from "pg";
+import { processOnce, type Db } from "./hold.js";
+
+export const POLL_INTERVAL_MS = 1_000;
+export const MAX_BACKOFF_MS = 30_000;
+
 export function workerStatus(): { status: string; providerMode: string } {
-  return { status: "idle", providerMode: process.env.PROVIDER_MODE ?? "fake" };
+  return { status: "polling", providerMode: process.env.PROVIDER_MODE ?? "fake" };
+}
+
+/** Exponential backoff for DB errors: 1s, 2s, 4s, ... capped at 30s. */
+export function backoffDelayMs(consecutiveFailures: number): number {
+  if (consecutiveFailures <= 0) return POLL_INTERVAL_MS;
+  return Math.min(POLL_INTERVAL_MS * 2 ** (consecutiveFailures - 1), MAX_BACKOFF_MS);
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export async function runWorker(db: Db, shouldStop: () => boolean): Promise<void> {
+  let failures = 0;
+  while (!shouldStop()) {
+    try {
+      const outcome = await processOnce(db);
+      failures = 0;
+      if (outcome.action === "idle") {
+        await sleep(POLL_INTERVAL_MS);
+      } else {
+        // Drain promptly, but still yield so a hot queue cannot starve timers.
+        console.log(
+          `[worker] hold ${outcome.action} command=${outcome.commandId} order=${outcome.orderId} scenario=${outcome.scenario ?? "success"} attempts=${outcome.attempts}`,
+        );
+      }
+    } catch (err) {
+      failures += 1;
+      const delay = backoffDelayMs(failures);
+      const message = err instanceof Error ? err.message : "unknown error";
+      console.error(`[worker] poll failed (attempt ${failures}), retry in ${delay}ms: ${message}`);
+      await sleep(delay);
+    }
+  }
+}
+
+async function main(): Promise<void> {
+  const connectionString = process.env.DATABASE_URL;
+  if (!connectionString) {
+    console.error("[worker] DATABASE_URL is not set; cannot poll hold_commands");
+    process.exitCode = 1;
+    return;
+  }
+  const pool = new Pool({ connectionString, max: 2 });
+  // A pool-level error (e.g. idle client dropped) must not crash the loop;
+  // the next poll surfaces real failures through backoff.
+  pool.on("error", (err) => {
+    console.error(`[worker] pool error: ${err.message}`);
+  });
+
+  let stopping = false;
+  const stop = (signal: string) => {
+    console.log(`[worker] ${signal} received, finishing current poll then exiting`);
+    stopping = true;
+  };
+  process.once("SIGTERM", () => stop("SIGTERM"));
+  process.once("SIGINT", () => stop("SIGINT"));
+
+  console.log(
+    `[worker] polling hold_commands every ${POLL_INTERVAL_MS}ms (providerMode=${workerStatus().providerMode})`,
+  );
+  try {
+    await runWorker(pool as unknown as Db, () => stopping);
+  } finally {
+    await pool.end().catch(() => undefined);
+  }
 }
 
 if (process.argv[1]?.endsWith("index.js") || process.argv[1]?.endsWith("index.ts")) {
-  console.log("[worker] scaffold idle, waiting for outbox implementation (OTA-005)");
-  setInterval(() => undefined, 60_000);
+  main().catch((err: unknown) => {
+    console.error(`[worker] fatal: ${err instanceof Error ? err.message : "unknown error"}`);
+    process.exitCode = 1;
+  });
 }
