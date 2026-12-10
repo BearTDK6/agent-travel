@@ -29,7 +29,10 @@ Vitest 5.1.2, ESLint 10.16.0.
 
 ```bash
 cp .env.example .env          # giá trị giả local, không secret thật
-docker compose up -d          # postgres + redis + mongo (bind localhost)
+# CHỈ dựng hạ tầng dữ liệu: `docker compose up -d` (không kèm tên service)
+# sẽ dựng cả api/web trong Docker, api đó chiếm cổng 3001 và đụng
+# `pnpm dev` ở bước dưới.
+docker compose up -d postgres redis mongo
 pnpm install --frozen-lockfile
 pnpm build                    # contracts phải build trước api/web
 pnpm dev                      # web :5173, api :3001, worker
@@ -48,7 +51,10 @@ pnpm build       # build web/api/worker/contracts
 ```
 
 CI (`.github/workflows/ci.yml`) chạy đúng các lệnh trên với
-`pnpm install --frozen-lockfile`, provider luôn `fake`, không khóa sản xuất.
+`pnpm install --frozen-lockfile`, provider luôn `fake`, không khóa sản xuất;
+kèm job `docker` validate `docker-compose.yml` + build cả 3 Dockerfile và
+kiểm tra cú pháp `scripts/*.sh`. CI chạy trên `main`, branch `dev*`/`qa*`,
+pull request, và bấm chạy tay được ở tab Actions (`workflow_dispatch`).
 
 ## Demo cho sếp (company server, Docker) — runbook
 
@@ -67,12 +73,43 @@ CI (`.github/workflows/ci.yml`) chạy đúng các lệnh trên với
   cache nên nhanh hơn nhiều.
 - Cổng **3000** trống trên server (đổi bằng `WEB_PORT` trong `.env` nếu bận).
 
+### Lấy code + đối chiếu commit
+
+Lần đầu trên server (chưa có thư mục project):
+
+```bash
+git clone https://github.com/BearTDK6/agent-travel.git
+cd agent-travel
+```
+
+Đã clone từ trước thì cập nhật: `git pull` (đang ở branch `main`).
+
+Trước buổi demo, **đối chiếu commit đang chạy với hash đã chốt** (PM/
+coordinator thông báo hash bản demo; `main` còn thay đổi trong đêm nên
+đừng tự đoán):
+
+```bash
+git rev-parse --short HEAD       # so với hash bản demo đã chốt
+git log -1 --oneline             # xem tiêu đề commit cho chắc
+```
+
+Hash không khớp thì `git pull` lại (hoặc `git checkout <hash-đã-chốt>`
+nếu được chỉ định đúng commit đó) rồi mới build — tránh demo nhầm bản cũ.
+
+> **Khuyến nghị: build thử tối hôm trước để hâm nóng cache.** Chạy trọn
+> `docker compose up --build -d` + kiểm tra sức khỏe (mục dưới) vào tối
+> hôm trước: image nền và package npm được pull/build sẵn, sáng hôm sau
+> nếu có pull thêm code thì Docker chỉ build lại layer thay đổi nên
+> nhanh hơn nhiều, và lỗi mạng/proxy/cổng bận được phát hiện sớm thay vì
+> ngay trước giờ demo. Build thử xong có thể để stack chạy luôn
+> (`restart: unless-stopped`) hoặc `docker compose down` (giữ volume).
+
 ### Chạy demo
 
 ```bash
-git pull
 docker compose up --build -d     # lần đầu build + pull image: vài phút
 docker compose ps                # chờ cả 6 service "healthy"/"running"
+scripts/smoke-demo.sh            # chờ web :3000 + api :3001/health, in PASS/FAIL
 ```
 
 Mở trình duyệt:
@@ -88,32 +125,83 @@ Kiểm tra nhanh từ terminal trên server:
 ```bash
 curl http://localhost:3000/health        # {"status":"ok","providerMode":"fake"}
 curl http://localhost:3001/health        # API trực tiếp (chỉ trên server)
+# Cấu hình thương hiệu/vận hành FE đang dùng (qua web cùng origin):
+curl http://localhost:3000/api/v1/system-config
 docker compose logs -f api worker web    # xem log khi cần (Ctrl+C để thoát)
 ```
+
+`scripts/smoke-demo.sh` chờ tối đa 120 giây cho cả web lẫn API rồi in
+`PASS`/`FAIL` kèm endpoint lỗi (exit code 0/1); đổi cổng thì truyền
+`WEB_PORT=3002 scripts/smoke-demo.sh` hoặc `--web-port 3002`. Chỉ mở
+trình duyệt demo khi smoke báo `PASS`.
 
 Thứ tự khởi động tự động: PostgreSQL/Redis/MongoDB (chờ healthcheck) →
 API (tự chạy migrate/seed rồi mới listen) → worker → web. Không cần chạy
 lệnh migrate/seed thủ công. Mọi service có `restart: unless-stopped` nên
 server reboot xong demo tự lên lại (Docker service phải bật autostart).
 
+### Dữ liệu mẫu dùng khi demo
+
+| Trường | Giá trị mẫu |
+|---|---|
+| Hành trình | Một chiều **HAN → SGN**, ngày bay mặc định UI chọn sẵn (+7 ngày), 1 người lớn (ADT) |
+| Hành khách | Họ `NGUYEN`, tên đệm và tên `VAN A`, ngày sinh `01/01/1990` |
+| Liên hệ | `NGUYEN VAN A`, email `demo@example.com`, SĐT `0900000000` |
+
+Chỉ dùng dữ liệu mẫu như trên — không nhập thông tin khách thật.
+
+### Chọn kịch bản giả lập trên UI
+
+Ngay ở màn hình tìm chuyến có khung **"Kịch bản demo (dành cho buổi
+trình diễn)"** với 3 lựa chọn radio: **Thành công** (mặc định),
+**Đổi giá**, **Mất phản hồi**. Kịch bản được gửi kèm lúc tìm chuyến nên
+phải **chọn trước khi bấm "Tìm chuyến"**; muốn demo kịch bản khác thì
+quay lại màn hình tìm chuyến, chọn lại rồi tìm chuyến mới (không đổi
+được giữa chừng cho đơn đang làm).
+
 ### Kịch bản demo từng bước (HAN → SGN, dữ liệu giả)
 
 1. Mở `http://<server>:3000`, chỉ rõ nhãn dữ liệu giả/demo trên UI và
    thương hiệu lấy từ cấu hình hệ thống (SystemConfig).
-2. Tìm chuyến **một chiều HAN → SGN**, chọn ngày bay, 1 người lớn (ADT).
+2. Để kịch bản **Thành công**, tìm chuyến **một chiều HAN → SGN**,
+   ngày bay mặc định, 1 người lớn (ADT).
 3. Xem danh sách gói giá (giá tổng VND do BE tính, tách phí dịch vụ),
    chọn 1 gói.
-4. Nhập hành khách mẫu (vd họ tên mẫu + SĐT/email mẫu), xác nhận thông tin.
-5. Bấm giữ chỗ → đơn chuyển trạng thái **HELD**, hiển thị mã đơn + hạn giữ.
+4. Nhập hành khách + liên hệ theo bảng dữ liệu mẫu ở trên, tick chấp
+   thuận điều khoản.
+5. Bấm giữ chỗ → đơn chuyển trạng thái **HELD**, hiển thị mã giữ chỗ +
+   hạn giữ/thanh toán.
 6. **Tải lại trang (F5)** → vẫn thấy đúng đơn HELD (dữ liệu nằm ở DB,
    không mất khi reload).
-7. Kịch bản **đổi giá**: chọn gói/kịch bản giá thay đổi lúc giữ chỗ → hệ
-   thống báo giá mới và yêu cầu xác nhận lại, không tự giữ theo giá cũ.
-8. Kịch bản **mất phản hồi (UNKNOWN)**: mô phỏng nhà cung cấp không phản
-   hồi khi giữ chỗ → đơn ở trạng thái `UNKNOWN`, hệ thống không đoán mã
-   đặt chỗ (PNR) và không gửi lại lệnh giữ chỗ trùng; chờ đối soát.
+7. Kịch bản **Đổi giá**: quay lại tìm chuyến, chọn radio **Đổi giá**
+   rồi tìm chuyến và chọn gói như thường → khi lấy báo giá, hệ thống
+   báo **giá đã thay đổi** và yêu cầu xác nhận giá mới, không tự giữ
+   theo giá cũ. Bấm xác nhận giá mới rồi đi tiếp tới HELD.
+8. Kịch bản **Mất phản hồi (UNKNOWN)**: quay lại tìm chuyến, chọn radio
+   **Mất phản hồi**, đi hết luồng tới giữ chỗ → đơn vào trạng thái
+   **UNKNOWN** ("Đang kiểm tra đặt chỗ, vui lòng không đặt lại"): hệ
+   thống không đoán mã đặt chỗ (PNR), không gửi lại lệnh giữ chỗ trùng,
+   mà **đối soát tự động và sau khoảng 5 giây đơn tự chuyển sang HELD**
+   ngay trên màn hình (UI tự cập nhật, không cần F5, không chờ vô hạn).
+   Cứ để yên màn hình đơn trong lúc chờ; nếu quá ~30 giây vẫn UNKNOWN
+   thì mới kiểm tra `docker compose logs api worker`.
 9. Kết luận: thanh toán/xuất vé đang tắt (feature flag) — bước tiếp theo
    sau demo mới nối nhà cung cấp thật.
+
+### Reset phía trình duyệt (bắt đầu lại sạch)
+
+Đơn demo gắn với phiên trình duyệt (cookie) và đường link đơn
+(`#/don-hang/...`), nên muốn diễn lại từ đầu như khách mới:
+
+- Cách nhanh nhất: mở **cửa sổ ẩn danh/riêng tư** (Incognito/Private)
+  và vào lại `http://<server>:3000` — phiên mới hoàn toàn, đóng cửa sổ
+  là sạch.
+- Hoặc xóa cookie/dữ liệu trang cho địa chỉ demo trong cài đặt trình
+  duyệt, đóng tab cũ rồi mở lại trang chủ (bỏ phần `#/don-hang/...`
+  trên thanh địa chỉ).
+- Lưu ý: reset trình duyệt **không** xóa đơn trong DB — đơn cũ vẫn còn
+  phía server. Muốn xóa sạch cả dữ liệu demo thì dùng mục "Reset dữ
+  liệu demo" bên dưới.
 
 > Nếu bản build trên server chưa có đủ bước 2–8 (tùy tiến độ dev lúc pull),
 > demo phần đã có và nói rõ phần còn lại đang làm — đừng hứa tính năng
@@ -126,6 +214,10 @@ docker compose down        # dừng, GIỮ dữ liệu (đơn demo còn nguyên)
 docker compose down -v     # dừng + XÓA volume: lần up sau là dữ liệu sạch
 docker compose up --build -d
 ```
+
+Hoặc một lệnh kèm xác nhận an toàn + chờ smoke PASS:
+`scripts/reset-demo.sh` (gõ `reset` để xác nhận, hoặc `--yes` để bỏ qua
+hỏi; script cảnh báo rõ việc xóa volume trước khi chạy).
 
 Dùng `down -v` trước buổi demo nếu muốn bắt đầu từ trạng thái sạch, và
 bắt buộc dùng khi đã đổi mật khẩu/DB Postgres trong `.env` sau lần chạy

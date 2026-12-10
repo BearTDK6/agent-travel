@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+/* global process, console, fetch, setTimeout -- Node globals; eslint.config.mjs only declares them for *.ts/*.tsx */
 /**
  * QA1 — contract/API flow test cho demo S0 HAN->SGN (issue #77).
  * Ma trận đầy đủ: docs/qa/qa1-api.md. Không dependency, Node >= 18 (global fetch).
@@ -88,7 +89,7 @@ class Session {
     const csrfHeader = res.headers.get("x-csrf-token");
     if (csrfHeader) this.csrfToken = csrfHeader;
     const text = await res.text();
-    let json = null;
+    let json;
     try {
       json = text ? JSON.parse(text) : null;
     } catch {
