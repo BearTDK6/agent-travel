@@ -11,7 +11,11 @@
     "test": "vitest run"
   },
   "devDependencies": {
-    "tsx": "4.23.15",
-    "@types/node": "24.19.5"
+    "@types/node": "24.19.5",
+    "@types/pg": "^8.23.1",
+    "tsx": "4.23.15"
+  },
+  "dependencies": {
+    "pg": "^8.23.1"
   }
 }
