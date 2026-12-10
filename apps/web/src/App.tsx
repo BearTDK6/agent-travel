@@ -1,24 +1,755 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DEFAULT_SYSTEM_CONFIG, type SystemConfig } from "@ota/contracts";
 import { fetchSystemConfig } from "./systemConfig.js";
+import { api, newIdempotencyKey, searchFlights } from "./api.js";
+import {
+  PASSENGER_LABEL, dateInputValue, dayOffset, formatDateTimeVi, formatDateVi,
+  formatDuration, formatTime, formatVnd,
+} from "./format.js";
+import {
+  TIME_BUCKETS, ageWarning, filterAndSortOffers, passengerTypeList, totalPassengers,
+  type SortMode, type TimeBucket,
+} from "./logic.js";
+import type {
+  Airport, FarePackage, Offer, Order, PassengerCounts, PassengerInput,
+  PassengerType, Quote, Scenario, SearchResult,
+} from "./types.js";
+
+type Screen = "search" | "results" | "checkout" | "order";
+
+const FALLBACK_AIRPORTS: Airport[] = [
+  { code: "HAN", name: "Sân bay Nội Bài", city: "Hà Nội" },
+  { code: "SGN", name: "Sân bay Tân Sơn Nhất", city: "TP. Hồ Chí Minh" },
+  { code: "DAD", name: "Sân bay Đà Nẵng", city: "Đà Nẵng" },
+  { code: "CXR", name: "Sân bay Cam Ranh", city: "Nha Trang" },
+  { code: "PQC", name: "Sân bay Phú Quốc", city: "Phú Quốc" },
+  { code: "HPH", name: "Sân bay Cát Bi", city: "Hải Phòng" },
+  { code: "VCA", name: "Sân bay Cần Thơ", city: "Cần Thơ" },
+  { code: "HUI", name: "Sân bay Phú Bài", city: "Huế" },
+];
+
+const SCENARIOS: { id: Scenario; label: string; hint: string }[] = [
+  { id: "success", label: "Thành công", hint: "Giữ chỗ bình thường, nhận mã giữ chỗ" },
+  { id: "price-change", label: "Đổi giá", hint: "Giá thay đổi khi chọn gói, cần xác nhận giá mới" },
+  { id: "lost-response", label: "Mất phản hồi", hint: "Đơn vào trạng thái đang kiểm tra (UNKNOWN)" },
+];
+
+function orderIdFromHash(): string | null {
+  const m = window.location.hash.match(/^#\/don-hang\/(.+)$/);
+  return m ? decodeURIComponent(m[1]) : null;
+}
 
 export default function App() {
   const [config, setConfig] = useState<SystemConfig>(DEFAULT_SYSTEM_CONFIG);
+  const [screen, setScreen] = useState<Screen>(() => (orderIdFromHash() ? "order" : "search"));
+  const [sessionError, setSessionError] = useState<string | null>(null);
+  const [origin, setOrigin] = useState<Airport>(FALLBACK_AIRPORTS[0]);
+  const [destination, setDestination] = useState<Airport>(FALLBACK_AIRPORTS[1]);
+  const [departureDate, setDepartureDate] = useState(() => dateInputValue(7));
+  const [counts, setCounts] = useState<PassengerCounts>({ adults: 1, children: 0, infants: 0 });
+  const [scenario, setScenario] = useState<Scenario>("success");
+  const [searching, setSearching] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [result, setResult] = useState<SearchResult | null>(null);
+  const [selected, setSelected] = useState<{ offer: Offer; pkg: FarePackage } | null>(null);
+  const [quote, setQuote] = useState<Quote | null>(null);
+  const [quoteBusy, setQuoteBusy] = useState<string | null>(null);
+  const [priceChange, setPriceChange] = useState<Quote | null>(null);
+  const [orderId, setOrderId] = useState<string | null>(() => orderIdFromHash());
+
   useEffect(() => {
-    void fetchSystemConfig().then(setConfig);
+    void (async () => {
+      try { await api.session(); } catch {
+        setSessionError("Chưa kết nối được tới máy chủ demo — bạn vẫn xem được giao diện, tìm chuyến sẽ báo lỗi nếu API chưa sẵn sàng.");
+      }
+      setConfig(await fetchSystemConfig());
+    })();
   }, []);
+
+  useEffect(() => {
+    const onHash = () => {
+      const id = orderIdFromHash();
+      if (id) { setOrderId(id); setScreen("order"); }
+    };
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
+
+  const goOrder = useCallback((id: string) => {
+    window.location.hash = `/don-hang/${encodeURIComponent(id)}`;
+    setOrderId(id); setScreen("order"); window.scrollTo({ top: 0 });
+  }, []);
+
+  const resetToSearch = useCallback(() => {
+    window.location.hash = "";
+    setOrderId(null); setResult(null); setSelected(null); setQuote(null);
+    setScreen("search"); window.scrollTo({ top: 0 });
+  }, []);
+
+  async function handleSearch() {
+    if (searching) return;
+    setSearchError(null);
+    if (origin.code === destination.code) { setSearchError("Điểm đi và điểm đến không được trùng nhau."); return; }
+    if (departureDate < dateInputValue(0)) { setSearchError("Ngày bay không được ở quá khứ."); return; }
+    setSearching(true);
+    try {
+      const res = await searchFlights({
+        origin: origin.code, destination: destination.code, departureDate, passengers: counts, scenario,
+      });
+      setResult(res); setScreen("results"); window.scrollTo({ top: 0 });
+    } catch (e) {
+      setSearchError(e instanceof Error ? e.message : "Tìm chuyến thất bại. Vui lòng thử lại.");
+    } finally { setSearching(false); }
+  }
+
+  async function choosePackage(offer: Offer, pkg: FarePackage) {
+    if (!result || quoteBusy) return;
+    setQuoteBusy(pkg.packageId); setSearchError(null);
+    try {
+      const q = await api.createQuote({ searchId: result.searchId, offerId: offer.offerId, packageId: pkg.packageId });
+      setSelected({ offer: q.offer ?? offer, pkg });
+      if (q.status === "PRICE_CHANGED") setPriceChange(q);
+      else { setQuote(q); setScreen("checkout"); window.scrollTo({ top: 0 }); }
+    } catch (e) {
+      setSearchError(e instanceof Error ? e.message : "Không tạo được báo giá. Vui lòng thử lại.");
+    } finally { setQuoteBusy(null); }
+  }
+
+  async function acceptPriceChange() {
+    if (!priceChange || quoteBusy) return;
+    setQuoteBusy("accept");
+    try {
+      const q = await api.acceptQuote(priceChange.quoteId);
+      setQuote(q); setPriceChange(null); setScreen("checkout"); window.scrollTo({ top: 0 });
+    } catch (e) {
+      setSearchError(e instanceof Error ? e.message : "Không xác nhận được giá mới. Vui lòng thử lại.");
+      setPriceChange(null);
+    } finally { setQuoteBusy(null); }
+  }
+
+  const stepIdx = screen === "search" ? 0 : screen === "results" ? 1 : screen === "checkout" ? 2 : 3;
+  const styleVars = { "--primary": config.primaryColor, "--accent": config.accentColor } as React.CSSProperties;
+
   return (
-    <main style={{ fontFamily: "system-ui, sans-serif", padding: 24 }}>
-      <h1 style={{ color: config.primaryColor }}>{config.brandName}</h1>
-      <p>{config.brandTagline}</p>
-      <p>
-        Demo S0 — dữ liệu giả (FakeFlightProvider), chưa bán vé thật.
-        Tuyến mẫu:{" "}
-        {config.featuredRoutes
-          .map((r) => `${r.origin} → ${r.destination}`)
-          .join(", ")}
-        .
-      </p>
-    </main>
+    <div className="app" style={styleVars}>
+      <div className="demo-banner" role="note">Dữ liệu giả lập — bản demo, không đặt vé thật</div>
+      <header className="header">
+        <div className="container header-inner">
+          <button type="button" className="brand" onClick={resetToSearch}>
+            <span className="brand-mark" aria-hidden="true">✈</span>
+            <span><strong>{config.brandName}</strong><small>{config.brandTagline}</small></span>
+          </button>
+          <span className="support-label">{config.supportChannelLabel}</span>
+        </div>
+      </header>
+      <main className="container">
+        <ol className="steps" aria-label="Các bước đặt vé">
+          {["Tìm chuyến", "Chọn chuyến & gói cước", "Hành khách", "Giữ chỗ"].map((label, i) => (
+            <li key={label} className={i === stepIdx ? "active" : i < stepIdx ? "done" : ""}
+              aria-current={i === stepIdx ? "step" : undefined}>
+              <span className="step-num">{i + 1}</span> {label}
+            </li>
+          ))}
+        </ol>
+        {sessionError && screen !== "order" && <p className="alert warn">{sessionError}</p>}
+        {screen === "search" && (
+          <SearchScreen config={config} origin={origin} destination={destination}
+            setOrigin={setOrigin} setDestination={setDestination}
+            departureDate={departureDate} setDepartureDate={setDepartureDate}
+            counts={counts} setCounts={setCounts} scenario={scenario} setScenario={setScenario}
+            searching={searching} error={searchError} onSearch={handleSearch} />
+        )}
+        {screen === "results" && result && (
+          <ResultsScreen config={config} result={result} counts={counts}
+            origin={origin} destination={destination} departureDate={departureDate}
+            error={searchError} quoteBusy={quoteBusy}
+            onBack={() => setScreen("search")} onChoose={choosePackage} />
+        )}
+        {screen === "checkout" && quote && selected && (
+          <CheckoutScreen config={config} quote={quote} offer={selected.offer} pkg={selected.pkg}
+            counts={counts} departureDate={departureDate}
+            onBack={() => setScreen("results")} onHeld={goOrder} />
+        )}
+        {screen === "order" && orderId && (
+          <OrderScreen config={config} orderId={orderId} onNewBooking={resetToSearch} />
+        )}
+        {screen === "order" && !orderId && (
+          <section className="card"><p>Không tìm thấy mã đơn trong đường dẫn.</p>
+            <button type="button" className="btn primary" onClick={resetToSearch}>Tìm chuyến mới</button>
+          </section>
+        )}
+      </main>
+      <footer className="container footer">
+        {config.brandName} · Bản demo dữ liệu giả lập · Điều khoản phiên bản {config.termsVersion}
+      </footer>
+      {priceChange && (
+        <div className="modal-backdrop" role="presentation">
+          <div className="modal" role="alertdialog" aria-modal="true" aria-labelledby="pc-title">
+            <h2 id="pc-title">Giá vé đã thay đổi</h2>
+            <p>Hãng vừa cập nhật giá cho gói cước bạn chọn. Vui lòng xác nhận giá mới trước khi tiếp tục — chúng tôi không tự ý giữ chỗ theo giá khác.</p>
+            <div className="price-change">
+              <div><small>Giá trước</small><s>{formatVnd(priceChange.previousTotalPriceVnd ?? selected?.pkg.totalPriceVnd ?? 0)}</s></div>
+              <span aria-hidden="true">→</span>
+              <div><small>Giá mới (tổng cho {totalPassengers(counts)} khách)</small>
+                <strong>{formatVnd(priceChange.totalPriceVnd)}</strong></div>
+            </div>
+            {config.serviceFeeDisplay === "separate" && (
+              <p className="muted">Trong đó phí dịch vụ: {formatVnd(priceChange.serviceFeeVnd)}</p>
+            )}
+            <div className="modal-actions">
+              <button type="button" className="btn ghost" disabled={!!quoteBusy}
+                onClick={() => setPriceChange(null)}>Quay lại chọn chuyến khác</button>
+              <button type="button" className="btn primary" disabled={!!quoteBusy} onClick={acceptPriceChange}>
+                {quoteBusy === "accept" ? "Đang xác nhận…" : "Đồng ý giá mới, tiếp tục"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ---------------- Tìm chuyến ---------------- */
+
+function AirportPicker(props: { label: string; value: Airport; onChange: (a: Airport) => void }) {
+  const [query, setQuery] = useState("");
+  const [options, setOptions] = useState<Airport[]>(FALLBACK_AIRPORTS);
+  const [open, setOpen] = useState(false);
+  const timer = useRef<number | undefined>(undefined);
+
+  function load(text: string) {
+    void api.airports(text).then((list) => { if (list.length) setOptions(list); }).catch(() => {
+      const q = text.trim().toLowerCase();
+      setOptions(FALLBACK_AIRPORTS.filter((a) =>
+        !q || a.code.toLowerCase().includes(q) || a.city.toLowerCase().includes(q) || a.name.toLowerCase().includes(q)));
+    });
+  }
+  function onInput(text: string) {
+    setQuery(text); setOpen(true);
+    window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => load(text), 250);
+  }
+
+  return (
+    <div className="field airport">
+      <label>{props.label}</label>
+      <input
+        value={open ? query : `${props.value.city} (${props.value.code})`}
+        placeholder="Nhập thành phố hoặc mã sân bay"
+        onFocus={() => { setQuery(""); setOpen(true); load(""); }}
+        onBlur={() => window.setTimeout(() => setOpen(false), 150)}
+        onChange={(e) => onInput(e.target.value)}
+        aria-label={props.label} autoComplete="off"
+      />
+      <small className="muted">{props.value.name} · {props.value.code}</small>
+      {open && options.length > 0 && (
+        <ul className="dropdown">
+          {options.map((a) => (
+            <li key={a.code}>
+              <button type="button" onMouseDown={(e) => e.preventDefault()}
+                onClick={() => { props.onChange(a); setOpen(false); }}>
+                <strong>{a.city}</strong> <span className="code">{a.code}</span>
+                <small>{a.name}</small>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+function Counter(props: {
+  label: string; hint: string; value: number; min: number; max: number;
+  disabled?: boolean; onChange: (v: number) => void;
+}) {
+  return (
+    <div className="counter">
+      <div><strong>{props.label}</strong><small>{props.hint}</small></div>
+      <div className="counter-btns">
+        <button type="button" aria-label={`Giảm ${props.label}`}
+          disabled={props.disabled || props.value <= props.min}
+          onClick={() => props.onChange(props.value - 1)}>−</button>
+        <span aria-live="polite">{props.value}</span>
+        <button type="button" aria-label={`Tăng ${props.label}`}
+          disabled={props.disabled || props.value >= props.max}
+          onClick={() => props.onChange(props.value + 1)}>+</button>
+      </div>
+    </div>
+  );
+}
+
+function SearchScreen(p: {
+  config: SystemConfig; origin: Airport; destination: Airport;
+  setOrigin: (a: Airport) => void; setDestination: (a: Airport) => void;
+  departureDate: string; setDepartureDate: (d: string) => void;
+  counts: PassengerCounts; setCounts: (c: PassengerCounts) => void;
+  scenario: Scenario; setScenario: (s: Scenario) => void;
+  searching: boolean; error: string | null; onSearch: () => void;
+}) {
+  const enabled = p.config.passengerTypesEnabled;
+  const total = totalPassengers(p.counts);
+  return (
+    <section className="card hero">
+      <h1>Tìm vé máy bay nội địa</h1>
+      <p className="muted">Một chiều · giá hiển thị là tổng cho cả nhóm khách · giữ chỗ trước, thanh toán sau (demo).</p>
+      <div className="route-grid">
+        <AirportPicker label="Điểm đi" value={p.origin} onChange={p.setOrigin} />
+        <button type="button" className="swap" aria-label="Đổi chiều đi và đến"
+          onClick={() => { p.setOrigin(p.destination); p.setDestination(p.origin); }}>⇄</button>
+        <AirportPicker label="Điểm đến" value={p.destination} onChange={p.setDestination} />
+        <div className="field">
+          <label htmlFor="dep-date">Ngày bay</label>
+          <input id="dep-date" type="date" min={dateInputValue(0)} value={p.departureDate}
+            onChange={(e) => p.setDepartureDate(e.target.value)} />
+          <small className="muted">{formatDateVi(`${p.departureDate}T00:00:00`)}</small>
+        </div>
+      </div>
+      <fieldset className="passengers">
+        <legend>Hành khách ({total} khách)</legend>
+        <Counter label="Người lớn" hint="Từ 12 tuổi" value={p.counts.adults} min={1} max={9}
+          onChange={(v) => p.setCounts({ ...p.counts, adults: v, infants: Math.min(p.counts.infants, v) })} />
+        <Counter label="Trẻ em" hint="2 – dưới 12 tuổi" value={p.counts.children} min={0}
+          max={Math.min(8, 9 - p.counts.adults - p.counts.infants)} disabled={!enabled.CHD}
+          onChange={(v) => p.setCounts({ ...p.counts, children: v })} />
+        <Counter label="Em bé" hint="Dưới 2 tuổi, ngồi cùng người lớn" value={p.counts.infants} min={0}
+          max={Math.min(p.counts.adults, 9 - p.counts.adults - p.counts.children)} disabled={!enabled.INF}
+          onChange={(v) => p.setCounts({ ...p.counts, infants: v })} />
+        {(!enabled.CHD || !enabled.INF) && <p className="muted">Một số loại khách đang tạm đóng theo cấu hình hệ thống.</p>}
+      </fieldset>
+      <fieldset className="scenarios">
+        <legend>Kịch bản demo (dành cho buổi trình diễn)</legend>
+        <div className="scenario-grid">
+          {SCENARIOS.map((s) => (
+            <label key={s.id} className={p.scenario === s.id ? "scenario active" : "scenario"}>
+              <input type="radio" name="scenario" value={s.id} checked={p.scenario === s.id}
+                onChange={() => p.setScenario(s.id)} />
+              <strong>{s.label}</strong><small>{s.hint}</small>
+            </label>
+          ))}
+        </div>
+      </fieldset>
+      {p.error && <p className="alert error" role="alert">{p.error}</p>}
+      <button type="button" className="btn primary big" disabled={p.searching} onClick={p.onSearch}>
+        {p.searching ? "Đang tìm chuyến…" : `Tìm chuyến ${p.origin.code} → ${p.destination.code}`}
+      </button>
+    </section>
+  );
+}
+
+/* ---------------- Kết quả ---------------- */
+
+function OfferSummary({ offer }: { offer: Offer }) {
+  const offset = dayOffset(offer.departureAt, offer.arrivalAt);
+  return (
+    <div className="offer-head">
+      <div className="airline">
+        <strong>{offer.airlineName}</strong>
+        <small>{offer.flightNumber} · {formatDateVi(offer.departureAt)}</small>
+      </div>
+      <div className="times">
+        <div><strong>{formatTime(offer.departureAt)}</strong><small>{offer.origin}</small></div>
+        <div className="duration">
+          <small>{formatDuration(offer.durationMinutes)}</small>
+          <span className="line" aria-hidden="true" />
+          <small>{offer.stops === 0 ? "Bay thẳng" : `${offer.stops} điểm dừng`}</small>
+        </div>
+        <div>
+          <strong>{formatTime(offer.arrivalAt)}{offset > 0 && <sup> +{offset} ngày</sup>}</strong>
+          <small>{offer.destination}</small>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ResultsScreen(p: {
+  config: SystemConfig; result: SearchResult; counts: PassengerCounts;
+  origin: Airport; destination: Airport; departureDate: string;
+  error: string | null; quoteBusy: string | null;
+  onBack: () => void; onChoose: (o: Offer, pkg: FarePackage) => void;
+}) {
+  const airlines = useMemo(() => {
+    const map = new Map<string, string>();
+    p.result.offers.forEach((o) => map.set(o.airlineCode, o.airlineName));
+    return [...map.entries()];
+  }, [p.result]);
+  const [airlineFilter, setAirlineFilter] = useState<Set<string>>(new Set());
+  const [bucketFilter, setBucketFilter] = useState<Set<TimeBucket>>(new Set());
+  const [sort, setSort] = useState<SortMode>("price");
+  const offers = filterAndSortOffers(p.result.offers, { airlines: airlineFilter, buckets: bucketFilter, sort });
+  const total = totalPassengers(p.counts);
+
+  function toggle<T>(set: Set<T>, value: T, apply: (s: Set<T>) => void) {
+    const next = new Set(set);
+    if (next.has(value)) next.delete(value); else next.add(value);
+    apply(next);
+  }
+
+  return (
+    <section>
+      <div className="card summary-bar">
+        <div>
+          <strong>{p.origin.city} ({p.origin.code}) → {p.destination.city} ({p.destination.code})</strong>
+          <small>{formatDateVi(`${p.departureDate}T00:00:00`)} · {total} khách
+            ({p.counts.adults} người lớn{p.counts.children ? `, ${p.counts.children} trẻ em` : ""}
+            {p.counts.infants ? `, ${p.counts.infants} em bé` : ""})</small>
+        </div>
+        <button type="button" className="btn ghost" onClick={p.onBack}>Sửa tìm kiếm</button>
+      </div>
+      <div className="card filters">
+        <div className="filter-group">
+          <span>Hãng bay</span>
+          {airlines.map(([code, name]) => (
+            <button key={code} type="button" aria-pressed={airlineFilter.has(code)}
+              className={airlineFilter.has(code) ? "chip active" : "chip"}
+              onClick={() => toggle(airlineFilter, code, setAirlineFilter)}>{name}</button>
+          ))}
+        </div>
+        <div className="filter-group">
+          <span>Khung giờ bay</span>
+          {TIME_BUCKETS.map((b) => (
+            <button key={b.id} type="button" aria-pressed={bucketFilter.has(b.id)}
+              className={bucketFilter.has(b.id) ? "chip active" : "chip"}
+              onClick={() => toggle(bucketFilter, b.id, setBucketFilter)}>{b.label}</button>
+          ))}
+        </div>
+        <div className="filter-group">
+          <label htmlFor="sort">Sắp xếp</label>
+          <select id="sort" value={sort} onChange={(e) => setSort(e.target.value as SortMode)}>
+            <option value="price">Giá thấp nhất</option>
+            <option value="departure">Giờ bay sớm nhất</option>
+            <option value="duration">Thời lượng ngắn nhất</option>
+          </select>
+        </div>
+      </div>
+      <p className="muted" aria-live="polite">{offers.length} chuyến phù hợp · giá là tổng cho {total} khách</p>
+      {p.error && <p className="alert error" role="alert">{p.error}</p>}
+      {offers.length === 0 && (
+        <div className="card"><p>Không có chuyến nào khớp bộ lọc. Hãy bỏ bớt điều kiện lọc hoặc tìm ngày khác.</p></div>
+      )}
+      {offers.map((offer) => (
+        <article className="card offer" key={offer.offerId}>
+          <OfferSummary offer={offer} />
+          <div className="packages">
+            {offer.farePackages.map((pkg) => (
+              <div className="package" key={pkg.packageId}>
+                <div className="package-info">
+                  <strong>{pkg.name}</strong> <span className="code">Hạng {pkg.bookingClass}</span>
+                  <ul>
+                    <li>Xách tay {pkg.cabinBaggageKg}kg · Ký gửi {pkg.baggageKg > 0 ? `${pkg.baggageKg}kg` : "không gồm"}</li>
+                    <li>{pkg.conditions.refundable ? "Hoàn vé được" : "Không hoàn vé"} · {pkg.conditions.changeable ? "Đổi lịch được" : "Không đổi lịch"}</li>
+                    {pkg.conditions.description && <li className="muted">{pkg.conditions.description}</li>}
+                  </ul>
+                  {pkg.priceBreakdown?.length > 0 && (
+                    <ul className="breakdown">
+                      {pkg.priceBreakdown.map((line) => (
+                        <li key={line.passengerType}>
+                          {PASSENGER_LABEL[line.passengerType] ?? line.passengerType} × {line.count}: {formatVnd(line.totalVnd)}
+                        </li>
+                      ))}
+                      {p.config.serviceFeeDisplay === "separate" && pkg.serviceFeeVnd > 0 && (
+                        <li>Trong đó phí dịch vụ: {formatVnd(pkg.serviceFeeVnd)}</li>
+                      )}
+                    </ul>
+                  )}
+                </div>
+                <div className="package-price">
+                  <strong>{formatVnd(pkg.totalPriceVnd)}</strong>
+                  <small>tổng cho {total} khách</small>
+                  <button type="button" className="btn primary" disabled={!!p.quoteBusy}
+                    onClick={() => p.onChoose(offer, pkg)}>
+                    {p.quoteBusy === pkg.packageId ? "Đang giữ giá…" : "Chọn gói này"}
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </article>
+      ))}
+    </section>
+  );
+}
+
+/* ---------------- Hành khách / giữ chỗ ---------------- */
+
+function CheckoutScreen(p: {
+  config: SystemConfig; quote: Quote; offer: Offer; pkg: FarePackage;
+  counts: PassengerCounts; departureDate: string;
+  onBack: () => void; onHeld: (orderId: string) => void;
+}) {
+  const types = useMemo(() => passengerTypeList(p.counts), [p.counts]);
+  const [passengers, setPassengers] = useState<PassengerInput[]>(
+    () => types.map((type) => ({ type, firstName: "", lastName: "", dateOfBirth: "" })));
+  const [contact, setContact] = useState({ name: "", email: "", phone: "" });
+  const [accepted, setAccepted] = useState(false);
+  const [errors, setErrors] = useState<string[]>([]);
+  const [submitting, setSubmitting] = useState(false);
+  const orderKey = useRef(newIdempotencyKey());
+  const bookKey = useRef(newIdempotencyKey());
+  const createdOrderId = useRef<string | null>(null);
+
+  function setPassenger(i: number, patch: Partial<PassengerInput>) {
+    setPassengers((prev) => prev.map((x, idx) => (idx === i ? { ...x, ...patch } : x)));
+  }
+  function validate(): string[] {
+    const errs: string[] = [];
+    passengers.forEach((x, i) => {
+      const who = `Hành khách ${i + 1} (${PASSENGER_LABEL[x.type]})`;
+      if (!x.lastName.trim() || !x.firstName.trim()) errs.push(`${who}: vui lòng nhập đầy đủ họ và tên.`);
+      if (!x.dateOfBirth) errs.push(`${who}: vui lòng nhập ngày sinh.`);
+      else if (x.dateOfBirth >= dateInputValue(0)) errs.push(`${who}: ngày sinh phải ở quá khứ.`);
+    });
+    if (!contact.name.trim()) errs.push("Vui lòng nhập tên người liên hệ.");
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contact.email.trim())) errs.push("Email liên hệ chưa đúng định dạng.");
+    if (!/^\+?\d{9,12}$/.test(contact.phone.replace(/[\s.]/g, ""))) errs.push("Số điện thoại liên hệ chưa đúng (9–12 chữ số).");
+    if (!accepted) errs.push("Vui lòng tick chấp thuận điều khoản và điều kiện vé.");
+    return errs;
+  }
+  async function hold() {
+    if (submitting) return;
+    const errs = validate();
+    setErrors(errs);
+    if (errs.length) { window.scrollTo({ top: 0 }); return; }
+    setSubmitting(true);
+    try {
+      let orderId = createdOrderId.current;
+      if (!orderId) {
+        const order = await api.createOrder({
+          quoteId: p.quote.quoteId,
+          passengers: passengers.map((x) => ({ ...x, firstName: x.firstName.trim(), lastName: x.lastName.trim() })),
+          contact: { name: contact.name.trim(), email: contact.email.trim(), phone: contact.phone.trim() },
+          acceptedTerms: true,
+        }, orderKey.current);
+        orderId = order.orderId;
+        createdOrderId.current = orderId;
+      }
+      try { await api.bookOrder(orderId, bookKey.current); }
+      catch { /* mất phản hồi khi book: sang màn đơn theo dõi trạng thái, không gửi lại */ }
+      p.onHeld(orderId);
+    } catch (e) {
+      setErrors([e instanceof Error ? e.message : "Không tạo được đơn giữ chỗ. Vui lòng thử lại."]);
+      setSubmitting(false);
+    }
+  }
+
+  const typeCounters: Record<PassengerType, number> = { ADT: 0, CHD: 0, INF: 0 };
+  return (
+    <section className="checkout-grid">
+      <div>
+        <div className="card">
+          <h2>Thông tin hành khách</h2>
+          <p className="muted">Nhập họ tên đúng như giấy tờ tùy thân (không dấu nếu giấy tờ ghi không dấu).</p>
+          {errors.length > 0 && (
+            <div className="alert error" role="alert">
+              <strong>Vui lòng kiểm tra lại:</strong>
+              <ul>{errors.map((e) => <li key={e}>{e}</li>)}</ul>
+            </div>
+          )}
+          {passengers.map((x, i) => {
+            typeCounters[x.type] += 1;
+            const warning = x.dateOfBirth ? ageWarning(x.type, x.dateOfBirth, p.departureDate) : null;
+            return (
+              <fieldset key={i} className="passenger-form">
+                <legend>Hành khách {i + 1} — {PASSENGER_LABEL[x.type]} {typeCounters[x.type]}</legend>
+                <div className="form-grid">
+                  <div className="field">
+                    <label htmlFor={`ln-${i}`}>Họ</label>
+                    <input id={`ln-${i}`} value={x.lastName} autoComplete="family-name"
+                      onChange={(e) => setPassenger(i, { lastName: e.target.value })} placeholder="Ví dụ: NGUYEN" />
+                  </div>
+                  <div className="field">
+                    <label htmlFor={`fn-${i}`}>Tên đệm và tên</label>
+                    <input id={`fn-${i}`} value={x.firstName} autoComplete="given-name"
+                      onChange={(e) => setPassenger(i, { firstName: e.target.value })} placeholder="Ví dụ: VAN A" />
+                  </div>
+                  <div className="field">
+                    <label htmlFor={`dob-${i}`}>Ngày sinh</label>
+                    <input id={`dob-${i}`} type="date" max={dateInputValue(-1)} value={x.dateOfBirth}
+                      onChange={(e) => setPassenger(i, { dateOfBirth: e.target.value })} />
+                  </div>
+                </div>
+                {warning && <p className="alert warn">{warning}</p>}
+              </fieldset>
+            );
+          })}
+        </div>
+        <div className="card">
+          <h2>Thông tin liên hệ</h2>
+          <div className="form-grid">
+            <div className="field">
+              <label htmlFor="c-name">Họ tên người liên hệ</label>
+              <input id="c-name" value={contact.name} autoComplete="name"
+                onChange={(e) => setContact({ ...contact, name: e.target.value })} />
+            </div>
+            <div className="field">
+              <label htmlFor="c-email">Email nhận thông tin đơn</label>
+              <input id="c-email" type="email" value={contact.email} autoComplete="email"
+                onChange={(e) => setContact({ ...contact, email: e.target.value })} placeholder="ban@congty.vn" />
+            </div>
+            <div className="field">
+              <label htmlFor="c-phone">Số điện thoại</label>
+              <input id="c-phone" type="tel" value={contact.phone} autoComplete="tel"
+                onChange={(e) => setContact({ ...contact, phone: e.target.value })} placeholder="09xxxxxxxx" />
+            </div>
+          </div>
+        </div>
+      </div>
+      <aside className="card summary-card">
+        <h2>Tóm tắt chuyến bay</h2>
+        <OfferSummary offer={p.offer} />
+        <p><strong>Gói {p.pkg.name}</strong> · Hạng {p.pkg.bookingClass}<br />
+          Xách tay {p.pkg.cabinBaggageKg}kg · Ký gửi {p.pkg.baggageKg > 0 ? `${p.pkg.baggageKg}kg` : "không gồm"}<br />
+          {p.pkg.conditions.refundable ? "Hoàn vé được" : "Không hoàn vé"} · {p.pkg.conditions.changeable ? "Đổi lịch được" : "Không đổi lịch"}
+          {p.pkg.conditions.description && <><br /><span className="muted">{p.pkg.conditions.description}</span></>}
+        </p>
+        {p.pkg.priceBreakdown?.length > 0 && (
+          <ul className="breakdown">
+            {p.pkg.priceBreakdown.map((line) => (
+              <li key={line.passengerType}>
+                {PASSENGER_LABEL[line.passengerType] ?? line.passengerType} × {line.count}: {formatVnd(line.totalVnd)}
+              </li>
+            ))}
+          </ul>
+        )}
+        {p.config.serviceFeeDisplay === "separate" && p.quote.serviceFeeVnd > 0 && (
+          <p className="fee-line">Trong đó phí dịch vụ: {formatVnd(p.quote.serviceFeeVnd)}</p>
+        )}
+        <p className="total-line">
+          <span>Tổng cho {totalPassengers(p.counts)} khách</span>
+          <strong>{formatVnd(p.quote.totalPriceVnd)}</strong>
+        </p>
+        <p className="muted">Báo giá giữ tới {formatDateTimeVi(p.quote.expiresAt)}.</p>
+        <label className="terms">
+          <input type="checkbox" checked={accepted} onChange={(e) => setAccepted(e.target.checked)} />
+          <span>Tôi đã đọc và chấp thuận điều khoản đặt vé (phiên bản {p.config.termsVersion}) cùng điều kiện của gói cước đã chọn.
+            Đây là bản demo dữ liệu giả lập, không phát sinh đặt vé thật.</span>
+        </label>
+        <button type="button" className="btn primary big" disabled={submitting} onClick={hold}>
+          {submitting ? "Đang gửi yêu cầu giữ chỗ…" : "Giữ chỗ ngay"}
+        </button>
+        <button type="button" className="btn ghost" disabled={submitting} onClick={p.onBack}>
+          Quay lại chọn chuyến
+        </button>
+      </aside>
+    </section>
+  );
+}
+
+/* ---------------- Đơn hàng ---------------- */
+
+function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: () => void }) {
+  const [order, setOrder] = useState<Order | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [pollRound, setPollRound] = useState(0);
+  const [polling, setPolling] = useState(true);
+
+  useEffect(() => {
+    let cancelled = false;
+    let timer: number | undefined;
+    const started = Date.now();
+    setPolling(true);
+    async function tick() {
+      try {
+        const o = await api.getOrder(p.orderId);
+        if (cancelled) return;
+        setOrder(o); setError(null);
+        const waiting = o.status === "PENDING" || o.status === "UNKNOWN" || o.status === "DRAFT";
+        if (waiting && Date.now() - started < 30_000) timer = window.setTimeout(tick, 1500);
+        else setPolling(false);
+      } catch (e) {
+        if (cancelled) return;
+        setError(e instanceof Error ? e.message : "Không tải được đơn hàng.");
+        setPolling(false);
+      }
+    }
+    void tick();
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [p.orderId, pollRound]);
+
+  if (!order && !error) return <section className="card"><p>Đang tải đơn hàng…</p></section>;
+  if (!order) return (
+    <section className="card">
+      <p className="alert error" role="alert">{error}</p>
+      <button type="button" className="btn primary" onClick={() => setPollRound((r) => r + 1)}>Thử tải lại</button>{" "}
+      <button type="button" className="btn ghost" onClick={p.onNewBooking}>Đặt chuyến khác</button>
+    </section>
+  );
+
+  const waiting = order.status === "PENDING" || order.status === "UNKNOWN" || order.status === "DRAFT";
+  return (
+    <section className="card order">
+      <div aria-live="polite">
+        {order.status === "HELD" && (
+          <div className="status-banner success">
+            <h2>✓ Đã giữ chỗ thành công</h2>
+            <p>Mã giữ chỗ: <strong className="hold-code">{order.holdCode ?? "—"}</strong></p>
+            {(order.holdUntil || order.payBy) && (
+              <p>Hạn giữ / thanh toán trước: <strong>{formatDateTimeVi((order.holdUntil ?? order.payBy) as string)}</strong></p>
+            )}
+            <p>{order.nextStep ?? "Vui lòng thanh toán trước hạn giữ để xuất vé (bản demo không thu tiền thật)."}</p>
+          </div>
+        )}
+        {order.status === "UNKNOWN" && (
+          <div className="status-banner info">
+            <h2>Đang kiểm tra đặt chỗ</h2>
+            <p><strong>Đang kiểm tra đặt chỗ, vui lòng không đặt lại.</strong></p>
+            <p>Hệ thống chưa nhận được phản hồi xác nhận từ hãng. Chúng tôi đang đối soát tự động
+              {polling ? "…" : "."} Nếu cần hỗ trợ, liên hệ {p.config.supportChannelLabel}
+              {p.config.supportPhone ? ` · ${p.config.supportPhone}` : ""}
+              {p.config.supportEmail ? ` · ${p.config.supportEmail}` : ""}.</p>
+            {order.nextStep && <p>{order.nextStep}</p>}
+          </div>
+        )}
+        {(order.status === "PENDING" || order.status === "DRAFT") && (
+          <div className="status-banner info">
+            <h2>Đang gửi yêu cầu giữ chỗ…</h2>
+            <p>{order.nextStep ?? "Vui lòng chờ trong giây lát, trạng thái sẽ tự cập nhật."}</p>
+          </div>
+        )}
+        {!["HELD", "UNKNOWN", "PENDING", "DRAFT"].includes(order.status) && (
+          <div className="status-banner warn">
+            <h2>Trạng thái đơn: {order.status}</h2>
+            {order.nextStep && <p>{order.nextStep}</p>}
+          </div>
+        )}
+      </div>
+      {error && <p className="alert error" role="alert">{error}</p>}
+      <dl className="order-facts">
+        <div><dt>Mã đơn</dt><dd>{order.orderCode ?? order.orderId}</dd></div>
+        <div><dt>Trạng thái</dt><dd>{order.status}</dd></div>
+        {typeof order.totalPriceVnd === "number" && (
+          <div><dt>Tổng tiền</dt><dd>{formatVnd(order.totalPriceVnd)}</dd></div>
+        )}
+        {p.config.serviceFeeDisplay === "separate" && typeof order.serviceFeeVnd === "number" && order.serviceFeeVnd > 0 && (
+          <div><dt>Trong đó phí dịch vụ</dt><dd>{formatVnd(order.serviceFeeVnd)}</dd></div>
+        )}
+      </dl>
+      {order.offer && (<><h3>Hành trình</h3><OfferSummary offer={order.offer} /></>)}
+      {order.passengers && order.passengers.length > 0 && (
+        <>
+          <h3>Hành khách</h3>
+          <ul>
+            {order.passengers.map((x, i) => (
+              <li key={i}>{x.lastName} {x.firstName} — {PASSENGER_LABEL[x.type] ?? x.type}
+                {x.dateOfBirth ? ` · sinh ${formatDateVi(`${x.dateOfBirth}T00:00:00`)}` : ""}</li>
+            ))}
+          </ul>
+        </>
+      )}
+      {order.contact && (
+        <p className="muted">Liên hệ: {order.contact.name} · {order.contact.email} · {order.contact.phone}</p>
+      )}
+      <div className="modal-actions">
+        {waiting && !polling && (
+          <button type="button" className="btn primary" onClick={() => setPollRound((r) => r + 1)}>
+            Kiểm tra lại trạng thái
+          </button>
+        )}
+        <button type="button" className="btn ghost" onClick={p.onNewBooking}>Đặt chuyến khác</button>
+      </div>
+      <p className="muted">Bạn có thể tải lại trang này — đơn vẫn hiển thị đúng nhờ mã đơn trên đường dẫn.</p>
+    </section>
   );
 }

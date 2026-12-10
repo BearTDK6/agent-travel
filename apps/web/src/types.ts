@@ -1,0 +1,38 @@
+export type Scenario = "success" | "price-change" | "lost-response";
+export type PassengerType = "ADT" | "CHD" | "INF";
+
+export interface Airport { code: string; name: string; city: string }
+export interface PassengerCounts { adults: number; children: number; infants: number }
+
+export interface PriceBreakdownLine {
+  passengerType: PassengerType; count: number; unitPriceVnd: number; totalVnd: number;
+}
+export interface FareConditions { refundable: boolean; changeable: boolean; description?: string }
+export interface FarePackage {
+  packageId: string; name: string; bookingClass: string;
+  baggageKg: number; cabinBaggageKg: number;
+  totalPriceVnd: number; serviceFeeVnd: number;
+  priceBreakdown: PriceBreakdownLine[]; conditions: FareConditions;
+}
+export interface Offer {
+  offerId: string; airlineCode: string; airlineName: string; flightNumber: string;
+  origin: string; destination: string;
+  departureAt: string; arrivalAt: string; durationMinutes: number; stops: number;
+  farePackages: FarePackage[];
+}
+export interface SearchResult { searchId: string; status: string; offers: Offer[] }
+export interface Quote {
+  quoteId: string; status: "ACTIVE" | "PRICE_CHANGED" | string;
+  totalPriceVnd: number; previousTotalPriceVnd?: number; serviceFeeVnd: number;
+  expiresAt: string; offer?: Offer; passengers?: PassengerCounts;
+}
+export interface PassengerInput { type: PassengerType; firstName: string; lastName: string; dateOfBirth: string }
+export interface ContactInput { name: string; email: string; phone: string }
+export interface Order {
+  orderId: string; orderCode?: string;
+  status: "DRAFT" | "PENDING" | "HELD" | "UNKNOWN" | string;
+  totalPriceVnd?: number; serviceFeeVnd?: number;
+  holdCode?: string | null; holdUntil?: string | null; payBy?: string | null;
+  passengers?: PassengerInput[]; contact?: ContactInput;
+  offer?: Offer | null; scenario?: string; nextStep?: string; actions?: string[];
+}
