@@ -4,16 +4,48 @@ import type {
 
 export class ApiError extends Error {
   status: number;
-  constructor(status: number, message: string) { super(message); this.status = status; }
+  code?: string;
+  constructor(status: number, message: string, code?: string) {
+    super(message); this.status = status; this.code = code;
+  }
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+// CSRF token for the guest session, issued by GET /api/v1/session and
+// required on every POST /api/v1/* (header x-csrf-token). Cached in
+// memory only; refreshed once + retried once on an explicit CSRF 403.
+let csrfToken: string | null = null;
+let csrfRefresh: Promise<string | null> | null = null;
+
+function refreshCsrfToken(): Promise<string | null> {
+  csrfRefresh ??= (async () => {
+    try {
+      const res = await fetch("/api/v1/session", { credentials: "include" });
+      const data = (await res.json().catch(() => null)) as { csrfToken?: string } | null;
+      csrfToken = typeof data?.csrfToken === "string" ? data.csrfToken : null;
+    } catch {
+      csrfToken = null;
+    } finally {
+      csrfRefresh = null;
+    }
+    return csrfToken;
+  })();
+  return csrfRefresh;
+}
+
+async function request<T>(path: string, init?: RequestInit, csrfRetried = false): Promise<T> {
+  const method = (init?.method ?? "GET").toUpperCase();
+  const isPost = method === "POST" && path.startsWith("/api/v1/");
+  if (isPost && !csrfToken) await refreshCsrfToken();
   let res: Response;
   try {
     res = await fetch(path, {
       credentials: "include",
-      headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
       ...init,
+      headers: {
+        "Content-Type": "application/json",
+        ...(isPost && csrfToken ? { "x-csrf-token": csrfToken } : {}),
+        ...((init?.headers ?? {}) as Record<string, string>),
+      },
     });
   } catch {
     throw new ApiError(0, "Không kết nối được tới máy chủ. Vui lòng kiểm tra mạng và thử lại.");
@@ -22,10 +54,23 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let data: unknown = null;
   try { data = text ? JSON.parse(text) : null; } catch { /* giữ null */ }
   if (!res.ok) {
+    const code = (data as { code?: string } | null)?.code;
+    // Session rotated/expired server-side: refresh the token and retry
+    // exactly once — only for an explicit CSRF rejection, never for
+    // other 403s or business errors (avoids duplicate orders/books).
+    if (isPost && !csrfRetried && res.status === 403 && code === "CSRF_FAILED") {
+      csrfToken = null;
+      await refreshCsrfToken();
+      return request<T>(path, init, true);
+    }
     const msg = (data as { message?: string; error?: string } | null)?.message
       ?? (data as { error?: string } | null)?.error
       ?? `Máy chủ trả lỗi ${res.status}. Vui lòng thử lại.`;
-    throw new ApiError(res.status, msg);
+    throw new ApiError(res.status, msg, code);
+  }
+  if (path === "/api/v1/session") {
+    const token = (data as { csrfToken?: string } | null)?.csrfToken;
+    if (typeof token === "string") csrfToken = token;
   }
   return data as T;
 }
@@ -36,7 +81,7 @@ export function newIdempotencyKey(): string {
 }
 
 export const api = {
-  session: () => request<{ sessionId: string; serverTime: string }>("/api/v1/session"),
+  session: () => request<{ sessionId: string; csrfToken: string; serverTime: string }>("/api/v1/session"),
   airports: async (q: string): Promise<Airport[]> => {
     const data = await request<Airport[] | { airports: Airport[] }>(
       `/api/v1/airports?q=${encodeURIComponent(q)}`);

@@ -20,6 +20,7 @@ afterAll(() => server.close());
 
 interface Client {
   cookie: string;
+  csrfToken: string;
   call: (method: string, path: string, body?: unknown, headers?: Record<string, string>) =>
     Promise<{ status: number; body: any; headers: Headers }>;
 }
@@ -30,14 +31,20 @@ async function newClient(): Promise<Client> {
   const cookie = setCookie.split(";")[0];
   const session = await res.json();
   expect(session.sessionId).toBeTruthy();
+  expect(session.csrfToken).toBeTruthy();
   expect(session.serverTime).toBeTruthy();
   expect(setCookie).toContain("HttpOnly");
   return {
     cookie,
+    csrfToken: session.csrfToken,
     call: async (method, path, body, headers = {}) => {
       const r = await fetch(`${base}${path}`, {
         method,
-        headers: { "content-type": "application/json", cookie, ...headers },
+        headers: {
+          "content-type": "application/json", cookie,
+          ...(method === "POST" ? { "x-csrf-token": session.csrfToken } : {}),
+          ...headers,
+        },
         body: body === undefined ? undefined : JSON.stringify(body),
       });
       return { status: r.status, body: await r.json().catch(() => null), headers: r.headers };
@@ -238,7 +245,8 @@ describe("api demo flow", () => {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ searchId: search.searchId, offerId: offer.offerId, packageId: offer.farePackages[0].packageId }),
     });
-    expect(noCookieQuote.status).toBe(404);
+    expect(noCookieQuote.status).toBe(403);
+    expect((await noCookieQuote.json()).code).toBe("CSRF_FAILED");
     const noCookieSearch = await fetch(`${base}/api/v1/flight-searches/${search.searchId}`);
     expect(noCookieSearch.status).toBe(404);
   });
@@ -298,6 +306,48 @@ describe("api demo flow", () => {
     expect(setCookie).toContain("HttpOnly");
     expect(setCookie).toContain("SameSite=Lax");
     expect(setCookie).not.toContain("Secure");
+  });
+
+  it("csrf: session issues token; POST without/wrong token 403 CSRF_FAILED, with token OK, GET needs none", async () => {
+    const client = await newClient();
+    const searchBody = {
+      origin: "HAN", destination: "SGN", departureDate: futureDate(),
+      passengers: { adults: 1, children: 0, infants: 0 },
+    };
+    const post = (headers: Record<string, string>) => fetch(`${base}/api/v1/flight-searches`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...headers },
+      body: JSON.stringify(searchBody),
+    });
+
+    const noToken = await post({ cookie: client.cookie });
+    expect(noToken.status).toBe(403);
+    expect(await noToken.json()).toMatchObject({
+      code: "CSRF_FAILED", message: expect.any(String), traceId: expect.any(String),
+      action: expect.any(String), retryable: false,
+    });
+
+    const wrongToken = await post({ cookie: client.cookie, "x-csrf-token": "sai-token" });
+    expect(wrongToken.status).toBe(403);
+    expect((await wrongToken.json()).code).toBe("CSRF_FAILED");
+
+    // Token of another session does not match this cookie.
+    const other = await newClient();
+    const crossToken = await post({ cookie: client.cookie, "x-csrf-token": other.csrfToken });
+    expect(crossToken.status).toBe(403);
+
+    // No cookie at all -> 403, and no fresh session is minted by the POST.
+    const noCookie = await post({ "x-csrf-token": client.csrfToken });
+    expect(noCookie.status).toBe(403);
+    expect(noCookie.headers.get("set-cookie")).toBeNull();
+
+    const withToken = await client.call("POST", "/api/v1/flight-searches", searchBody);
+    expect(withToken.status).toBe(202);
+
+    const getNoToken = await fetch(`${base}/api/v1/airports?q=han`, {
+      headers: { cookie: client.cookie },
+    });
+    expect(getNoToken.status).toBe(200);
   });
 
   it("expired quote -> 410 on accept and order", async () => {
