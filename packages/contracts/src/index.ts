@@ -47,3 +47,103 @@ export const DEFAULT_SYSTEM_CONFIG: SystemConfig = {
   termsVersion: "2026-12-10",
   termsUrl: null,
 };
+
+/** ---- Demo S0 API contract (OTA-003, fixed for FE/BE demo 2026-12-11) ---- */
+export type PassengerType = "ADT" | "CHD" | "INF";
+export type Scenario = "success" | "price-change" | "lost-response";
+export type OrderStatus = "DRAFT" | "PENDING" | "HELD" | "UNKNOWN" | "REJECTED";
+
+export interface ApiError {
+  code: string;
+  message: string;
+  traceId: string;
+  action: string;
+  retryable: boolean;
+}
+export interface SessionResponse { sessionId: string; serverTime: string }
+export interface Airport { code: string; name: string; city: string }
+export interface PassengerCounts { adults: number; children: number; infants: number }
+export interface PriceBreakdownLine {
+  passengerType: PassengerType;
+  count: number;
+  unitPriceVnd: number;
+  totalVnd: number;
+}
+export interface FareConditions { refundable: boolean; changeable: boolean; description: string }
+export interface FarePackage {
+  packageId: string;
+  name: string;
+  bookingClass: string;
+  baggageKg: number;
+  cabinBaggageKg: number;
+  totalPriceVnd: number;
+  serviceFeeVnd: number;
+  priceBreakdown: PriceBreakdownLine[];
+  conditions: FareConditions;
+}
+export interface FlightOffer {
+  offerId: string;
+  airlineCode: string;
+  airlineName: string;
+  flightNumber: string;
+  origin: string;
+  destination: string;
+  departureAt: string;
+  arrivalAt: string;
+  durationMinutes: number;
+  stops: number;
+  farePackages: FarePackage[];
+  /** Present on quote/order snapshots: the package the customer selected. */
+  selectedPackage?: FarePackage;
+}
+export interface FlightSearchRequest {
+  origin: string;
+  destination: string;
+  departureDate: string;
+  passengers: PassengerCounts;
+  scenario?: Scenario;
+}
+export interface FlightSearch {
+  searchId: string;
+  status: "COMPLETED";
+  origin: string;
+  destination: string;
+  departureDate: string;
+  passengers: PassengerCounts;
+  scenario: Scenario;
+  offers: FlightOffer[];
+}
+export interface FlightQuote {
+  quoteId: string;
+  status: "ACTIVE" | "PRICE_CHANGED";
+  totalPriceVnd: number;
+  previousTotalPriceVnd?: number;
+  serviceFeeVnd: number;
+  expiresAt: string;
+  offer: FlightOffer;
+  passengers: PassengerCounts;
+}
+export interface OrderPassenger {
+  type: PassengerType;
+  firstName: string;
+  lastName: string;
+  dateOfBirth: string;
+}
+export interface OrderContact { name: string; email: string; phone: string }
+export interface Order {
+  orderId: string;
+  orderCode: string;
+  status: OrderStatus;
+  totalPriceVnd: number;
+  serviceFeeVnd: number;
+  holdCode: string | null;
+  holdUntil: string | null;
+  payBy: string | null;
+  passengers: OrderPassenger[];
+  contact: OrderContact;
+  offer: FlightOffer;
+  scenario: Scenario;
+  createdAt: string;
+  nextStep: string;
+  actions: string[];
+}

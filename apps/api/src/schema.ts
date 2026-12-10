@@ -1,0 +1,108 @@
+/**
+ * Idempotent PostgreSQL schema for the S0 fake demo. PostgreSQL is the
+ * source of truth for searches/quotes/orders/hold_commands; Redis/Mongo exist
+ * in compose but are not used by the demo flow yet (tech debt, OTA-005).
+ * Unique constraints are the last line of defence against double-booking:
+ * one order per quote, one hold command per order, one result per
+ * idempotency key.
+ */
+import { DEFAULT_SYSTEM_CONFIG } from "@ota/contracts";
+import type { Pool } from "pg";
+
+export const MIGRATION_SQL = `
+CREATE TABLE IF NOT EXISTS "SystemConfig" (
+  id TEXT PRIMARY KEY DEFAULT 'global',
+  config JSONB NOT NULL,
+  version INTEGER NOT NULL DEFAULT 1,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS flight_searches (
+  search_id UUID PRIMARY KEY,
+  session_id TEXT NOT NULL,
+  origin TEXT NOT NULL,
+  destination TEXT NOT NULL,
+  departure_date TEXT NOT NULL,
+  passengers JSONB NOT NULL,
+  scenario TEXT NOT NULL DEFAULT 'success',
+  status TEXT NOT NULL DEFAULT 'COMPLETED',
+  offers JSONB NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS quotes (
+  quote_id UUID PRIMARY KEY,
+  search_id UUID NOT NULL REFERENCES flight_searches(search_id),
+  session_id TEXT NOT NULL,
+  offer_id TEXT NOT NULL,
+  package_id TEXT NOT NULL,
+  status TEXT NOT NULL,
+  total_price_vnd INTEGER NOT NULL,
+  previous_total_price_vnd INTEGER,
+  service_fee_vnd INTEGER NOT NULL,
+  expires_at TIMESTAMPTZ NOT NULL,
+  offer JSONB NOT NULL,
+  passengers JSONB NOT NULL,
+  scenario TEXT NOT NULL DEFAULT 'success',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS quotes_session_idx ON quotes(session_id);
+CREATE TABLE IF NOT EXISTS orders (
+  id UUID PRIMARY KEY,
+  order_code TEXT NOT NULL UNIQUE,
+  quote_id UUID NOT NULL UNIQUE REFERENCES quotes(quote_id),
+  session_id TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'DRAFT',
+  total_price_vnd BIGINT NOT NULL,
+  service_fee_vnd INTEGER NOT NULL,
+  hold_code TEXT,
+  hold_until TIMESTAMPTZ,
+  pay_by TIMESTAMPTZ,
+  contact JSONB NOT NULL,
+  offer JSONB NOT NULL,
+  scenario TEXT NOT NULL DEFAULT 'success',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS orders_session_idx ON orders(session_id);
+CREATE TABLE IF NOT EXISTS order_passengers (
+  id SERIAL PRIMARY KEY,
+  order_id UUID NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+  type TEXT NOT NULL,
+  first_name TEXT NOT NULL,
+  last_name TEXT NOT NULL,
+  date_of_birth TEXT NOT NULL
+);
+-- Agreed API<->worker shape (dev3 owns apps/worker): worker polls
+-- status='PENDING', marks DISPATCHING before calling the provider, and
+-- UPDATEs orders.status/hold_code/hold_until. UNIQUE(order_id) enforces
+-- exactly one hold command per order.
+CREATE TABLE IF NOT EXISTS hold_commands (
+  id UUID PRIMARY KEY,
+  order_id UUID NOT NULL UNIQUE REFERENCES orders(id),
+  client_ref TEXT UNIQUE NOT NULL,
+  scenario TEXT NOT NULL,
+  status TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS hold_commands_poll_idx ON hold_commands(status, created_at);
+CREATE TABLE IF NOT EXISTS idempotency_keys (
+  session_id TEXT NOT NULL,
+  operation TEXT NOT NULL,
+  key TEXT NOT NULL,
+  payload_hash TEXT NOT NULL,
+  resource_id TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (session_id, operation, key)
+);
+`;
+
+export async function runMigrations(pool: Pool): Promise<void> {
+  await pool.query(MIGRATION_SQL);
+  // Seed Muse defaults once; never overwrite PO-edited config.
+  await pool.query(
+    `INSERT INTO "SystemConfig" (id, config, version) VALUES ('global', $1::jsonb, $2)
+     ON CONFLICT (id) DO NOTHING`,
+    [JSON.stringify(DEFAULT_SYSTEM_CONFIG), DEFAULT_SYSTEM_CONFIG.version],
+  );
+}
