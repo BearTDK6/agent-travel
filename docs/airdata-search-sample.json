@@ -1,0 +1,1171 @@
+{
+  "_meta": {
+    "purpose": "OTA-002/OTA-016 Airdata dev search sample, sanitized. Tokens/ids redacted: fareValue, bookingClassId, combinationKeys, searchId/resource id. No PII (search only, no passenger data).",
+    "capturedAt": "2026-12-10 (Asia/Saigon, night shift)",
+    "request": {
+      "method": "POST /retail/api/flights/search",
+      "body": {
+        "adult": 1,
+        "child": 0,
+        "infant": 0,
+        "type": "OW",
+        "currency": "VND",
+        "sources": [
+          "QH",
+          "VJ",
+          "VU",
+          "VN1A",
+          "9G"
+        ],
+        "flights": [
+          {
+            "startPoint": "HAN",
+            "endPoint": "SGN",
+            "departDate": "2026-12-20T00:00:00.000Z"
+          }
+        ]
+      },
+      "notes": "Without sources: HTTP 500 TypeError reading 'filter'. With sources: HTTP 200 {data:<searchId uuid>} (async operation, NOT FlightSearchRes from spec). Poll GET /flights/search/{searchId} -> status InProgress->Succeeded, resources[]; GET /flights/search/resources/{resourceId} per source."
+    },
+    "summary": {
+      "resources": 5,
+      "tripsTotal": 52,
+      "tripsBySource": {
+        "VN1A": 23,
+        "9G": 20,
+        "VJ": 6,
+        "VU": 3,
+        "QH": 0
+      },
+      "fareOptionsTotal": 305,
+      "airlines": {
+        "VN": 23,
+        "9G": 20,
+        "VJ": 6,
+        "VU": 3
+      },
+      "directTrips": 38,
+      "connectingTrips": 14,
+      "totalAdultVndRange": [
+        743240,
+        9746181
+      ]
+    },
+    "truncation": "One trip per non-empty source, first 2 fareOptions each; full response was ~580KB."
+  },
+  "operation": {
+    "status": "Succeeded",
+    "completedJobs": 5,
+    "numberOfJobs": 5,
+    "pollingInterval": 1,
+    "resources": "<redacted: 5 resource ids>"
+  },
+  "resources": [
+    {
+      "source": "VN1A",
+      "itineraryId": 1,
+      "isGroupedItineraryResponse": false,
+      "tripsTotal": 23,
+      "trips": [
+        {
+          "domestic": true,
+          "flightId": 1,
+          "itineraryId": "1",
+          "currency": "VND",
+          "operator": "VN",
+          "source": "VN1A",
+          "clientId": "VNA",
+          "airline": "VN",
+          "legs": 1,
+          "departure": {
+            "IATACode": "HAN",
+            "city": "Hà Nội",
+            "country": "VN",
+            "name": "HAN",
+            "terminal": "1",
+            "at": "2026-12-19T22:00:00.000Z",
+            "timezone": "+07:00",
+            "region": ""
+          },
+          "arrival": {
+            "IATACode": "SGN",
+            "city": "TP. Hồ Chí Minh",
+            "country": "VN",
+            "name": "SGN",
+            "terminal": "3",
+            "at": "2026-12-20T00:10:00.000Z",
+            "timezone": "+07:00",
+            "region": ""
+          },
+          "flightNumber": "205",
+          "duration": 130,
+          "mileage": 0,
+          "groupClass": "EL | EC | EF | DC | BC | DF | BF",
+          "bookingClass": "T | L | M | U | I | Z | C | D",
+          "stopPoint": "",
+          "segments": [
+            {
+              "leg": 1,
+              "airline": "VN",
+              "operating": "VN",
+              "flightNOP": "205",
+              "departure": {
+                "IATACode": "HAN",
+                "city": "Hà Nội",
+                "country": "VN",
+                "name": "HAN",
+                "terminal": "1",
+                "at": "2026-12-19T22:00:00.000Z",
+                "timezone": "+07:00"
+              },
+              "arrival": {
+                "IATACode": "SGN",
+                "city": "TP. Hồ Chí Minh",
+                "country": "VN",
+                "name": "SGN",
+                "terminal": "3",
+                "at": "2026-12-20T00:10:00.000Z",
+                "timezone": "+07:00"
+              },
+              "flightNumber": "205",
+              "duration": 130,
+              "mileage": 0,
+              "groupClass": "EL",
+              "bookingClass": "T",
+              "fareBasisCode": "TPXVNFS",
+              "marriageGrp": "",
+              "meal": "",
+              "airCraft": "321",
+              "startTerminal": "1",
+              "endTerminal": "3",
+              "segmentValue": "1",
+              "flightLegInfoList": [],
+              "segmentId": "1",
+              "cabin": "Economy Lite",
+              "bookingClassId": "<redacted>"
+            }
+          ],
+          "fareOptions": [
+            {
+              "fareAdult": 1088000,
+              "fareChild": 0,
+              "fareInfant": 0,
+              "taxAdult": 655181,
+              "taxChild": 0,
+              "taxInfant": 0,
+              "discountAdult": 0,
+              "discountChild": 0,
+              "discountInfant": 0,
+              "surchargeAdult": 0,
+              "surchargeChild": 0,
+              "surchargeInfant": 0,
+              "totalAdult": 1743181,
+              "totalChild": 0,
+              "totalInfant": 0,
+              "fareType": "Economy Lite",
+              "groupClass": "EL",
+              "bookingClass": "T",
+              "fareBasisCode": "TPXVNFS",
+              "noRefund": false,
+              "seatAvailable": 9,
+              "bagWeight": "1 PCs x 23kg | (1 piece + 1 accessory) not exceed 10kg",
+              "bagWeightUnit": "",
+              "fareValue": "<redacted>",
+              "baggageAllowances": [
+                {
+                  "passengerTypeCodes": [
+                    "ADULT"
+                  ],
+                  "quantity": 1,
+                  "baggageType": "CHECKED_BAGGAGE",
+                  "baggageClass": "PIECES",
+                  "segmentIds": [
+                    "1"
+                  ],
+                  "freeText": "1 PCs x 23kg",
+                  "measurement": {
+                    "measurementType": "WEIGHT",
+                    "unit": "KG",
+                    "value": 23
+                  }
+                },
+                {
+                  "passengerTypeCodes": [
+                    "ADULT"
+                  ],
+                  "quantity": 1,
+                  "baggageType": "CARRY_ON",
+                  "baggageClass": "PIECES",
+                  "segmentIds": [
+                    "1"
+                  ],
+                  "freeText": "(1 piece + 1 accessory) not exceed 10kg",
+                  "measurement": {
+                    "measurementType": "TOTAL_WEIGHT",
+                    "unit": "KG",
+                    "value": 10
+                  }
+                }
+              ],
+              "fareBrand": "ECONOMY",
+              "cancelPenalties": [
+                {
+                  "currency": "VND",
+                  "applies": "BeforeDeparture",
+                  "amount": 800000,
+                  "nonRefundable": false,
+                  "applicableTimeStart": null,
+                  "applicableTimeEnd": 0
+                }
+              ],
+              "changePenalties": [
+                {
+                  "currency": "VND",
+                  "applies": "BeforeDeparture",
+                  "amount": 800000,
+                  "nonRefundable": false,
+                  "applicableTimeStart": null,
+                  "applicableTimeEnd": 0
+                }
+              ],
+              "applyDob": false,
+              "applyUpgradeClass": false,
+              "applyBSVDiscount": false
+            },
+            {
+              "fareAdult": 1279000,
+              "fareChild": 0,
+              "fareInfant": 0,
+              "taxAdult": 670181,
+              "taxChild": 0,
+              "taxInfant": 0,
+              "discountAdult": 0,
+              "discountChild": 0,
+              "discountInfant": 0,
+              "surchargeAdult": 0,
+              "surchargeChild": 0,
+              "surchargeInfant": 0,
+              "totalAdult": 1949181,
+              "totalChild": 0,
+              "totalInfant": 0,
+              "fareType": "Economy Lite",
+              "groupClass": "EL",
+              "bookingClass": "T",
+              "fareBasisCode": "TPXVNF",
+              "noRefund": false,
+              "seatAvailable": 9,
+              "bagWeight": "1 PCs x 23kg | (1 piece + 1 accessory) not exceed 10kg",
+              "bagWeightUnit": "",
+              "fareValue": "<redacted>",
+              "baggageAllowances": [
+                {
+                  "passengerTypeCodes": [
+                    "ADULT"
+                  ],
+                  "quantity": 1,
+                  "baggageType": "CHECKED_BAGGAGE",
+                  "baggageClass": "PIECES",
+                  "segmentIds": [
+                    "1"
+                  ],
+                  "freeText": "1 PCs x 23kg",
+                  "measurement": {
+                    "measurementType": "WEIGHT",
+                    "unit": "KG",
+                    "value": 23
+                  }
+                },
+                {
+                  "passengerTypeCodes": [
+                    "ADULT"
+                  ],
+                  "quantity": 1,
+                  "baggageType": "CARRY_ON",
+                  "baggageClass": "PIECES",
+                  "segmentIds": [
+                    "1"
+                  ],
+                  "freeText": "(1 piece + 1 accessory) not exceed 10kg",
+                  "measurement": {
+                    "measurementType": "TOTAL_WEIGHT",
+                    "unit": "KG",
+                    "value": 10
+                  }
+                }
+              ],
+              "fareBrand": "ECONOMY",
+              "cancelPenalties": [
+                {
+                  "currency": "VND",
+                  "applies": "BeforeDeparture",
+                  "amount": 800000,
+                  "nonRefundable": false,
+                  "applicableTimeStart": null,
+                  "applicableTimeEnd": 0
+                }
+              ],
+              "changePenalties": [
+                {
+                  "currency": "VND",
+                  "applies": "BeforeDeparture",
+                  "amount": 800000,
+                  "nonRefundable": false,
+                  "applicableTimeStart": null,
+                  "applicableTimeEnd": 0
+                }
+              ],
+              "applyDob": false,
+              "applyUpgradeClass": false,
+              "applyBSVDiscount": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "source": "VU",
+      "itineraryId": 1,
+      "isGroupedItineraryResponse": false,
+      "tripsTotal": 3,
+      "trips": [
+        {
+          "domestic": true,
+          "flightId": 1,
+          "itineraryId": "1",
+          "currency": "VND",
+          "operator": "VU",
+          "source": "VU",
+          "clientId": "",
+          "airline": "VU",
+          "legs": 1,
+          "departure": {
+            "IATACode": "HAN",
+            "city": "",
+            "country": "VN",
+            "name": "",
+            "terminal": "",
+            "at": "2026-12-20T01:35:00.000Z",
+            "timezone": "+07:00",
+            "region": ""
+          },
+          "arrival": {
+            "IATACode": "SGN",
+            "city": "",
+            "country": "VN",
+            "name": "",
+            "terminal": "3",
+            "at": "2026-12-20T03:45:00.000Z",
+            "timezone": "+07:00",
+            "region": ""
+          },
+          "flightNumber": "103",
+          "duration": 130,
+          "mileage": 0,
+          "groupClass": "PREMIUM",
+          "bookingClass": "W",
+          "stopPoint": "",
+          "segments": [
+            {
+              "leg": 1,
+              "segmentId": "106189",
+              "airline": "VU",
+              "flightNumber": "103",
+              "operating": "",
+              "flightNOP": "",
+              "departure": {
+                "IATACode": "HAN",
+                "city": "",
+                "country": "",
+                "name": "",
+                "terminal": "",
+                "at": "2026-12-20T01:35:00.000Z",
+                "timezone": "+07:00"
+              },
+              "arrival": {
+                "IATACode": "SGN",
+                "city": "",
+                "country": "",
+                "name": "",
+                "terminal": "3",
+                "at": "2026-12-20T03:45:00.000Z",
+                "timezone": "+07:00"
+              },
+              "duration": 130,
+              "mileage": 0,
+              "groupClass": "PREMIUM",
+              "bookingClass": "W",
+              "marriageGrp": "",
+              "meal": "",
+              "airCraft": "321",
+              "startTerminal": "",
+              "endTerminal": "3",
+              "segmentValue": "111646",
+              "cabin": "ECONOMY",
+              "bookingClassId": "<redacted>"
+            }
+          ],
+          "fareOptions": [
+            {
+              "fareAdult": 3650000,
+              "fareChild": 0,
+              "fareInfant": 0,
+              "taxAdult": 929400,
+              "taxChild": 0,
+              "taxInfant": 0,
+              "surchargeAdult": 0,
+              "surchargeChild": 0,
+              "surchargeInfant": 0,
+              "discountAdult": 0,
+              "discountChild": null,
+              "discountInfant": null,
+              "totalAdult": 4579400,
+              "totalChild": 0,
+              "totalInfant": 0,
+              "bookingClass": "W",
+              "groupClass": "PREMIUM",
+              "fareType": "Premium",
+              "fareBrand": "PREMIUM",
+              "fareBasisCode": "WPRVNF",
+              "fareValue": "",
+              "seatAvailable": 10,
+              "noRefund": true,
+              "bagWeight": "",
+              "bagWeightUnit": "",
+              "baggages": [],
+              "baggageAllowances": [
+                {
+                  "quantity": 1,
+                  "baggageType": "CHECKED_BAGGAGE",
+                  "baggageClass": "WEIGHT",
+                  "passengerTypeCodes": [
+                    "ADULT",
+                    "CHILD"
+                  ],
+                  "measurement": {
+                    "measurementType": "WEIGHT",
+                    "unit": "Kg",
+                    "value": 32
+                  },
+                  "freeText": "32Kg",
+                  "segmentIds": [
+                    "106189"
+                  ]
+                },
+                {
+                  "quantity": 1,
+                  "baggageType": "CARRY_ON",
+                  "baggageClass": "WEIGHT",
+                  "passengerTypeCodes": [
+                    "ADULT",
+                    "CHILD",
+                    "INFANT"
+                  ],
+                  "measurement": {
+                    "measurementType": "WEIGHT",
+                    "unit": "Kg",
+                    "value": 14
+                  },
+                  "freeText": "12Kg + 2Kg",
+                  "segmentIds": [
+                    "106189"
+                  ]
+                }
+              ],
+              "cancelPenalties": [
+                {
+                  "currency": "VND",
+                  "applies": "BeforeDeparture",
+                  "amount": 540000,
+                  "nonRefundable": false,
+                  "applicableTimeStart": null,
+                  "applicableTimeEnd": 180
+                }
+              ],
+              "changePenalties": [
+                {
+                  "currency": "VND",
+                  "applies": "BeforeDeparture",
+                  "amount": 0,
+                  "nonRefundable": false,
+                  "applicableTimeStart": null,
+                  "applicableTimeEnd": 180
+                }
+              ]
+            },
+            {
+              "fareAdult": 3330000,
+              "fareChild": 0,
+              "fareInfant": 0,
+              "taxAdult": 903800,
+              "taxChild": 0,
+              "taxInfant": 0,
+              "surchargeAdult": 0,
+              "surchargeChild": 0,
+              "surchargeInfant": 0,
+              "discountAdult": 0,
+              "discountChild": null,
+              "discountInfant": null,
+              "totalAdult": 4233800,
+              "totalChild": 0,
+              "totalInfant": 0,
+              "bookingClass": "J",
+              "groupClass": "ECONOMY",
+              "fareType": "PREMIUM ECONOMY",
+              "fareBrand": "PREMIUM ECONOMY",
+              "fareBasisCode": "JPRVNF",
+              "fareValue": "",
+              "seatAvailable": 10,
+              "noRefund": false,
+              "bagWeight": "",
+              "bagWeightUnit": "",
+              "baggages": [],
+              "baggageAllowances": [
+                {
+                  "quantity": 1,
+                  "baggageType": "CHECKED_BAGGAGE",
+                  "baggageClass": "WEIGHT",
+                  "passengerTypeCodes": [
+                    "ADULT",
+                    "CHILD"
+                  ],
+                  "measurement": {
+                    "measurementType": "WEIGHT",
+                    "unit": "Kg",
+                    "value": 32
+                  },
+                  "freeText": "32Kg",
+                  "segmentIds": [
+                    "106189"
+                  ]
+                },
+                {
+                  "quantity": 1,
+                  "baggageType": "CARRY_ON",
+                  "baggageClass": "WEIGHT",
+                  "passengerTypeCodes": [
+                    "ADULT",
+                    "CHILD",
+                    "INFANT"
+                  ],
+                  "measurement": {
+                    "measurementType": "WEIGHT",
+                    "unit": "Kg",
+                    "value": 12
+                  },
+                  "freeText": "12Kg",
+                  "segmentIds": [
+                    "106189"
+                  ]
+                }
+              ],
+              "cancelPenalties": [
+                {
+                  "currency": "VND",
+                  "applies": "BeforeDeparture",
+                  "amount": 540000,
+                  "nonRefundable": false,
+                  "applicableTimeStart": null,
+                  "applicableTimeEnd": 180
+                }
+              ],
+              "changePenalties": [
+                {
+                  "currency": "VND",
+                  "applies": "BeforeDeparture",
+                  "amount": 0,
+                  "nonRefundable": false,
+                  "applicableTimeStart": null,
+                  "applicableTimeEnd": 180
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "source": "9G",
+      "itineraryId": 1,
+      "isGroupedItineraryResponse": false,
+      "tripsTotal": 20,
+      "trips": [
+        {
+          "domestic": true,
+          "flightId": 1,
+          "itineraryId": 1,
+          "currency": "VND",
+          "operator": "9G",
+          "source": "9G",
+          "clientId": "SPA",
+          "airline": "9G",
+          "legs": 1,
+          "departure": {
+            "IATACode": "HAN",
+            "name": "HAN",
+            "city": "Hà Nội",
+            "country": "VN",
+            "at": "2026-12-20T15:00:00Z",
+            "timezone": "+07:00",
+            "terminal": "1",
+            "region": ""
+          },
+          "arrival": {
+            "IATACode": "SGN",
+            "name": "SGN",
+            "city": "TP. Hồ Chí Minh",
+            "country": "VN",
+            "at": "2026-12-20T17:10:00Z",
+            "timezone": "+07:00",
+            "terminal": "3",
+            "region": ""
+          },
+          "flightNumber": "887",
+          "duration": 130,
+          "mileage": 0,
+          "groupClass": "Economy Lite",
+          "bookingClass": "A",
+          "stopPoint": "",
+          "segments": [
+            {
+              "segmentId": "9G887HANSGN2026-12-20",
+              "leg": 1,
+              "airline": "9G",
+              "operating": "9G",
+              "flightNOP": "",
+              "departure": {
+                "IATACode": "HAN",
+                "name": "HAN",
+                "city": "Hà Nội",
+                "country": "VN",
+                "at": "2026-12-20T15:00:00Z",
+                "timezone": "+07:00",
+                "terminal": "1"
+              },
+              "arrival": {
+                "IATACode": "SGN",
+                "name": "SGN",
+                "city": "TP. Hồ Chí Minh",
+                "country": "VN",
+                "at": "2026-12-20T17:10:00Z",
+                "timezone": "+07:00",
+                "terminal": "3"
+              },
+              "flightNumber": "887",
+              "duration": 130,
+              "mileage": 0,
+              "groupClass": "Economy Lite",
+              "cabin": "ECONOMY",
+              "bookingClass": "A",
+              "fareBasisCode": "AMELD0VF",
+              "marriageGrp": "",
+              "meal": "",
+              "airCraft": "32Q",
+              "startTerminal": "1",
+              "endTerminal": "3",
+              "segmentValue": "",
+              "flightLegInfoList": [],
+              "bookingClassId": "<redacted>"
+            }
+          ],
+          "fareOptions": [
+            {
+              "fareAdult": 349000,
+              "fareChild": 0,
+              "fareInfant": 0,
+              "taxAdult": 621181,
+              "taxChild": 0,
+              "taxInfant": 0,
+              "discountAdult": 0,
+              "discountChild": 0,
+              "discountInfant": 0,
+              "surchargeAdult": 0,
+              "surchargeChild": 0,
+              "surchargeInfant": 0,
+              "totalAdult": 970181,
+              "totalChild": 0,
+              "totalInfant": 0,
+              "fareType": "",
+              "fareBrand": "ECONOMY",
+              "fareBasisCode": "AMELD0VF",
+              "bookingClass": "A",
+              "groupClass": "Economy Lite",
+              "noRefund": true,
+              "seatAvailable": 1,
+              "bagWeight": "0",
+              "bagWeightUnit": "kg",
+              "fareValue": "<redacted>",
+              "baggageAllowances": [
+                {
+                  "passengerTypeCodes": [
+                    "ALL"
+                  ],
+                  "quantity": 1,
+                  "baggageType": "CHECKED_BAGGAGE",
+                  "baggageClass": "PIECES",
+                  "measurement": {
+                    "measurementType": "WEIGHT",
+                    "unit": "Kg",
+                    "value": 23
+                  },
+                  "segmentIds": [
+                    "<redacted>"
+                  ],
+                  "freeText": "1PC x 23Kg"
+                },
+                {
+                  "passengerTypeCodes": [
+                    "ALL"
+                  ],
+                  "quantity": 1,
+                  "baggageType": "CARRY_ON",
+                  "baggageClass": "PIECES",
+                  "measurement": {
+                    "measurementType": "TOTAL_WEIGHT",
+                    "unit": "Kg",
+                    "value": 7
+                  },
+                  "segmentIds": [
+                    "<redacted>"
+                  ],
+                  "freeText": "7Kg (1PC + 1 accessory)"
+                }
+              ],
+              "combinationKeys": [],
+              "refundPenalties": [
+                {
+                  "currency": "VND",
+                  "applies": "BeforeDeparture",
+                  "amount": 0,
+                  "nonRefundable": true
+                }
+              ],
+              "changePenalties": [
+                {
+                  "currency": "VND",
+                  "applies": "BeforeDeparture",
+                  "amount": 0,
+                  "nonRefundable": true
+                }
+              ],
+              "cancelPenalties": [
+                {
+                  "currency": "VND",
+                  "applies": "BeforeDeparture",
+                  "amount": 0,
+                  "nonRefundable": true
+                }
+              ],
+              "noshowPenalties": [
+                {
+                  "currency": "VND",
+                  "applies": "BeforeDeparture",
+                  "amount": 0,
+                  "nonRefundable": true
+                }
+              ]
+            },
+            {
+              "fareAdult": 909000,
+              "fareChild": 0,
+              "fareInfant": 0,
+              "taxAdult": 666181,
+              "taxChild": 0,
+              "taxInfant": 0,
+              "discountAdult": 0,
+              "discountChild": 0,
+              "discountInfant": 0,
+              "surchargeAdult": 0,
+              "surchargeChild": 0,
+              "surchargeInfant": 0,
+              "totalAdult": 1575181,
+              "totalChild": 0,
+              "totalInfant": 0,
+              "fareType": "",
+              "fareBrand": "ECONOMY",
+              "fareBasisCode": "RMESD0VF",
+              "bookingClass": "R",
+              "groupClass": "Economy Classic",
+              "noRefund": true,
+              "seatAvailable": 9,
+              "bagWeight": "0",
+              "bagWeightUnit": "kg",
+              "fareValue": "<redacted>",
+              "baggageAllowances": [
+                {
+                  "passengerTypeCodes": [
+                    "ALL"
+                  ],
+                  "quantity": 1,
+                  "baggageType": "CHECKED_BAGGAGE",
+                  "baggageClass": "PIECES",
+                  "measurement": {
+                    "measurementType": "WEIGHT",
+                    "unit": "Kg",
+                    "value": 23
+                  },
+                  "segmentIds": [
+                    "<redacted>"
+                  ],
+                  "freeText": "1PC x 23Kg"
+                },
+                {
+                  "passengerTypeCodes": [
+                    "ALL"
+                  ],
+                  "quantity": 1,
+                  "baggageType": "CARRY_ON",
+                  "baggageClass": "PIECES",
+                  "measurement": {
+                    "measurementType": "TOTAL_WEIGHT",
+                    "unit": "Kg",
+                    "value": 7
+                  },
+                  "segmentIds": [
+                    "<redacted>"
+                  ],
+                  "freeText": "7Kg (1PC + 1 accessory)"
+                }
+              ],
+              "combinationKeys": [],
+              "refundPenalties": [
+                {
+                  "currency": "VND",
+                  "applies": "BeforeDeparture",
+                  "amount": 450000,
+                  "nonRefundable": false
+                }
+              ],
+              "changePenalties": [
+                {
+                  "currency": "VND",
+                  "applies": "BeforeDeparture",
+                  "amount": 450000,
+                  "nonRefundable": false
+                }
+              ],
+              "cancelPenalties": [
+                {
+                  "currency": "VND",
+                  "applies": "BeforeDeparture",
+                  "amount": 450000,
+                  "nonRefundable": false
+                }
+              ],
+              "noshowPenalties": [
+                {
+                  "currency": "VND",
+                  "applies": "BeforeDeparture",
+                  "amount": 0,
+                  "nonRefundable": true
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "source": "VJ",
+      "itineraryId": 1,
+      "isGroupedItineraryResponse": false,
+      "tripsTotal": 6,
+      "trips": [
+        {
+          "domestic": true,
+          "flightId": 1,
+          "itineraryId": "1",
+          "currency": "VND",
+          "operator": "VJ",
+          "source": "VJ",
+          "clientId": "",
+          "airline": "VJ",
+          "legs": 2,
+          "departure": {
+            "IATACode": "HAN",
+            "city": "",
+            "country": "VN",
+            "name": "Ha Noi",
+            "terminal": "",
+            "at": "2026-12-20T02:10:00.000Z",
+            "timezone": "+07:00",
+            "region": ""
+          },
+          "arrival": {
+            "IATACode": "SGN",
+            "city": "",
+            "country": "VN",
+            "name": "Ho Chi Minh",
+            "terminal": "",
+            "at": "2026-12-20T06:45:00.000Z",
+            "timezone": "+07:00",
+            "region": ""
+          },
+          "flightNumber": "505 | 639",
+          "duration": 275,
+          "mileage": 0,
+          "groupClass": "Eco",
+          "bookingClass": "T",
+          "stopPoint": "DAD",
+          "segments": [
+            {
+              "leg": 1,
+              "segmentId": "MƒTxbdUƒpWEGDtA1E2iƒxqgRdCinqFkKTpsf2FoY6ƒw=",
+              "airline": "VJ",
+              "operating": "",
+              "flightNOP": "",
+              "departure": {
+                "IATACode": "HAN",
+                "name": "Ha Noi",
+                "city": "",
+                "country": "",
+                "at": "2026-12-20T02:10:00.000Z",
+                "timezone": "+07:00",
+                "terminal": ""
+              },
+              "arrival": {
+                "IATACode": "DAD",
+                "name": "Da Nang",
+                "city": "",
+                "country": "",
+                "at": "2026-12-20T03:30:00.000Z",
+                "timezone": "+07:00",
+                "terminal": ""
+              },
+              "flightNumber": "505",
+              "duration": 80,
+              "mileage": 0,
+              "groupClass": "Eco",
+              "bookingClass": "T",
+              "marriageGrp": "",
+              "meal": "",
+              "airCraft": "321",
+              "startTerminal": "",
+              "endTerminal": "",
+              "segmentValue": "",
+              "cabin": "ECONOMY",
+              "bookingClassId": "<redacted>"
+            },
+            {
+              "leg": 2,
+              "segmentId": "MƒTxbdUƒpWEGDtA1E2iƒxsW1r3Dwv¥djB30u0TNLdK8=",
+              "airline": "VJ",
+              "operating": "",
+              "flightNOP": "",
+              "departure": {
+                "IATACode": "DAD",
+                "name": "Da Nang",
+                "city": "",
+                "country": "",
+                "at": "2026-12-20T05:20:00.000Z",
+                "timezone": "+07:00",
+                "terminal": ""
+              },
+              "arrival": {
+                "IATACode": "SGN",
+                "name": "Ho Chi Minh",
+                "city": "",
+                "country": "",
+                "at": "2026-12-20T06:45:00.000Z",
+                "timezone": "+07:00",
+                "terminal": "1"
+              },
+              "flightNumber": "639",
+              "duration": 85,
+              "mileage": 0,
+              "groupClass": "Eco",
+              "bookingClass": "T",
+              "marriageGrp": "",
+              "meal": "",
+              "airCraft": "320",
+              "startTerminal": "",
+              "endTerminal": "1",
+              "segmentValue": "",
+              "cabin": "ECONOMY",
+              "bookingClassId": "<redacted>"
+            }
+          ],
+          "fareOptions": [
+            {
+              "fareAdult": 2820000,
+              "fareChild": 0,
+              "fareInfant": 0,
+              "taxAdult": 260000,
+              "taxChild": 0,
+              "taxInfant": 0,
+              "surchargeAdult": 549000,
+              "surchargeChild": 0,
+              "surchargeInfant": 0,
+              "discountAdult": 0,
+              "discountChild": 0,
+              "discountInfant": 0,
+              "totalAdult": 3629000,
+              "totalChild": 0,
+              "totalInfant": 0,
+              "fareType": "Eco",
+              "fareBrand": "ECO",
+              "fareBasisCode": "T1ECO",
+              "bookingClass": "T",
+              "groupClass": "Eco",
+              "noRefund": true,
+              "seatAvailable": 50,
+              "bagWeight": "",
+              "bagWeightUnit": "",
+              "fareValue": "<redacted>",
+              "expiredAt": 1796917443751,
+              "baggageAllowances": [
+                {
+                  "passengerTypeCodes": [
+                    "ALL"
+                  ],
+                  "quantity": 0,
+                  "baggageType": "CHECKED_BAGGAGE",
+                  "baggageClass": "WEIGHT",
+                  "freeText": "Not include",
+                  "measurement": null,
+                  "segmentIds": [
+                    "<redacted>",
+                    "<redacted>"
+                  ]
+                },
+                {
+                  "passengerTypeCodes": [
+                    "ALL"
+                  ],
+                  "quantity": 1,
+                  "baggageType": "CARRY_ON",
+                  "baggageClass": "WEIGHT",
+                  "freeText": "7kg",
+                  "measurement": {
+                    "measurementType": "TOTAL_WEIGHT",
+                    "unit": "KG",
+                    "value": 7
+                  },
+                  "segmentIds": [
+                    "<redacted>",
+                    "<redacted>"
+                  ]
+                }
+              ],
+              "cancelPenalties": [
+                {
+                  "currency": "VND",
+                  "applies": "BeforeDeparture",
+                  "amount": 378000,
+                  "nonRefundable": false,
+                  "applicableTimeStart": null,
+                  "applicableTimeEnd": 1440
+                }
+              ],
+              "changePenalties": [
+                {
+                  "currency": "VND",
+                  "applies": "BeforeDeparture",
+                  "amount": 378000,
+                  "nonRefundable": false,
+                  "applicableTimeStart": null,
+                  "applicableTimeEnd": 180
+                }
+              ]
+            },
+            {
+              "fareAdult": 3420000,
+              "fareChild": 0,
+              "fareInfant": 0,
+              "taxAdult": 308000,
+              "taxChild": 0,
+              "taxInfant": 0,
+              "surchargeAdult": 549000,
+              "surchargeChild": 0,
+              "surchargeInfant": 0,
+              "discountAdult": 0,
+              "discountChild": 0,
+              "discountInfant": 0,
+              "totalAdult": 4277000,
+              "totalChild": 0,
+              "totalInfant": 0,
+              "fareType": "Deluxe",
+              "fareBrand": "DELUXE",
+              "fareBasisCode": "T1DLX",
+              "bookingClass": "T",
+              "groupClass": "Deluxe",
+              "noRefund": true,
+              "seatAvailable": 50,
+              "bagWeight": "",
+              "bagWeightUnit": "",
+              "fareValue": "<redacted>",
+              "expiredAt": 1796917443751,
+              "baggageAllowances": [
+                {
+                  "passengerTypeCodes": [
+                    "ALL"
+                  ],
+                  "quantity": 1,
+                  "baggageType": "CHECKED_BAGGAGE",
+                  "baggageClass": "WEIGHT",
+                  "freeText": "20kg",
+                  "measurement": {
+                    "measurementType": "TOTAL_WEIGHT",
+                    "unit": "KG",
+                    "value": 20
+                  },
+                  "segmentIds": [
+                    "<redacted>",
+                    "<redacted>"
+                  ]
+                },
+                {
+                  "passengerTypeCodes": [
+                    "ALL"
+                  ],
+                  "quantity": 1,
+                  "baggageType": "CARRY_ON",
+                  "baggageClass": "WEIGHT",
+                  "freeText": "7kg",
+                  "measurement": {
+                    "measurementType": "TOTAL_WEIGHT",
+                    "unit": "KG",
+                    "value": 7
+                  },
+                  "segmentIds": [
+                    "<redacted>",
+                    "<redacted>"
+                  ]
+                }
+              ],
+              "cancelPenalties": [
+                {
+                  "currency": "VND",
+                  "applies": "BeforeDeparture",
+                  "amount": 378000,
+                  "nonRefundable": false,
+                  "applicableTimeStart": null,
+                  "applicableTimeEnd": 1440
+                }
+              ],
+              "changePenalties": [
+                {
+                  "currency": "VND",
+                  "applies": "BeforeDeparture",
+                  "amount": 0,
+                  "nonRefundable": false,
+                  "applicableTimeStart": null,
+                  "applicableTimeEnd": 180
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "source": "QH",
+      "itineraryId": 1,
+      "isGroupedItineraryResponse": false,
+      "tripsTotal": 0,
+      "trips": [],
+      "departure": "HAN",
+      "departureDate": "2026-12-20",
+      "arrival": "SGN"
+    }
+  ]
+}
