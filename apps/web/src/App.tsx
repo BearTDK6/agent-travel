@@ -8,7 +8,7 @@ import {
 } from "./format.js";
 import {
   CABIN_LABELS, CABIN_OPTIONS, TIME_BUCKETS, ageWarning,
-  filterAndSortOffers, passengerTypeList, totalPassengers, validateSearchCriteria,
+  filterAndSortOffers, passengerTypeList, resultsEmptyState, totalPassengers, validateSearchCriteria,
   type SortMode, type TimeBucket,
 } from "./logic.js";
 import type {
@@ -388,6 +388,9 @@ function OfferSummary({ offer }: { offer: Offer }) {
         <div>
           <strong>{formatTime(offer.arrivalAt)}{offset > 0 && <sup> +{offset} ngày</sup>}</strong>
           <small>{offer.destination}</small>
+          {/* OTA-022: when arrival falls on a later calendar day, spell the
+              arrival date out — "+1 ngày" alone is easy to misread. */}
+          {offset > 0 && <small>Ngày đến: {formatDateVi(offer.arrivalAt)}</small>}
         </div>
       </div>
     </div>
@@ -411,11 +414,20 @@ function ResultsScreen(p: {
   const [sort, setSort] = useState<SortMode>("price");
   const offers = filterAndSortOffers(p.result.offers, { airlines: airlineFilter, buckets: bucketFilter, sort });
   const total = totalPassengers(p.counts);
+  // OTA-022 (TC-04/TC-05): filtering/sorting runs only on the offers this
+  // search already returned — no second request to the provider. The empty
+  // state therefore has three distinct meanings; see resultsEmptyState.
+  const hasFilters = airlineFilter.size > 0 || bucketFilter.size > 0;
+  const emptyState = resultsEmptyState(p.result.offers.length, offers.length);
 
   function toggle<T>(set: Set<T>, value: T, apply: (s: Set<T>) => void) {
     const next = new Set(set);
     if (next.has(value)) next.delete(value); else next.add(value);
     apply(next);
+  }
+  function clearFilters() {
+    setAirlineFilter(new Set());
+    setBucketFilter(new Set());
   }
 
   return (
@@ -454,15 +466,30 @@ function ResultsScreen(p: {
             <option value="departure">Giờ bay sớm nhất</option>
             <option value="duration">Thời lượng ngắn nhất</option>
           </select>
+          {hasFilters && (
+            <button type="button" className="btn ghost" onClick={clearFilters}>Xóa bộ lọc</button>
+          )}
         </div>
       </div>
-      <p className="muted" aria-live="polite">{offers.length} chuyến phù hợp · giá là tổng cho {total} khách</p>
+      <p className="muted" aria-live="polite">
+        {offers.length} chuyến phù hợp
+        {hasFilters ? ` trên tổng ${p.result.offers.length} chuyến` : ""}
+        {" · "}giá là tổng cho {total} khách
+      </p>
       {p.error && <p className="alert error" role="alert">{p.error}</p>}
-      {offers.length === 0 && (
-        <div className="card"><p>Không có chuyến nào khớp tiêu chí đã chọn
-          (hạng {CABIN_LABELS[p.cabinClass]}{p.directOnly ? ", chỉ bay thẳng" : ""}).
-          Hãy đổi hạng ghế, bỏ "chỉ bay thẳng" hoặc tìm ngày khác — nút "Sửa tìm kiếm" ở trên
-          giữ nguyên các tiêu chí bạn đã nhập.</p></div>
+      {emptyState === "no-offers" && (
+        <div className="card"><p>Không có chuyến nào cho tuyến {p.origin.code} → {p.destination.code}
+          {" "}vào ngày {formatDateVi(`${p.departureDate}T00:00:00`)} (hạng {CABIN_LABELS[p.cabinClass]}
+          {p.directOnly ? ", chỉ bay thẳng" : ""}). Đây không phải lỗi hệ thống — nguồn vé
+          không có chuyến phù hợp. Hãy thử ngày khác hoặc đổi hạng ghế; nút "Sửa tìm kiếm"
+          ở trên giữ nguyên các tiêu chí bạn đã nhập.</p></div>
+      )}
+      {emptyState === "no-match" && (
+        <div className="card"><p>Có {p.result.offers.length} chuyến cho tuyến này nhưng không
+          chuyến nào khớp bộ lọc đã chọn (hãng bay / khung giờ). Hãy nới bộ lọc hoặc xóa
+          hết bộ lọc để xem toàn bộ chuyến.</p>
+          <button type="button" className="btn primary" onClick={clearFilters}>Xóa bộ lọc, xem tất cả</button>
+        </div>
       )}
       {offers.map((offer) => (
         <article className="card offer" key={offer.offerId}>

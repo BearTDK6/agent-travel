@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { dateInputValue, dayOffset, formatDuration, formatVnd } from "../src/format.js";
+import { dateInputValue, dayOffset, formatDateVi, formatDuration, formatVnd } from "../src/format.js";
 import {
   CABIN_LABELS, MAX_PASSENGERS, ageWarning, bucketOf, filterAndSortOffers,
-  passengerTypeList, validateSearchCriteria,
+  passengerTypeList, resultsEmptyState, validateSearchCriteria,
 } from "../src/logic.js";
 import type { Offer } from "../src/types.js";
 
@@ -64,6 +64,54 @@ describe("filterAndSortOffers", () => {
     expect(bucketOf("2026-12-17T19:00:00")).toBe("evening");
     const out = filterAndSortOffers(offers, { airlines: new Set(["VN"]), buckets: new Set(["morning"]), sort: "price" });
     expect(out.map((o) => o.offerId)).toEqual(["morning"]);
+  });
+});
+
+describe("OTA-022 filter purity (TC-04): filter/sort never re-calls the provider", () => {
+  const a = offer({ offerId: "a", airlineCode: "VN", departureAt: "2026-12-17T06:30:00" });
+  const b = offer({ offerId: "b", airlineCode: "VJ", departureAt: "2026-12-17T19:00:00" });
+  const offers = [a, b];
+  const opts = { airlines: new Set(["VJ"]), buckets: new Set(["evening" as const]), sort: "price" as const };
+
+  it("works only on the offers already loaded — no fetch, no extra input", () => {
+    // filterAndSortOffers takes plain data and returns plain data; it has no
+    // access to the network, so toggling a filter cannot trigger a provider
+    // call. The UI keeps the search result in state and re-runs this only.
+    const out = filterAndSortOffers(offers, opts);
+    expect(out.map((o) => o.offerId)).toEqual(["b"]);
+  });
+  it("does not mutate the loaded search result", () => {
+    const before = offers.map((o) => o.offerId);
+    filterAndSortOffers(offers, { airlines: new Set(), buckets: new Set(), sort: "price" });
+    filterAndSortOffers(offers, opts);
+    expect(offers.map((o) => o.offerId)).toEqual(before);
+  });
+  it("is deterministic: same filters always give the same order", () => {
+    const first = filterAndSortOffers(offers, opts).map((o) => o.offerId);
+    const second = filterAndSortOffers(offers, opts).map((o) => o.offerId);
+    expect(second).toEqual(first);
+  });
+  it("empty filters return every offer, sorted by cheapest group price", () => {
+    const out = filterAndSortOffers(offers, { airlines: new Set(), buckets: new Set(), sort: "price" });
+    expect(out.map((o) => o.offerId)).toEqual(["a", "b"]);
+  });
+});
+
+describe("OTA-022 empty states (TC-05): no flights vs filtered out vs source error", () => {
+  it("distinguishes source with no offers from filters excluding everything", () => {
+    expect(resultsEmptyState(0, 0)).toBe("no-offers");
+    expect(resultsEmptyState(5, 0)).toBe("no-match");
+    expect(resultsEmptyState(5, 3)).toBe("results");
+    expect(resultsEmptyState(1, 1)).toBe("results");
+  });
+  it("shows the arrival date when landing on a later day", () => {
+    const dep = "2026-12-17T23:30:00";
+    const arr = "2026-12-18T01:40:00";
+    expect(dayOffset(dep, arr)).toBe(1);
+    // The results screen renders this date next to the arrival time, so a
+    // +1-day landing is never confused with a same-day arrival.
+    expect(formatDateVi(arr)).toContain("18/12/2026");
+    expect(formatDateVi(arr)).not.toBe(formatDateVi(dep));
   });
 });
 

@@ -57,6 +57,19 @@ export function bucketOf(iso: string): TimeBucket {
 export function cheapestPrice(offer: Offer): number {
   return Math.min(...offer.farePackages.map((p) => p.totalPriceVnd));
 }
+/** OTA-022 (TC-05): which empty state the results screen is in.
+ *  - "results": at least one offer survives the active filters.
+ *  - "no-offers": the source itself returned no offers for this route/day
+ *    (not an error — the search succeeded, there is simply nothing to sell).
+ *  - "no-match": offers exist, but every one is excluded by the active
+ *    filters. The UI must tell these apart, because the fix differs
+ *    (change the date/cabin vs. clear the filters). */
+export type ResultsEmptyState = "results" | "no-offers" | "no-match";
+export function resultsEmptyState(totalOffers: number, filteredCount: number): ResultsEmptyState {
+  if (filteredCount > 0) return "results";
+  if (totalOffers === 0) return "no-offers";
+  return "no-match";
+}
 export type SortMode = "price" | "departure" | "duration";
 export function filterAndSortOffers(
   offers: Offer[],
