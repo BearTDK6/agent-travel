@@ -50,7 +50,7 @@ export const DEFAULT_SYSTEM_CONFIG: SystemConfig = {
 
 /** ---- Demo S0 API contract (OTA-003, fixed for FE/BE demo 2026-12-11) ---- */
 export type PassengerType = "ADT" | "CHD" | "INF";
-export type Scenario = "success" | "price-change" | "lost-response";
+export type Scenario = "success" | "price-change" | "lost-response" | "sold-out";
 export type OrderStatus = "DRAFT" | "PENDING" | "HELD" | "UNKNOWN" | "REJECTED";
 
 export interface ApiError {

@@ -1,4 +1,4 @@
-export type Scenario = "success" | "price-change" | "lost-response";
+export type Scenario = "success" | "price-change" | "lost-response" | "sold-out";
 export type PassengerType = "ADT" | "CHD" | "INF";
 
 export interface Airport { code: string; name: string; city: string }

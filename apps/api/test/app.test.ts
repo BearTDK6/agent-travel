@@ -243,6 +243,87 @@ describe("api demo flow", () => {
     expect(created.body.scenario).toBe("price-change");
   });
 
+  it("OTA-019 (TC-10): wrong client total is blocked, matching total orders; tampered snapshot is blocked", async () => {
+    const client = await newClient();
+    const { quote } = await searchAndQuote(client);
+    // Sai tổng: tổng FE hiển thị lệch 1.000đ so với snapshot của server.
+    const wrong = await client.call("POST", "/api/v1/orders",
+      { ...orderBody(quote.quoteId), expectedTotalPriceVnd: quote.totalPriceVnd + 1000 },
+      { "Idempotency-Key": "k-tc10-wrong" });
+    expect(wrong.status).toBe(422);
+    expect(wrong.body).toMatchObject({ code: "TOTAL_MISMATCH", action: "REQUOTE", retryable: false });
+    // Không tạo đơn nào: tạo lại với đúng tổng vẫn 201 (không 409 QUOTE_ALREADY_USED).
+    const right = await client.call("POST", "/api/v1/orders",
+      { ...orderBody(quote.quoteId), expectedTotalPriceVnd: quote.totalPriceVnd },
+      { "Idempotency-Key": "k-tc10-right" });
+    expect(right.status).toBe(201);
+    expect(right.body.totalPriceVnd).toBe(quote.totalPriceVnd);
+
+    // Snapshot bị sửa: breakdown cộng lại khác totalPriceVnd đã lưu.
+    const tampered = await searchAndQuote(client);
+    const sessionId = client.cookie.split("=")[1];
+    const brokenTotal = tampered.quote.totalPriceVnd + 5000;
+    await store.createQuote({
+      quoteId: "quote-tampered-tc10",
+      searchId: tampered.search.searchId,
+      sessionId,
+      offerId: tampered.offer.offerId,
+      packageId: tampered.pkg.packageId,
+      status: "ACTIVE",
+      totalPriceVnd: brokenTotal,
+      previousTotalPriceVnd: tampered.quote.previousTotalPriceVnd ?? null,
+      serviceFeeVnd: tampered.quote.serviceFeeVnd,
+      expiresAt: tampered.quote.expiresAt,
+      offer: tampered.quote.offer,
+      passengers: tampered.quote.passengers,
+      scenario: "success",
+    });
+    const blocked = await client.call("POST", "/api/v1/orders",
+      orderBody("quote-tampered-tc10"), { "Idempotency-Key": "k-tc10-tampered" });
+    expect(blocked.status).toBe(422);
+    expect(blocked.body).toMatchObject({ code: "TOTAL_MISMATCH", action: "REQUOTE" });
+  });
+
+  it("OTA-019 (TC-10): price change creates a NEW quote at the new price", async () => {
+    const client = await newClient();
+    const { search, offer, pkg, quote } = await searchAndQuote(client, "price-change");
+    expect(quote.status).toBe("PRICE_CHANGED");
+    const requote = await client.call("POST", "/api/v1/flight-quotes", {
+      searchId: search.searchId, offerId: offer.offerId, packageId: pkg.packageId,
+    });
+    expect(requote.status).toBe(201);
+    expect(requote.body.quoteId).not.toBe(quote.quoteId);
+    expect(requote.body.status).toBe("ACTIVE");
+    expect(requote.body.totalPriceVnd).toBe(quote.totalPriceVnd);
+    expect(requote.body.previousTotalPriceVnd).toBeUndefined();
+    const created = await client.call("POST", "/api/v1/orders",
+      orderBody(requote.body.quoteId), { "Idempotency-Key": "k-tc10-requote" });
+    expect(created.status).toBe(201);
+    expect(created.body.totalPriceVnd).toBe(quote.totalPriceVnd);
+  });
+
+  it("OTA-019 (TC-11): sold-out quote stops the flow with 409 SOLD_OUT, re-search still works", async () => {
+    const client = await newClient();
+    const created = await client.call("POST", "/api/v1/flight-searches", {
+      origin: "HAN", destination: "SGN", departureDate: futureDate(),
+      passengers: { adults: 1, children: 0, infants: 0 }, scenario: "sold-out",
+    });
+    expect(created.status).toBe(202);
+    const search = await client.call("GET", `/api/v1/flight-searches/${created.body.searchId}`);
+    expect(search.status).toBe(200);
+    expect(search.body.offers.length).toBeGreaterThan(0);
+    const offer = search.body.offers[0];
+    const pkg = offer.farePackages[0];
+    const quote = await client.call("POST", "/api/v1/flight-quotes", {
+      searchId: created.body.searchId, offerId: offer.offerId, packageId: pkg.packageId,
+    });
+    expect(quote.status).toBe(409);
+    expect(quote.body).toMatchObject({ code: "SOLD_OUT", action: "CHOOSE_ANOTHER", retryable: false });
+    // Luồng không kẹt: tìm lại bình thường rồi quote được.
+    const { quote: fresh } = await searchAndQuote(client);
+    expect(fresh.status).toBe("ACTIVE");
+  });
+
   it("QA1 regressions: passenger mix priced, quote echoes passengers, no-cookie cannot quote/read", async () => {
     const client = await newClient();
     const { search, quote } = await searchAndQuote(client); // 2 ADT / 1 CHD / 1 INF

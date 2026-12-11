@@ -32,6 +32,7 @@ const SCENARIOS: { id: Scenario; label: string; hint: string }[] = [
   { id: "success", label: "Thành công", hint: "Giữ chỗ bình thường, nhận mã giữ chỗ" },
   { id: "price-change", label: "Đổi giá", hint: "Giá thay đổi khi chọn gói, cần xác nhận giá mới" },
   { id: "lost-response", label: "Mất phản hồi", hint: "Đơn vào trạng thái đang kiểm tra (UNKNOWN)" },
+  { id: "sold-out", label: "Hết chỗ", hint: "Gói vừa hết chỗ khi tạo báo giá, cần chọn gói khác" },
 ];
 
 function orderIdFromHash(): string | null {
@@ -518,6 +519,9 @@ function CheckoutScreen(p: {
       if (!orderId) {
         const order = await api.createOrder({
           quoteId: p.quote.quoteId,
+          // OTA-019: send back the total shown on this screen so the
+          // server can block the order if the price moved meanwhile.
+          expectedTotalPriceVnd: p.quote.totalPriceVnd,
           passengers: passengers.map((x) => ({ ...x, firstName: x.firstName.trim(), lastName: x.lastName.trim() })),
           contact: { name: contact.name.trim(), email: contact.email.trim(), phone: contact.phone.trim() },
           acceptedTerms: true,

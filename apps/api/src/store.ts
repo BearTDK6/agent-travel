@@ -41,6 +41,15 @@ export const errSearchExpired = () =>
     "Kết quả tìm kiếm đã hết hạn, vui lòng tìm lại chuyến bay để xem giá mới nhất.",
     "RESEARCH", false,
   );
+/** OTA-019: the total the client saw no longer matches the server-side
+ *  quote snapshot (price moved, or the stored snapshot is inconsistent).
+ *  The customer re-quotes instead of ordering on a stale total. */
+export const errTotalMismatch = () =>
+  new StoreError(
+    422, "TOTAL_MISMATCH",
+    "Tổng tiền đã thay đổi, vui lòng kiểm tra lại giá mới trước khi tạo đơn.",
+    "REQUOTE", false,
+  );
 
 export interface SearchRecord {
   searchId: string;
@@ -137,6 +146,16 @@ function checkQuoteUsable(quote: QuoteRecord): void {
       "ACCEPT_PRICE",
       false,
     );
+  }
+  // OTA-019: the server re-derives the total from the stored snapshot
+  // (price breakdown + service fee) instead of trusting the stored total.
+  // A snapshot whose lines no longer add up to its total must never be
+  // ordered on — the customer re-quotes for a fresh, consistent quote.
+  const selected = quote.offer.selectedPackage;
+  if (selected) {
+    const recomputed =
+      selected.priceBreakdown.reduce((sum, l) => sum + l.totalVnd, 0) + quote.serviceFeeVnd;
+    if (recomputed !== quote.totalPriceVnd) throw errTotalMismatch();
   }
 }
 

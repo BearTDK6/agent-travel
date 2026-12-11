@@ -25,7 +25,7 @@ const QUOTE_TTL_MS = 15 * 60_000;
 /** OTA-018: search-cache lifetime. A search older than this is stale:
  *  its offers must not be quoted — the client re-searches instead. */
 const SEARCH_TTL_MS = 30 * 60_000;
-const SCENARIOS: Scenario[] = ["success", "price-change", "lost-response"];
+const SCENARIOS: Scenario[] = ["success", "price-change", "lost-response", "sold-out"];
 
 function fail(res: Response, status: number, code: string, message: string, action = "NONE", retryable = false): void {
   res.status(status).json({ code, message, traceId: randomUUID(), action, retryable });
@@ -268,6 +268,16 @@ export function createApp(store: Store = new InMemoryStore()): Express {
     const offer = search.offers.find((o) => o.offerId === body.offerId);
     const pkg = offer?.farePackages.find((p) => p.packageId === body.packageId);
     if (!offer || !pkg) throw errNotFound("Chuyến bay/gói giá");
+    // OTA-019 (TC-11): the provider reports this package sold out. The
+    // flow stops here — no quote is created — and the customer picks
+    // another package or re-searches instead of ordering on a dead offer.
+    if (search.scenario === "sold-out") {
+      return fail(
+        res, 409, "SOLD_OUT",
+        "Gói giá này vừa hết chỗ. Vui lòng chọn gói khác hoặc tìm lại chuyến bay.",
+        "CHOOSE_ANOTHER", false,
+      );
+    }
 
     let status: QuoteRecord["status"] = "ACTIVE";
     let totalPriceVnd = pkg.totalPriceVnd;
@@ -327,6 +337,25 @@ export function createApp(store: Store = new InMemoryStore()): Express {
     }
     const quote = await store.getQuote(body.quoteId, sessionId);
     if (!quote) throw errNotFound("Báo giá");
+    // OTA-019 (TC-10): the client sends back the total it showed the
+    // customer. The server is the only source of truth for price — a
+    // total that no longer matches the quote snapshot blocks the order
+    // (stale screen, tampered request, or a price that moved after the
+    // quote). Absent means an older client: the snapshot check in the
+    // store still guards the order.
+    if (body.expectedTotalPriceVnd !== undefined) {
+      const expectedTotal = body.expectedTotalPriceVnd;
+      if (typeof expectedTotal !== "number" || !Number.isInteger(expectedTotal) || expectedTotal < 0) {
+        return badRequest(res, "Tổng tiền dự kiến không hợp lệ.");
+      }
+      if (expectedTotal !== quote.totalPriceVnd) {
+        return fail(
+          res, 422, "TOTAL_MISMATCH",
+          "Tổng tiền đã thay đổi, vui lòng kiểm tra lại giá mới trước khi tạo đơn.",
+          "REQUOTE", false,
+        );
+      }
+    }
     // Expiry/status enforced in store.createOrder so idempotent replay
     // of an already-created order still returns it after quote expiry.
 

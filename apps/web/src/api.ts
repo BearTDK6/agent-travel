@@ -101,6 +101,9 @@ export const api = {
     request<Quote>(`/api/v1/flight-quotes/${encodeURIComponent(quoteId)}/accept`, { method: "POST", body: "{}" }),
   createOrder: (body: {
     quoteId: string; passengers: PassengerInput[]; contact: ContactInput; acceptedTerms: true;
+    /** OTA-019: total the checkout screen showed the customer; the server
+     *  blocks the order (422 TOTAL_MISMATCH) if it no longer matches. */
+    expectedTotalPriceVnd?: number;
   }, idempotencyKey: string) => request<Order>("/api/v1/orders", {
     method: "POST", body: JSON.stringify(body), headers: { "Idempotency-Key": idempotencyKey },
   }),
