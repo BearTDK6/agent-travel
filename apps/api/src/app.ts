@@ -12,14 +12,19 @@ import type { FlightQuote, Order, PassengerCounts, Scenario } from "@ota/contrac
 import { fakeOffers, orderPresentation, payloadHash, roundToThousand, searchAirports, searchAirlines, isValidAirportCode } from "./domain.js";
 import {
   errNotFound,
+  errSearchExpired,
   InMemoryStore,
   StoreError,
   type OrderRecord,
   type QuoteRecord,
+  type SearchRecord,
   type Store,
 } from "./store.js";
 
 const QUOTE_TTL_MS = 15 * 60_000;
+/** OTA-018: search-cache lifetime. A search older than this is stale:
+ *  its offers must not be quoted — the client re-searches instead. */
+const SEARCH_TTL_MS = 30 * 60_000;
 const SCENARIOS: Scenario[] = ["success", "price-change", "lost-response"];
 
 function fail(res: Response, status: number, code: string, message: string, action = "NONE", retryable = false): void {
@@ -81,6 +86,13 @@ function validDateString(v: unknown): v is string {
 }
 function todayInVietnam(): string {
   return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Ho_Chi_Minh" }).format(new Date());
+}
+
+/** OTA-018: a search whose cache expired must not be read or quoted.
+ *  Wrong session still 404s first (store.getSearch), so this only fires
+ *  for the owning session — expiry is never leaked across sessions. */
+function checkSearchUsable(search: SearchRecord): void {
+  if (new Date(search.expiresAt).getTime() <= Date.now()) throw errSearchExpired();
 }
 
 function quoteView(q: QuoteRecord): FlightQuote {
@@ -209,18 +221,27 @@ export function createApp(store: Store = new InMemoryStore()): Express {
     if (!SCENARIOS.includes(scenario)) return badRequest(res, "Kịch bản demo không hợp lệ.");
 
     const searchId = randomUUID();
+    // OTA-018: bind the cached result to this session, to the provider's
+    // search reference, to a 30-minute expiry, and to the fee-schedule
+    // version in force right now (SystemConfig.version).
+    const config = await store.getSystemConfig();
+    const expiresAt = new Date(Date.now() + SEARCH_TTL_MS).toISOString();
     await store.createSearch({
       searchId, sessionId, origin, destination,
       departureDate: body.departureDate, passengers, scenario,
+      expiresAt,
+      providerRef: `fake-${randomUUID()}`,
+      feeVersion: config.version,
       offers: fakeOffers(origin, destination, body.departureDate, passengers),
     });
-    res.status(202).json({ searchId, status: "COMPLETED" });
+    res.status(202).json({ searchId, status: "COMPLETED", expiresAt });
   }));
 
   app.get("/api/v1/flight-searches/:searchId", wrap(async (req, res) => {
     const sessionId = sessionIdOf(req, res);
     const search = await store.getSearch(String(req.params.searchId), sessionId);
     if (!search) throw errNotFound("Kết quả tìm kiếm");
+    checkSearchUsable(search);
     res.json({
       searchId: search.searchId,
       status: "COMPLETED",
@@ -229,6 +250,7 @@ export function createApp(store: Store = new InMemoryStore()): Express {
       departureDate: search.departureDate,
       passengers: search.passengers,
       scenario: search.scenario,
+      expiresAt: search.expiresAt,
       offers: search.offers,
     });
   }));
@@ -242,6 +264,7 @@ export function createApp(store: Store = new InMemoryStore()): Express {
     }
     const search = await store.getSearch(body.searchId, sessionId);
     if (!search) throw errNotFound("Kết quả tìm kiếm");
+    checkSearchUsable(search);
     const offer = search.offers.find((o) => o.offerId === body.offerId);
     const pkg = offer?.farePackages.find((p) => p.packageId === body.packageId);
     if (!offer || !pkg) throw errNotFound("Chuyến bay/gói giá");

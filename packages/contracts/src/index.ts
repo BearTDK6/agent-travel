@@ -165,6 +165,9 @@ export interface FlightSearch {
   departureDate: string;
   passengers: PassengerCounts;
   scenario: Scenario;
+  /** OTA-018: search-cache expiry (ISO 8601). Reading a search or quoting
+   *  from it after this instant returns 410 SEARCH_EXPIRED. */
+  expiresAt: string;
   offers: FlightOffer[];
 }
 export interface FlightQuote {

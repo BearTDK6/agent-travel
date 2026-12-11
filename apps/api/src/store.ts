@@ -34,6 +34,13 @@ export const errIdempotencyConflict = () =>
   new StoreError(409, "IDEMPOTENCY_CONFLICT", "Idempotency-Key đã được dùng với nội dung khác.", "NONE", false);
 export const errQuoteExpired = () =>
   new StoreError(410, "QUOTE_EXPIRED", "Báo giá đã hết hạn, vui lòng tìm chuyến và chọn lại giá.", "REQUOTE", false);
+/** OTA-018: search cache expired — the cached offers must not be quoted. */
+export const errSearchExpired = () =>
+  new StoreError(
+    410, "SEARCH_EXPIRED",
+    "Kết quả tìm kiếm đã hết hạn, vui lòng tìm lại chuyến bay để xem giá mới nhất.",
+    "RESEARCH", false,
+  );
 
 export interface SearchRecord {
   searchId: string;
@@ -43,6 +50,15 @@ export interface SearchRecord {
   departureDate: string;
   passengers: PassengerCounts;
   scenario: Scenario;
+  /** OTA-018: search-cache expiry; reads/quotes after this instant fail 410. */
+  expiresAt: string;
+  /** OTA-018: provider-side customer/search reference bound to this cache
+   *  entry. Fake mode mints `fake-<uuid>`; a real provider (Airdata) fills
+   *  its own search/session token here instead. Never a real PNR. */
+  providerRef: string;
+  /** OTA-018: SystemConfig.version captured at search time — the fee
+   *  schedule version the cached prices were computed under. */
+  feeVersion: number;
   offers: FlightOffer[];
 }
 export interface QuoteRecord {
@@ -261,10 +277,11 @@ export class PgStore implements Store {
   }
   async createSearch(rec: SearchRecord): Promise<void> {
     await this.pool.query(
-      `INSERT INTO flight_searches (search_id, session_id, origin, destination, departure_date, passengers, scenario, offers)
-       VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,$8::jsonb)`,
+      `INSERT INTO flight_searches (search_id, session_id, origin, destination, departure_date, passengers, scenario, expires_at, provider_ref, fee_version, offers)
+       VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9,$10,$11::jsonb)`,
       [rec.searchId, rec.sessionId, rec.origin, rec.destination, rec.departureDate,
-       JSON.stringify(rec.passengers), rec.scenario, JSON.stringify(rec.offers)],
+       JSON.stringify(rec.passengers), rec.scenario, rec.expiresAt, rec.providerRef, rec.feeVersion,
+       JSON.stringify(rec.offers)],
     );
   }
   async getSearch(searchId: string, sessionId: string): Promise<SearchRecord | null> {
@@ -280,6 +297,11 @@ export class PgStore implements Store {
       departureDate: String(r.departure_date),
       passengers: r.passengers as PassengerCounts,
       scenario: r.scenario as Scenario,
+      // Rows written before OTA-018 have no expiry: treat them as already
+      // expired (stale cache) instead of honouring them forever.
+      expiresAt: iso(r.expires_at) ?? new Date(0).toISOString(),
+      providerRef: String(r.provider_ref ?? ""),
+      feeVersion: Number(r.fee_version ?? 0),
       offers: r.offers as FlightOffer[],
     };
   }

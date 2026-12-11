@@ -26,9 +26,17 @@ CREATE TABLE IF NOT EXISTS flight_searches (
   passengers JSONB NOT NULL,
   scenario TEXT NOT NULL DEFAULT 'success',
   status TEXT NOT NULL DEFAULT 'COMPLETED',
+  -- OTA-018: search-cache binding (session + provider ref + expiry + fee version).
+  expires_at TIMESTAMPTZ,
+  provider_ref TEXT,
+  fee_version INTEGER,
   offers JSONB NOT NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+-- OTA-018: backfill for databases created before these columns existed.
+ALTER TABLE flight_searches ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;
+ALTER TABLE flight_searches ADD COLUMN IF NOT EXISTS provider_ref TEXT;
+ALTER TABLE flight_searches ADD COLUMN IF NOT EXISTS fee_version INTEGER;
 CREATE TABLE IF NOT EXISTS quotes (
   quote_id UUID PRIMARY KEY,
   search_id UUID NOT NULL REFERENCES flight_searches(search_id),

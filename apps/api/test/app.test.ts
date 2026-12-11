@@ -368,6 +368,49 @@ describe("api demo flow", () => {
     expect(getNoToken.status).toBe(200);
   });
 
+  it("OTA-018 (TC-09): search cache binds session/provider/fee version and expires with guidance", async () => {
+    const client = await newClient();
+    const created = await client.call("POST", "/api/v1/flight-searches", {
+      origin: "HAN", destination: "SGN", departureDate: futureDate(),
+      passengers: { adults: 1, children: 0, infants: 0 },
+    });
+    expect(created.status).toBe(202);
+    expect(created.body.expiresAt).toBeTruthy();
+    const ttlMs = new Date(created.body.expiresAt).getTime() - Date.now();
+    expect(ttlMs).toBeGreaterThan(25 * 60_000);
+    expect(ttlMs).toBeLessThanOrEqual(30 * 60_000);
+
+    const search = await client.call("GET", `/api/v1/flight-searches/${created.body.searchId}`);
+    expect(search.status).toBe(200);
+    expect(search.body.expiresAt).toBe(created.body.expiresAt);
+
+    // Binding recorded on the store record: provider ref + fee version.
+    const rec = await store.getSearch(created.body.searchId, client.cookie.split("=")[1]);
+    expect(rec).toBeTruthy();
+    expect(rec!.providerRef).toMatch(/^fake-[0-9a-f-]{36}$/);
+    expect(rec!.feeVersion).toBe(1); // DEFAULT_SYSTEM_CONFIG.version
+    expect(rec!.expiresAt).toBe(created.body.expiresAt);
+
+    // Expired cache: read and quote both fail 410 SEARCH_EXPIRED with guidance.
+    rec!.expiresAt = new Date(Date.now() - 1000).toISOString();
+    const expired = await client.call("GET", `/api/v1/flight-searches/${created.body.searchId}`);
+    expect(expired.status).toBe(410);
+    expect(expired.body).toMatchObject({
+      code: "SEARCH_EXPIRED", action: "RESEARCH", retryable: false,
+    });
+    expect(expired.body.message).toMatch(/tìm lại/);
+    const offer = search.body.offers[0];
+    const staleQuote = await client.call("POST", "/api/v1/flight-quotes", {
+      searchId: created.body.searchId, offerId: offer.offerId, packageId: offer.farePackages[0].packageId,
+    });
+    expect(staleQuote.status).toBe(410);
+    expect(staleQuote.body.code).toBe("SEARCH_EXPIRED");
+
+    // Another session still gets 404 (not 410): expiry is never leaked.
+    const mallory = await newClient();
+    expect((await mallory.call("GET", `/api/v1/flight-searches/${created.body.searchId}`)).status).toBe(404);
+  });
+
   it("expired quote -> 410 on accept and order", async () => {
     const client = await newClient();
     const { quote } = await searchAndQuote(client);
