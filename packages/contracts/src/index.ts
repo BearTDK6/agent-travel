@@ -61,7 +61,21 @@ export interface ApiError {
   retryable: boolean;
 }
 export interface SessionResponse { sessionId: string; serverTime: string }
-export interface Airport { code: string; name: string; city: string }
+export interface Airport {
+  code: string; // IATA, uppercase
+  name: string; // Vietnamese name with diacritics
+  city: string;
+  /** OTA-015 catalog fields; optional so older FE fallbacks stay valid. */
+  countryCode?: string;
+  timezone?: string; // IANA, e.g. Asia/Ho_Chi_Minh
+  active?: boolean;
+}
+export interface Airline {
+  code: string; // IATA designator, uppercase
+  name: string;
+  countryCode?: string;
+  active?: boolean;
+}
 export interface PassengerCounts { adults: number; children: number; infants: number }
 export interface PriceBreakdownLine {
   passengerType: PassengerType;

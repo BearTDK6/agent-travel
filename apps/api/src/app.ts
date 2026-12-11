@@ -9,7 +9,7 @@
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import express, { type Express, type NextFunction, type Request, type Response } from "express";
 import type { FlightQuote, Order, PassengerCounts, Scenario } from "@ota/contracts";
-import { fakeOffers, orderPresentation, payloadHash, roundToThousand, searchAirports, AIRPORTS } from "./domain.js";
+import { fakeOffers, orderPresentation, payloadHash, roundToThousand, searchAirports, searchAirlines, isValidAirportCode } from "./domain.js";
 import {
   errNotFound,
   InMemoryStore,
@@ -168,7 +168,14 @@ export function createApp(store: Store = new InMemoryStore()): Express {
 
   app.get("/api/v1/airports", (req, res) => {
     sessionIdOf(req, res);
+    res.setHeader("Cache-Control", "public, max-age=300");
     res.json(searchAirports(typeof req.query.q === "string" ? req.query.q : ""));
+  });
+
+  app.get("/api/v1/airlines", (req, res) => {
+    sessionIdOf(req, res);
+    res.setHeader("Cache-Control", "public, max-age=300");
+    res.json(searchAirlines(typeof req.query.q === "string" ? req.query.q : ""));
   });
 
   app.post("/api/v1/flight-searches", wrap(async (req, res) => {
@@ -177,7 +184,7 @@ export function createApp(store: Store = new InMemoryStore()): Express {
     if (!isRecord(body)) return badRequest(res, "Nội dung tìm kiếm không hợp lệ.");
     const origin = typeof body.origin === "string" ? body.origin.toUpperCase() : "";
     const destination = typeof body.destination === "string" ? body.destination.toUpperCase() : "";
-    if (!AIRPORTS.some((a) => a.code === origin) || !AIRPORTS.some((a) => a.code === destination)) {
+    if (!isValidAirportCode(origin) || !isValidAirportCode(destination)) {
       return badRequest(res, "Sân bay đi/đến không hợp lệ.");
     }
     if (origin === destination) return badRequest(res, "Sân bay đi và đến phải khác nhau.");
