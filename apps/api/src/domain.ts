@@ -247,6 +247,20 @@ export function fakeOffers(
   return offers;
 }
 
+/** OTA-021: keep only the offers matching the search form's cabin /
+ *  direct-only criteria. Pure — no store access, so the API handler and
+ *  tests share it. An omitted criterion matches everything; a cabin the
+ *  provider does not serve (e.g. BUSINESS on the fake ECONOMY-only
+ *  schedule) legitimately yields zero offers. */
+export function filterOffersByCriteria(
+  offers: FlightOffer[],
+  criteria: { cabinClass?: CabinClass; directOnly?: boolean },
+): FlightOffer[] {
+  return offers.filter((o) =>
+    (criteria.cabinClass === undefined || o.cabinClass === criteria.cabinClass) &&
+    (criteria.directOnly !== true || o.stops === 0));
+}
+
 /** Stable hash of a JSON payload for idempotency conflict detection. */
 export function payloadHash(payload: unknown): string {
   return createHash("sha256").update(stableStringify(payload)).digest("hex");

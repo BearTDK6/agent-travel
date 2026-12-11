@@ -7,11 +7,12 @@ import {
   formatDuration, formatTime, formatVnd,
 } from "./format.js";
 import {
-  TIME_BUCKETS, ageWarning, filterAndSortOffers, passengerTypeList, totalPassengers,
+  CABIN_LABELS, CABIN_OPTIONS, TIME_BUCKETS, ageWarning,
+  filterAndSortOffers, passengerTypeList, totalPassengers, validateSearchCriteria,
   type SortMode, type TimeBucket,
 } from "./logic.js";
 import type {
-  Airport, FarePackage, Offer, Order, PassengerCounts, PassengerInput,
+  Airport, CabinClass, FarePackage, Offer, Order, PassengerCounts, PassengerInput,
   PassengerType, Quote, Scenario, SearchResult,
 } from "./types.js";
 
@@ -48,6 +49,11 @@ export default function App() {
   const [destination, setDestination] = useState<Airport>(FALLBACK_AIRPORTS[1]);
   const [departureDate, setDepartureDate] = useState(() => dateInputValue(7));
   const [counts, setCounts] = useState<PassengerCounts>({ adults: 1, children: 0, infants: 0 });
+  // OTA-021: cabin + direct-only criteria from the search form. The fake
+  // provider only serves ECONOMY direct flights, so other cabins return
+  // no offers — the form says so instead of failing silently.
+  const [cabinClass, setCabinClass] = useState<CabinClass>("ECONOMY");
+  const [directOnly, setDirectOnly] = useState(false);
   const [scenario, setScenario] = useState<Scenario>("success");
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
@@ -90,12 +96,15 @@ export default function App() {
   async function handleSearch() {
     if (searching) return;
     setSearchError(null);
-    if (origin.code === destination.code) { setSearchError("Điểm đi và điểm đến không được trùng nhau."); return; }
-    if (departureDate < dateInputValue(0)) { setSearchError("Ngày bay không được ở quá khứ."); return; }
+    // OTA-021: one shared guard (logic.ts) — same rules as the API, so a
+    // bad date or an oversized group is blocked before any request.
+    const invalid = validateSearchCriteria({ origin: origin.code, destination: destination.code, departureDate, counts });
+    if (invalid) { setSearchError(invalid); return; }
     setSearching(true);
     try {
       const res = await searchFlights({
         origin: origin.code, destination: destination.code, departureDate, passengers: counts, scenario,
+        cabinClass, directOnly,
       });
       setResult(res); setScreen("results"); window.scrollTo({ top: 0 });
     } catch (e) {
@@ -158,11 +167,14 @@ export default function App() {
             setOrigin={setOrigin} setDestination={setDestination}
             departureDate={departureDate} setDepartureDate={setDepartureDate}
             counts={counts} setCounts={setCounts} scenario={scenario} setScenario={setScenario}
+            cabinClass={cabinClass} setCabinClass={setCabinClass}
+            directOnly={directOnly} setDirectOnly={setDirectOnly}
             searching={searching} error={searchError} onSearch={handleSearch} />
         )}
         {screen === "results" && result && (
           <ResultsScreen config={config} result={result} counts={counts}
             origin={origin} destination={destination} departureDate={departureDate}
+            cabinClass={cabinClass} directOnly={directOnly}
             error={searchError} quoteBusy={quoteBusy}
             onBack={() => setScreen("search")} onChoose={choosePackage} />
         )}
@@ -287,6 +299,8 @@ function SearchScreen(p: {
   departureDate: string; setDepartureDate: (d: string) => void;
   counts: PassengerCounts; setCounts: (c: PassengerCounts) => void;
   scenario: Scenario; setScenario: (s: Scenario) => void;
+  cabinClass: CabinClass; setCabinClass: (c: CabinClass) => void;
+  directOnly: boolean; setDirectOnly: (v: boolean) => void;
   searching: boolean; error: string | null; onSearch: () => void;
 }) {
   const enabled = p.config.passengerTypesEnabled;
@@ -306,6 +320,21 @@ function SearchScreen(p: {
             onChange={(e) => p.setDepartureDate(e.target.value)} />
           <small className="muted">{formatDateVi(`${p.departureDate}T00:00:00`)}</small>
         </div>
+        <div className="field">
+          <label htmlFor="cabin">Hạng ghế</label>
+          <select id="cabin" value={p.cabinClass}
+            onChange={(e) => p.setCabinClass(e.target.value as CabinClass)}>
+            {CABIN_OPTIONS.map((o) => (
+              <option key={o.id} value={o.id}>{o.label}</option>
+            ))}
+          </select>
+          <small className="muted">Bản demo dữ liệu giả hiện chỉ có hạng Phổ thông.</small>
+        </div>
+        <label className="direct-only">
+          <input type="checkbox" checked={p.directOnly}
+            onChange={(e) => p.setDirectOnly(e.target.checked)} />
+          <span>Chỉ bay thẳng (không quá cảnh)</span>
+        </label>
       </div>
       <fieldset className="passengers">
         <legend>Hành khách ({total} khách)</legend>
@@ -368,6 +397,7 @@ function OfferSummary({ offer }: { offer: Offer }) {
 function ResultsScreen(p: {
   config: SystemConfig; result: SearchResult; counts: PassengerCounts;
   origin: Airport; destination: Airport; departureDate: string;
+  cabinClass: CabinClass; directOnly: boolean;
   error: string | null; quoteBusy: string | null;
   onBack: () => void; onChoose: (o: Offer, pkg: FarePackage) => void;
 }) {
@@ -395,7 +425,8 @@ function ResultsScreen(p: {
           <strong>{p.origin.city} ({p.origin.code}) → {p.destination.city} ({p.destination.code})</strong>
           <small>{formatDateVi(`${p.departureDate}T00:00:00`)} · {total} khách
             ({p.counts.adults} người lớn{p.counts.children ? `, ${p.counts.children} trẻ em` : ""}
-            {p.counts.infants ? `, ${p.counts.infants} em bé` : ""})</small>
+            {p.counts.infants ? `, ${p.counts.infants} em bé` : ""}) · Hạng {CABIN_LABELS[p.cabinClass]}
+            {p.directOnly ? " · Chỉ bay thẳng" : ""}</small>
         </div>
         <button type="button" className="btn ghost" onClick={p.onBack}>Sửa tìm kiếm</button>
       </div>
@@ -428,7 +459,10 @@ function ResultsScreen(p: {
       <p className="muted" aria-live="polite">{offers.length} chuyến phù hợp · giá là tổng cho {total} khách</p>
       {p.error && <p className="alert error" role="alert">{p.error}</p>}
       {offers.length === 0 && (
-        <div className="card"><p>Không có chuyến nào khớp bộ lọc. Hãy bỏ bớt điều kiện lọc hoặc tìm ngày khác.</p></div>
+        <div className="card"><p>Không có chuyến nào khớp tiêu chí đã chọn
+          (hạng {CABIN_LABELS[p.cabinClass]}{p.directOnly ? ", chỉ bay thẳng" : ""}).
+          Hãy đổi hạng ghế, bỏ "chỉ bay thẳng" hoặc tìm ngày khác — nút "Sửa tìm kiếm" ở trên
+          giữ nguyên các tiêu chí bạn đã nhập.</p></div>
       )}
       {offers.map((offer) => (
         <article className="card offer" key={offer.offerId}>

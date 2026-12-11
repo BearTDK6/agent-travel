@@ -156,6 +156,12 @@ export interface FlightSearchRequest {
   departureDate: string;
   passengers: PassengerCounts;
   scenario?: Scenario;
+  /** OTA-021: cabin the customer wants. Optional; when omitted the
+   *  provider returns every cabin it has. The fake provider only
+   *  generates ECONOMY offers, so other cabins return no offers. */
+  cabinClass?: CabinClass;
+  /** OTA-021: when true, only non-stop offers (stops === 0) are returned. */
+  directOnly?: boolean;
 }
 export interface FlightSearch {
   searchId: string;

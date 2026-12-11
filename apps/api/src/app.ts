@@ -8,8 +8,8 @@
  */
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import express, { type Express, type NextFunction, type Request, type Response } from "express";
-import type { FlightQuote, Order, PassengerCounts, Scenario } from "@ota/contracts";
-import { fakeOffers, orderPresentation, payloadHash, roundToThousand, searchAirports, searchAirlines, isValidAirportCode } from "./domain.js";
+import type { CabinClass, FlightQuote, Order, PassengerCounts, Scenario } from "@ota/contracts";
+import { fakeOffers, filterOffersByCriteria, orderPresentation, payloadHash, roundToThousand, searchAirports, searchAirlines, isValidAirportCode } from "./domain.js";
 import {
   errNotFound,
   errSearchExpired,
@@ -31,6 +31,8 @@ const QUOTE_TTL_MS = 15 * 60_000;
  *  its offers must not be quoted — the client re-searches instead. */
 const SEARCH_TTL_MS = 30 * 60_000;
 const SCENARIOS: Scenario[] = ["success", "price-change", "lost-response", "sold-out"];
+/** OTA-021: cabins the search form may request (contracts CabinClass). */
+const CABIN_CLASSES: CabinClass[] = ["ECONOMY", "PREMIUM_ECONOMY", "BUSINESS", "FIRST"];
 
 function fail(res: Response, status: number, code: string, message: string, action = "NONE", retryable = false): void {
   res.status(status).json({ code, message, traceId: randomUUID(), action, retryable });
@@ -233,6 +235,14 @@ export function createApp(
     }
     const scenario = (typeof body.scenario === "string" ? body.scenario : "success") as Scenario;
     if (!SCENARIOS.includes(scenario)) return badRequest(res, "Kịch bản demo không hợp lệ.");
+    // OTA-021: cabin + direct-only criteria from the search form. Both
+    // optional; an unknown cabin is a client bug, rejected loudly instead
+    // of silently ignored.
+    const cabinClass = body.cabinClass === undefined ? undefined : body.cabinClass as CabinClass;
+    if (cabinClass !== undefined && !CABIN_CLASSES.includes(cabinClass)) {
+      return badRequest(res, "Hạng ghế không hợp lệ.");
+    }
+    const directOnly = body.directOnly === true;
 
     const searchId = randomUUID();
     // OTA-018: bind the cached result to this session, to the provider's
@@ -241,7 +251,13 @@ export function createApp(
     const config = await store.getSystemConfig();
     const expiresAt = new Date(Date.now() + SEARCH_TTL_MS).toISOString();
     const providerRef = `fake-${randomUUID()}`;
-    const offers = fakeOffers(origin, destination, body.departureDate, passengers);
+    // OTA-021: filter by the form criteria before caching — the cached
+    // offers are exactly what the customer asked for, so quotes made from
+    // this search can never escape the chosen cabin / direct-only filter.
+    const offers = filterOffersByCriteria(
+      fakeOffers(origin, destination, body.departureDate, passengers),
+      { cabinClass, directOnly },
+    );
     await store.createSearch({
       searchId, sessionId, origin, destination,
       departureDate: body.departureDate, passengers, scenario,

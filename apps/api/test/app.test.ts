@@ -2,7 +2,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Server } from "node:http";
 import { createApp } from "../src/app.js";
-import { fakeOffers, increasedPrice, payloadHash, pricePackage } from "../src/domain.js";
+import { fakeOffers, filterOffersByCriteria, increasedPrice, payloadHash, pricePackage } from "../src/domain.js";
 import { InMemoryStore } from "../src/store.js";
 
 let server: Server;
@@ -490,6 +490,48 @@ describe("api demo flow", () => {
     // Another session still gets 404 (not 410): expiry is never leaked.
     const mallory = await newClient();
     expect((await mallory.call("GET", `/api/v1/flight-searches/${created.body.searchId}`)).status).toBe(404);
+  });
+
+  it("OTA-021 (TC-02/TC-03): cabin + direct-only criteria filter offers; bad cabin is 400", async () => {
+    const client = await newClient();
+    const base = {
+      origin: "HAN", destination: "SGN", departureDate: futureDate(),
+      passengers: { adults: 1, children: 0, infants: 0 },
+    };
+    const offersOf = async (body: Record<string, unknown>) => {
+      const created = await client.call("POST", "/api/v1/flight-searches", body);
+      expect(created.status).toBe(202);
+      const search = await client.call("GET", `/api/v1/flight-searches/${created.body.searchId}`);
+      expect(search.status).toBe(200);
+      return search.body.offers as any[];
+    };
+    // Fake provider only serves ECONOMY direct flights: ECONOMY returns
+    // the full schedule, BUSINESS returns none (honest empty result).
+    const eco = await offersOf({ ...base, cabinClass: "ECONOMY" });
+    expect(eco.length).toBeGreaterThan(0);
+    expect(eco.every((o: any) => o.cabinClass === "ECONOMY")).toBe(true);
+    expect(await offersOf({ ...base, cabinClass: "BUSINESS" })).toEqual([]);
+    // Direct-only keeps every fake offer (all are non-stop).
+    const direct = await offersOf({ ...base, directOnly: true });
+    expect(direct.length).toBe(eco.length);
+    expect(direct.every((o: any) => o.stops === 0)).toBe(true);
+    // Unknown cabin is a client bug: rejected loudly, not silently ignored.
+    const bad = await client.call("POST", "/api/v1/flight-searches", { ...base, cabinClass: "ROYAL" });
+    expect(bad.status).toBe(400);
+    expect(bad.body.code).toBe("VALIDATION_ERROR");
+  });
+
+  it("OTA-021: filterOffersByCriteria is pure — cabin match + stops filter", () => {
+    const offers = fakeOffers("HAN", "SGN", futureDate(), { adults: 1, children: 0, infants: 0 });
+    expect(offers.length).toBeGreaterThan(0);
+    expect(filterOffersByCriteria(offers, {})).toHaveLength(offers.length);
+    expect(filterOffersByCriteria(offers, { cabinClass: "ECONOMY" })).toHaveLength(offers.length);
+    expect(filterOffersByCriteria(offers, { cabinClass: "FIRST" })).toHaveLength(0);
+    const connecting = { ...offers[0], offerId: "o-conn", stops: 1 };
+    const mixed = [offers[0], connecting];
+    expect(filterOffersByCriteria(mixed, { directOnly: true })).toHaveLength(1);
+    expect(filterOffersByCriteria(mixed, { directOnly: true })[0].offerId).toBe(offers[0].offerId);
+    expect(filterOffersByCriteria(mixed, { cabinClass: "BUSINESS", directOnly: true })).toHaveLength(0);
   });
 
   it("expired quote -> 410 on accept and order", async () => {

@@ -1,5 +1,5 @@
 import type {
-  Airport, ContactInput, Offer, Order, PassengerCounts, PassengerInput, Quote, Scenario, SearchResult,
+  Airport, CabinClass, ContactInput, Offer, Order, PassengerCounts, PassengerInput, Quote, Scenario, SearchResult,
 } from "./types.js";
 
 export class ApiError extends Error {
@@ -90,6 +90,8 @@ export const api = {
   createSearch: (body: {
     origin: string; destination: string; departureDate: string;
     passengers: PassengerCounts; scenario: Scenario;
+    /** OTA-021: cabin + direct-only criteria from the search form. */
+    cabinClass?: CabinClass; directOnly?: boolean;
   }) => request<{ searchId: string; status?: string; offers?: Offer[] }>("/api/v1/flight-searches", {
     method: "POST", body: JSON.stringify(body),
   }),

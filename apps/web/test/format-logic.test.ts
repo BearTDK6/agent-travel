@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { dateInputValue, dayOffset, formatDuration, formatVnd } from "../src/format.js";
-import { ageWarning, bucketOf, filterAndSortOffers, passengerTypeList } from "../src/logic.js";
+import {
+  CABIN_LABELS, MAX_PASSENGERS, ageWarning, bucketOf, filterAndSortOffers,
+  passengerTypeList, validateSearchCriteria,
+} from "../src/logic.js";
 import type { Offer } from "../src/types.js";
 
 function offer(partial: Partial<Offer>): Offer {
@@ -61,6 +64,44 @@ describe("filterAndSortOffers", () => {
     expect(bucketOf("2026-12-17T19:00:00")).toBe("evening");
     const out = filterAndSortOffers(offers, { airlines: new Set(["VN"]), buckets: new Set(["morning"]), sort: "price" });
     expect(out.map((o) => o.offerId)).toEqual(["morning"]);
+  });
+});
+
+describe("validateSearchCriteria (OTA-021, TC-02/TC-03)", () => {
+  const today = new Date(2026, 11, 12); // 2026-12-12, fixed for tests
+  const valid = {
+    origin: "HAN", destination: "SGN", departureDate: "2026-12-19",
+    counts: { adults: 1, children: 0, infants: 0 },
+  };
+  it("accepts a valid search", () => {
+    expect(validateSearchCriteria(valid, today)).toBeNull();
+    expect(validateSearchCriteria({ ...valid, counts: { adults: 2, children: 2, infants: 1 } }, today)).toBeNull();
+  });
+  it("blocks same origin and destination", () => {
+    expect(validateSearchCriteria({ ...valid, destination: "HAN" }, today)).toMatch(/không được trùng/);
+  });
+  it("blocks empty, malformed and past dates", () => {
+    expect(validateSearchCriteria({ ...valid, departureDate: "" }, today)).toMatch(/định dạng ngày/);
+    expect(validateSearchCriteria({ ...valid, departureDate: "19/12/2026" }, today)).toMatch(/định dạng ngày/);
+    expect(validateSearchCriteria({ ...valid, departureDate: "2026-12-11" }, today)).toMatch(/quá khứ/);
+    expect(validateSearchCriteria({ ...valid, departureDate: "2026-12-12" }, today)).toBeNull();
+  });
+  it("blocks oversized groups and infants without enough adults", () => {
+    expect(MAX_PASSENGERS).toBe(9);
+    expect(validateSearchCriteria({ ...valid, counts: { adults: 5, children: 4, infants: 1 } }, today))
+      .toMatch(/Tối đa 9/);
+    expect(validateSearchCriteria({ ...valid, counts: { adults: 1, children: 0, infants: 2 } }, today))
+      .toMatch(/không được nhiều hơn số người lớn/);
+    expect(validateSearchCriteria({ ...valid, counts: { adults: 0, children: 1, infants: 0 } }, today))
+      .not.toBeNull();
+  });
+  it("labels every cabin in Vietnamese", () => {
+    expect(CABIN_LABELS).toEqual({
+      ECONOMY: "Phổ thông",
+      PREMIUM_ECONOMY: "Phổ thông đặc biệt",
+      BUSINESS: "Thương gia",
+      FIRST: "Hạng nhất",
+    });
   });
 });
 

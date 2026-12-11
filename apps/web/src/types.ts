@@ -1,5 +1,8 @@
+import type { CabinClass } from "@ota/contracts";
+
 export type Scenario = "success" | "price-change" | "lost-response" | "sold-out";
 export type PassengerType = "ADT" | "CHD" | "INF";
+export type { CabinClass } from "@ota/contracts";
 
 export interface Airport { code: string; name: string; city: string }
 export interface PassengerCounts { adults: number; children: number; infants: number }
@@ -18,6 +21,9 @@ export interface Offer {
   offerId: string; airlineCode: string; airlineName: string; flightNumber: string;
   origin: string; destination: string;
   departureAt: string; arrivalAt: string; durationMinutes: number; stops: number;
+  /** OTA-021: cabin of this offer (API always sends it); the search form
+   *  filters on it, so the web type keeps it instead of dropping it. */
+  cabinClass?: CabinClass;
   farePackages: FarePackage[];
 }
 export interface SearchResult { searchId: string; status: string; offers: Offer[] }

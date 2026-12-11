@@ -1,4 +1,46 @@
+import type { CabinClass } from "@ota/contracts";
 import type { Offer, PassengerCounts, PassengerType } from "./types.js";
+
+/** OTA-021: the search form never allows more than 9 travellers in total
+ *  (the API rejects larger groups with the same limit). */
+export const MAX_PASSENGERS = 9;
+
+/** OTA-021: cabin options shown on the search form (Vietnamese labels). */
+export const CABIN_OPTIONS: { id: CabinClass; label: string }[] = [
+  { id: "ECONOMY", label: "Phổ thông" },
+  { id: "PREMIUM_ECONOMY", label: "Phổ thông đặc biệt" },
+  { id: "BUSINESS", label: "Thương gia" },
+  { id: "FIRST", label: "Hạng nhất" },
+];
+export const CABIN_LABELS: Record<CabinClass, string> = Object.fromEntries(
+  CABIN_OPTIONS.map((o) => [o.id, o.label]),
+) as Record<CabinClass, string>;
+
+export interface SearchCriteria {
+  origin: string;
+  destination: string;
+  departureDate: string; // YYYY-MM-DD, may be "" while the user edits
+  counts: PassengerCounts;
+}
+/** OTA-021 (TC-02/TC-03): the search form's own guard, mirroring the API
+ *  rules so a bad date or an oversized group is blocked before any
+ *  request is sent. Returns the Vietnamese error to show, or null when
+ *  the criteria are valid. `today` is injectable for tests. */
+export function validateSearchCriteria(c: SearchCriteria, today = new Date()): string | null {
+  if (!c.origin || !c.destination) return "Vui lòng chọn điểm đi và điểm đến.";
+  if (c.origin === c.destination) return "Điểm đi và điểm đến không được trùng nhau.";
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(c.departureDate)) return "Ngày bay chưa đúng định dạng ngày.";
+  const dep = new Date(`${c.departureDate}T00:00:00`);
+  if (Number.isNaN(dep.getTime())) return "Ngày bay chưa đúng định dạng ngày.";
+  const startOfToday = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+  if (dep < startOfToday) return "Ngày bay không được ở quá khứ.";
+  const total = totalPassengers(c.counts);
+  if (total < 1) return "Vui lòng chọn ít nhất 1 hành khách.";
+  if (total > MAX_PASSENGERS) return `Tối đa ${MAX_PASSENGERS} hành khách cho một lần tìm kiếm.`;
+  if (c.counts.infants > c.counts.adults) return "Số em bé không được nhiều hơn số người lớn.";
+  if (c.counts.adults < 1) return "Cần ít nhất 1 người lớn.";
+  return null;
+}
 
 export type TimeBucket = "early" | "morning" | "afternoon" | "evening";
 export const TIME_BUCKETS: { id: TimeBucket; label: string; from: number; to: number }[] = [
