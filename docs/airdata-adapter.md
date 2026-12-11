@@ -310,7 +310,81 @@ Chặn trước khi gọi có auth / code adapter:
 10. Môi trường prod: base URL, quy trình cấp key prod, hợp đồng/SLA,
     hỗ trợ sự cố `UNKNOWN` ngoài giờ.
 
-## 8. Việc tiếp theo đề xuất (sau demo #77)
+## 8. Bằng chứng runtime search dev (OTA-016, ca đêm 2026-12-10)
+
+> Gọi thật Airdata **dev** qua kho bảo mật, chỉ search/metadata/fare-rules.
+> Không book/issue/cancel/retrieve. Mẫu đã làm sạch:
+> `docs/airdata-search-sample.json` (redact `fareValue`, `bookingClassId`,
+> `combinationKeys`, searchId/resource id; không PII).
+> Demo freeze `main 4066c40` không bị chạm; phần này ở branch riêng.
+
+### 8.1 Luồng thật khác spec
+
+| Bước | Spec | Runtime 2026-12-10 |
+|---|---|---|
+| `POST /flights/search` thiếu `sources` | `sources` tuỳ chọn | **500** `TypeError: Cannot read properties of undefined (reading 'filter')` → thực tế `sources` **bắt buộc** |
+| `POST /flights/search` có `sources=[QH,VJ,VU,VN1A,9G]`, HAN→SGN 2026-12-20, 1 ADT, VND | `200 FlightSearchRes{itineraries[].trips[]}` | **200 `{data:"<searchId uuid>"}`** — bất đồng bộ kiểu operation, không trả chuyến ngay |
+| Poll | `GET /flights/search/{searchId}` | `status: InProgress→Succeeded`, `completedJobs/numberOfJobs=5/5`, `pollingInterval=1`, `resources[]` (5 id), kèm `paramsStr` (base64 request — không log/lưu nguyên) |
+| Kết quả | `GET .../resources/{resourceId}` → `FlightSearchV2ItineraryRes` | `{searchId,itineraryId:1,source,isGroupedItineraryResponse:false,trips[],id}` — **một resource / một source**; source rỗng (QH) thêm `departure/departureDate/arrival`, `trips:[]` |
+| Metadata | `GET /metadata/airports-iata/codes` | Thiếu query → 400 (`airportCodes must be a string`); `?airportCodes=HAN,SGN` → 200. `GET /metadata/available-distributor` → 200, danh sách rộng hơn enum spec (thêm QP/5J/8M/EK/C1/6E/STO/TK/PR/MH/CHARTER) |
+| Fare-rules | `POST /flights/fare-rules {source,fareValue}` | VN1A: 400 `Invalid request params` (cả fareValue đầy đủ lẫn phần đầu); VU: `fareValue=""` nên 400 validate; 9G/VJ: **500 `Method not implemented.`** → chưa dùng được, điều kiện vé phải lấy từ penalties trong search (8.3) |
+
+Kết quả mẫu: **52 trips / 305 fareOptions** — VN1A(VN) 23 trips/197 gói,
+9G 20/81, VJ 6/18, VU 3/9, QH 0. Trực tiếp 38, nối chuyến 14
+(stop DAD 10, PQC 4 — toàn bộ VJ trong mẫu là nối chuyến).
+`totalAdult` 743.240–9.746.181 VND. Không trùng (airline, flightNumber, giờ bay)
+giữa các source trong mẫu này.
+
+### 8.2 Mapping runtime → contract nội bộ (`packages/contracts`)
+
+Một `trips[]` = một `FlightOffer`; một `fareOptions[]` = một `FarePackage`
+(khác spec cũ: fare nằm ở trip, không nằm trong segment).
+
+| Contract | Airdata runtime | Ghi chú |
+|---|---|---|
+| `offerId` | Tự sinh phía BE; snapshot giữ `source+flightId+itineraryId+clientId+segments[].segmentValue/bookingClassId+fareOptions[].fareValue` | `clientId` **không duy nhất**: VN1A=`VNA`, 9G=`SPA`, VJ/VU=`""` — không dùng làm khóa. `fareValue`/`bookingClassId` dạng token ký — chỉ lưu server, redact khỏi log/fixture/FE |
+| `airlineCode` / `flightNumber` | `trip.airline` / `trip.flightNumber` | Nối chuyến flightNumber dạng `"505 \| 639"`; cần tách theo `segments[]`. `operator` = airline trong mẫu |
+| `airlineName` | **Thiếu** | Tự map từ mã hãng phía ta (VN/VJ/VU/9G/QH) |
+| `origin/destination` | `trip.departure.IATACode` / `arrival.IATACode` | Kèm `city/name/terminal/timezone:"+07:00"`; VU/VJ city/name rỗng/thiếu nhất quán |
+| `departureAt/arrivalAt` | `departure.at` / `arrival.at` (ISO UTC, vd `2026-12-19T22:00:00.000Z` = 05:00 +07 ngày 20) | FE hiển thị theo +07; `departDate` gửi `2026-12-20T00:00:00.000Z` được hiểu là ngày 20 giờ VN |
+| `durationMinutes` / `stops` | `trip.duration` / `trip.legs-1` (+`stopPoint`) | Duration nối chuyến gồm chờ (VJ 275'); segment có duration riêng |
+| Segment (contract hiện chưa có mảng segment) | `segments[]`: `leg,airline,operating,flightNumber,departure/arrival,duration,groupClass,bookingClass,fareBasisCode?,airCraft,cabin,meal,marriageGrp,segmentId,segmentValue` | Offer hiện tại chỉ 1 flightNumber/origin/destination → nối chuyến cần mở rộng contract (OTA riêng) hoặc tạm lọc `legs=1` |
+| `farePackages[].packageId` | Tự sinh; khóa thật là snapshot `fareValue` (+`combinationKeys` ở 9G) | VU `fareValue=""` — không có khóa gói từ provider, rủi ro khi book |
+| `name` | `fareType` (Economy Lite/Classic/Flex, Eco, Deluxe, SkyBoss, Premium…) | 9G `fareType=""`, phải fallback `groupClass`/`fareBrand`; cùng chuyến VN có 2 gói cùng tên Economy Lite khác fareBasis/giá |
+| `bookingClass` | `fareOptions[].bookingClass` | Trip-level `bookingClass/groupClass` là chuỗi gộp `"T \| L \| M…"` — không dùng trực tiếp |
+| `totalPriceVnd` | BE tính: `totalAdult×ADT+totalChild×CHD+totalInfant×INF` + phí dịch vụ SystemConfig | Kiểm chứng: `fare+tax+surcharge-discount=total` đúng 305/305 gói (ADT). Mẫu 1 ADT nên child/infant=0 — chưa kiểm chứng giá CHD/INF |
+| `priceBreakdown[]` | `fare*/tax*/discount*/surcharge*/total*` theo loại khách | Contract hiện chỉ có unit/total theo loại khách; muốn tách thuế/phí cần mở rộng |
+| `serviceFeeVnd` | **Thiếu** (Airdata không trả phí của ta) | Lấy từ SystemConfig như fake |
+| `baggageKg` / `cabinBaggageKg` | `baggageAllowances[]` (`CHECKED_BAGGAGE`/`CARRY_ON`, `measurement.value` KG, `quantity`, `freeText`) | Đủ 305/305 gói. Nhưng `bagWeight` text không nhất quán (`"0"` ở 9G dù allowance 23kg; `""` ở VU/VJ) → chỉ tin `baggageAllowances`. VJ Eco: checked quantity 0/measurement null = 0kg. Số kiện (`1 PCs x 23kg`) contract chưa diễn đạt được |
+| `conditions.refundable/changeable` | Suy từ `noRefund` + `cancelPenalties[]/changePenalties[]` (`amount,nonRefundable,applies,applicableTimeEnd`) | Có ở 305/305. `noRefund=true` nhưng penalty `nonRefundable=false`+phí (VJ) — mâu thuẫn, cần quy tắc ưu tiên + hỏi đối tác. `description` tự soạn từ penalty |
+| (chưa có trong contract) `seatAvailable`, `expiredAt` | `seatAvailable` (9 = cap phổ biến, có gói 1–3 ghế; VJ 50–162), `expiredAt` chỉ VJ (epoch ms) | Nên thêm cảnh báo sắp hết ghế + hạn quote thật khi có; nguồn khác không có `expiredAt` → hạn quote vẫn tự đặt |
+| Quote/hold | Vẫn không có quote endpoint; fare-rules chưa chạy (8.1) | Giữ thiết kế mục 4–5: snapshot search + kiểm chứng giá khi book |
+
+### 8.3 Khác biệt với FakeFlightProvider
+
+- Fake: đồng bộ, deterministic, mỗi offer đúng 2 gói (Eco Light 0kg / Eco Plus
+  20kg), xách tay luôn 7kg, `conditions` boolean rõ, giá tròn, chỉ bay thẳng.
+  Airdata: bất đồng bộ 5 job theo source, 3–12 gói/chuyến, hạng từ Economy
+  tới Business, hành lý 0–32kg + xách tay 7–14kg, điều kiện dạng penalty tiền,
+  có nối chuyến, ghế còn lại và giá lẻ tới đồng (thuế phí thật).
+- Fake tự quyết `packageId/offerId`; Airdata khóa gói là token
+  (`fareValue`) phải giữ ở server — FE không được thấy/gửi lại giá.
+- Fake có kịch bản price-change/lost-response; Airdata chưa kiểm chứng
+  book nên chưa biết giá có đổi giữa search→book hay không.
+
+### 8.4 Trường thiếu/mơ hồ — cần đối tác xác nhận
+
+1. `sources` bắt buộc thực tế nhưng spec để tuỳ chọn; danh sách source được
+   phép cho key này (available-distributor rộng hơn enum search)?
+2. Fare-rules: khi nào implement cho 9G/VJ, VN1A cần `fareValue` dạng nào?
+3. `clientId` rỗng (VJ/VU) và `fareValue` rỗng (VU): book bằng khóa nào?
+4. `noRefund` vs `cancelPenalties.nonRefundable` mâu thuẫn — trường nào thắng?
+5. `seatAvailable=9` là cap "9+" hay số thật? `expiredAt` chỉ VJ — hạn sống
+   của `fareValue`/kết quả search các nguồn khác?
+6. Giá CHD/INF, khứ hồi RT, `isGroupedItineraryResponse=true`: chưa gọi thử
+   trong lượt này (chỉ OW 1 ADT) — cần lượt search bổ sung trước khi code adapter.
+
+## 9. Việc tiếp theo đề xuất (sau demo #77)
 
 1. PM/PO: lấy key mới qua kho bảo mật + trả lời mục 7 (ít nhất 1–5).
 2. OTA triển khai adapter `airdata-dev` sau interface provider, mặc
