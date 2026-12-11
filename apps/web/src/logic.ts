@@ -1,5 +1,5 @@
 import type { CabinClass } from "@ota/contracts";
-import type { Offer, PassengerCounts, PassengerType } from "./types.js";
+import type { FarePackage, Offer, PassengerCounts, PassengerType } from "./types.js";
 
 /** OTA-021: the search form never allows more than 9 travellers in total
  *  (the API rejects larger groups with the same limit). */
@@ -86,6 +86,67 @@ export function filterAndSortOffers(
 }
 export function totalPassengers(c: PassengerCounts): number {
   return c.adults + c.children + c.infants;
+}
+
+/** OTA-023 (TC-08): one column per fare package of a single offer, so the
+ *  traveller can compare them side by side. "Giá vé" is the fare before
+ *  the service fee (total − fee); "Tổng" is what the traveller pays.
+ *  The numbers come from the offer the API already returned — the FE
+ *  never re-prices anything. */
+export interface PackageComparisonRow {
+  packageId: string; name: string; bookingClass: string;
+  baggageKg: number; cabinBaggageKg: number;
+  refundable: boolean; changeable: boolean;
+  fareBeforeFeeVnd: number; serviceFeeVnd: number; totalPriceVnd: number;
+}
+export function comparePackages(offer: Offer): PackageComparisonRow[] {
+  return offer.farePackages.map((pkg) => ({
+    packageId: pkg.packageId, name: pkg.name, bookingClass: pkg.bookingClass,
+    baggageKg: pkg.baggageKg, cabinBaggageKg: pkg.cabinBaggageKg,
+    refundable: pkg.conditions.refundable, changeable: pkg.conditions.changeable,
+    fareBeforeFeeVnd: Math.max(0, pkg.totalPriceVnd - pkg.serviceFeeVnd),
+    serviceFeeVnd: pkg.serviceFeeVnd, totalPriceVnd: pkg.totalPriceVnd,
+  }));
+}
+
+/** OTA-023 (TC-08): a round-trip pair is two selected legs — outbound and
+ *  return. A pair is valid only when the return flies the reverse route
+ *  and departs after the outbound has landed; anything else is not a pair
+ *  the system will ever let the traveller hold. The return leg is not
+ *  offered in the one-way demo yet (see docs/package-comparison.md), but
+ *  the rule is enforced here so it is testable before return search lands.
+ *  ISO local-time strings sort chronologically, so a string comparison is
+ *  enough for the departure/arrival check. */
+export interface SelectedLeg { offer: Offer; pkg: FarePackage }
+export interface PairSelection { outbound: SelectedLeg; returnLeg: SelectedLeg | null }
+export function validatePair(outbound: SelectedLeg, returnLeg: SelectedLeg): string | null {
+  if (
+    returnLeg.offer.origin !== outbound.offer.destination ||
+    returnLeg.offer.destination !== outbound.offer.origin
+  ) return "Chiều về phải bay tuyến ngược lại với chuyến đi.";
+  if (returnLeg.offer.departureAt <= outbound.offer.arrivalAt)
+    return "Chuyến về phải khởi hành sau khi chuyến đi đã đến nơi.";
+  return null;
+}
+export function isValidPair(outbound: SelectedLeg, returnLeg: SelectedLeg): boolean {
+  return validatePair(outbound, returnLeg) === null;
+}
+/** Changing the outbound re-validates the return: a return that no longer
+ *  satisfies the pair rule is dropped (and reported), a still-valid one is
+ *  kept. An invalid pair is never kept silently. */
+export function pairAfterOutboundChange(
+  pair: PairSelection, newOutbound: SelectedLeg,
+): { pair: PairSelection; invalidatedReturn: boolean } {
+  if (!pair.returnLeg) return { pair: { outbound: newOutbound, returnLeg: null }, invalidatedReturn: false };
+  const invalidatedReturn = !isValidPair(newOutbound, pair.returnLeg);
+  return {
+    pair: { outbound: newOutbound, returnLeg: invalidatedReturn ? null : pair.returnLeg },
+    invalidatedReturn,
+  };
+}
+/** Combined total of the pair (outbound only while no return is chosen). */
+export function pairTotalVnd(pair: PairSelection): number {
+  return pair.outbound.pkg.totalPriceVnd + (pair.returnLeg ? pair.returnLeg.pkg.totalPriceVnd : 0);
 }
 export function passengerTypeList(c: PassengerCounts): PassengerType[] {
   return [

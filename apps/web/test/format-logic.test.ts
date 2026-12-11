@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { dateInputValue, dayOffset, formatDateVi, formatDuration, formatVnd } from "../src/format.js";
 import {
-  CABIN_LABELS, MAX_PASSENGERS, ageWarning, bucketOf, filterAndSortOffers,
-  passengerTypeList, resultsEmptyState, validateSearchCriteria,
+  CABIN_LABELS, MAX_PASSENGERS, ageWarning, bucketOf, comparePackages, filterAndSortOffers,
+  isValidPair, pairAfterOutboundChange, pairTotalVnd, passengerTypeList, resultsEmptyState,
+  validatePair, validateSearchCriteria,
+  type PairSelection, type SelectedLeg,
 } from "../src/logic.js";
 import type { Offer } from "../src/types.js";
 
@@ -150,6 +152,104 @@ describe("validateSearchCriteria (OTA-021, TC-02/TC-03)", () => {
       BUSINESS: "Thương gia",
       FIRST: "Hạng nhất",
     });
+  });
+});
+
+describe("OTA-023 package comparison + round-trip pair (TC-08)", () => {
+  const twoPackages = offer({
+    offerId: "out",
+    farePackages: [
+      {
+        packageId: "light", name: "Eco Light", bookingClass: "E", baggageKg: 0, cabinBaggageKg: 7,
+        totalPriceVnd: 1_500_000, serviceFeeVnd: 50_000, priceBreakdown: [],
+        conditions: { refundable: false, changeable: true },
+      },
+      {
+        packageId: "plus", name: "Eco Plus", bookingClass: "E", baggageKg: 20, cabinBaggageKg: 7,
+        totalPriceVnd: 1_680_000, serviceFeeVnd: 50_000, priceBreakdown: [],
+        conditions: { refundable: true, changeable: true },
+      },
+    ],
+  });
+  const outbound: SelectedLeg = { offer: twoPackages, pkg: twoPackages.farePackages[0] };
+  const ret = (departureAt: string, partial: Partial<Offer> = {}): SelectedLeg => {
+    const o = offer({
+      offerId: "ret", origin: "SGN", destination: "HAN",
+      departureAt, arrivalAt: "2026-12-19T12:10:00",
+      farePackages: [{
+        packageId: "ret-light", name: "Eco Light", bookingClass: "E", baggageKg: 0, cabinBaggageKg: 7,
+        totalPriceVnd: 1_200_000, serviceFeeVnd: 50_000, priceBreakdown: [],
+        conditions: { refundable: false, changeable: true },
+      }],
+      ...partial,
+    });
+    return { offer: o, pkg: o.farePackages[0] };
+  };
+
+  it("compares packages: fare before fee, fee, total, baggage, change/refund", () => {
+    const rows = comparePackages(twoPackages);
+    expect(rows.map((r) => r.packageId)).toEqual(["light", "plus"]);
+    // Giá vé trước phí = tổng − phí dịch vụ; tổng là số tiền khách trả.
+    expect(rows[0].fareBeforeFeeVnd).toBe(1_450_000);
+    expect(rows[1].fareBeforeFeeVnd).toBe(1_630_000);
+    expect(rows.map((r) => r.serviceFeeVnd)).toEqual([50_000, 50_000]);
+    expect(rows.map((r) => r.totalPriceVnd)).toEqual([1_500_000, 1_680_000]);
+    expect(rows.map((r) => r.baggageKg)).toEqual([0, 20]);
+    expect(rows.map((r) => r.cabinBaggageKg)).toEqual([7, 7]);
+    expect(rows.map((r) => r.refundable)).toEqual([false, true]);
+    expect(rows.map((r) => r.changeable)).toEqual([true, true]);
+  });
+  it("accepts a valid pair: reverse route, return after outbound arrival", () => {
+    expect(isValidPair(outbound, ret("2026-12-19T10:00:00"))).toBe(true);
+    expect(validatePair(outbound, ret("2026-12-19T10:00:00"))).toBeNull();
+  });
+  it("rejects pairing two legs in the same direction", () => {
+    const sameWay = ret("2026-12-19T10:00:00", { origin: "HAN", destination: "SGN" });
+    expect(isValidPair(outbound, sameWay)).toBe(false);
+    expect(validatePair(outbound, sameWay)).toMatch(/tuyến ngược/);
+  });
+  it("rejects a return that departs before the outbound has landed", () => {
+    // Outbound lands 08:40 on 17/12; a 08:00 return the same day — and a
+    // return leaving while the outbound is still in the air — are not pairs.
+    expect(isValidPair(outbound, ret("2026-12-17T08:00:00"))).toBe(false);
+    expect(isValidPair(outbound, ret("2026-12-17T07:00:00"))).toBe(false);
+    // Departing exactly when the outbound lands is still too early: the
+    // return must leave AFTER the outbound arrival.
+    expect(isValidPair(outbound, ret("2026-12-17T08:40:00"))).toBe(false);
+    expect(validatePair(outbound, ret("2026-12-17T08:00:00"))).toMatch(/sau khi chuyến đi/);
+    expect(isValidPair(outbound, ret("2026-12-17T08:41:00"))).toBe(true);
+  });
+  it("changing the outbound invalidates a return that no longer fits", () => {
+    const pair: PairSelection = { outbound, returnLeg: ret("2026-12-19T10:00:00") };
+    // Outbound moved to a later flight landing 20/12 12:00: the 19/12
+    // return now leaves before the outbound arrives — it must be dropped.
+    const later = offer({
+      offerId: "out-late", departureAt: "2026-12-20T10:00:00", arrivalAt: "2026-12-20T12:00:00",
+      farePackages: twoPackages.farePackages,
+    });
+    const dropped = pairAfterOutboundChange(pair, { offer: later, pkg: later.farePackages[0] });
+    expect(dropped.invalidatedReturn).toBe(true);
+    expect(dropped.pair.returnLeg).toBeNull();
+    expect(dropped.pair.outbound.offer.offerId).toBe("out-late");
+    // Outbound moved earlier (lands 07:00 on 17/12): the 19/12 return is
+    // still valid and stays selected.
+    const earlier = offer({
+      offerId: "out-early", departureAt: "2026-12-17T05:00:00", arrivalAt: "2026-12-17T07:00:00",
+      farePackages: twoPackages.farePackages,
+    });
+    const kept = pairAfterOutboundChange(pair, { offer: earlier, pkg: earlier.farePackages[0] });
+    expect(kept.invalidatedReturn).toBe(false);
+    expect(kept.pair.returnLeg?.offer.offerId).toBe("ret");
+  });
+  it("changing the outbound of a one-way selection invalidates nothing", () => {
+    const oneWay: PairSelection = { outbound, returnLeg: null };
+    const changed = pairAfterOutboundChange(oneWay, outbound);
+    expect(changed.invalidatedReturn).toBe(false);
+    expect(changed.pair.returnLeg).toBeNull();
+  });
+  it("pair total sums both legs, or the outbound alone", () => {
+    expect(pairTotalVnd({ outbound, returnLeg: null })).toBe(1_500_000);
+    expect(pairTotalVnd({ outbound, returnLeg: ret("2026-12-19T10:00:00") })).toBe(2_700_000);
   });
 });
 

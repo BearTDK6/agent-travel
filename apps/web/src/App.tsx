@@ -8,7 +8,7 @@ import {
 } from "./format.js";
 import {
   CABIN_LABELS, CABIN_OPTIONS, TIME_BUCKETS, ageWarning,
-  filterAndSortOffers, passengerTypeList, resultsEmptyState, totalPassengers, validateSearchCriteria,
+  comparePackages, filterAndSortOffers, passengerTypeList, resultsEmptyState, totalPassengers, validateSearchCriteria,
   type SortMode, type TimeBucket,
 } from "./logic.js";
 import type {
@@ -397,6 +397,85 @@ function OfferSummary({ offer }: { offer: Offer }) {
   );
 }
 
+/* OTA-023 (TC-08): side-by-side comparison of one flight's fare packages —
+ *  baggage, change/refund, fare before the service fee, fee, total.
+ *  Prices come from the offer the API returned; the table never re-prices.
+ *  The round-trip pair rule (reverse route, return after outbound arrival)
+ *  lives in logic.ts and is covered by TC-08; the demo sells one-way only,
+ *  so no return leg is offered here yet. */
+function PackageComparisonTable(p: {
+  offer: Offer; total: number; quoteBusy: string | null;
+  onChoose: (o: Offer, pkg: FarePackage) => void;
+}) {
+  const rows = comparePackages(p.offer);
+  return (
+    <div className="compare">
+      <table className="compare-table">
+        <caption>
+          So sánh các gói cước của chuyến {p.offer.flightNumber} — giá là tổng cho {p.total} khách
+        </caption>
+        <thead>
+          <tr>
+            <th scope="col">Gói cước</th>
+            {rows.map((r) => (
+              <th key={r.packageId} scope="col">{r.name} <span className="code">Hạng {r.bookingClass}</span></th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Giá vé (trước phí)</th>
+            {rows.map((r) => <td key={r.packageId}>{formatVnd(r.fareBeforeFeeVnd)}</td>)}
+          </tr>
+          <tr>
+            <th scope="row">Phí dịch vụ</th>
+            {rows.map((r) => <td key={r.packageId}>{formatVnd(r.serviceFeeVnd)}</td>)}
+          </tr>
+          <tr>
+            <th scope="row">Tổng</th>
+            {rows.map((r) => <td key={r.packageId}><strong>{formatVnd(r.totalPriceVnd)}</strong></td>)}
+          </tr>
+          <tr>
+            <th scope="row">Hành lý ký gửi</th>
+            {rows.map((r) => <td key={r.packageId}>{r.baggageKg > 0 ? `${r.baggageKg}kg` : "Không gồm"}</td>)}
+          </tr>
+          <tr>
+            <th scope="row">Hành lý xách tay</th>
+            {rows.map((r) => <td key={r.packageId}>{r.cabinBaggageKg}kg</td>)}
+          </tr>
+          <tr>
+            <th scope="row">Đổi lịch</th>
+            {rows.map((r) => <td key={r.packageId}>{r.changeable ? "Được" : "Không"}</td>)}
+          </tr>
+          <tr>
+            <th scope="row">Hoàn vé</th>
+            {rows.map((r) => <td key={r.packageId}>{r.refundable ? "Được" : "Không"}</td>)}
+          </tr>
+          <tr>
+            <th scope="row">Chọn</th>
+            {rows.map((r) => {
+              const pkg = p.offer.farePackages.find((x) => x.packageId === r.packageId);
+              return (
+                <td key={r.packageId}>
+                  {pkg && (
+                    <button type="button" className="btn primary" disabled={!!p.quoteBusy}
+                      onClick={() => p.onChoose(p.offer, pkg)}>
+                      {p.quoteBusy === pkg.packageId ? "Đang giữ giá…" : "Chọn gói này"}
+                    </button>
+                  )}
+                </td>
+              );
+            })}
+          </tr>
+        </tbody>
+      </table>
+      <p className="muted">Bản demo hiện chỉ bán một chiều nên chưa chọn được chiều về.
+        Quy tắc ghép cặp — chiều về bay tuyến ngược và khởi hành sau khi chuyến đi đã đến —
+        đã được kiểm chứng bằng test và sẽ áp dụng khi có tìm chiều về.</p>
+    </div>
+  );
+}
+
 function ResultsScreen(p: {
   config: SystemConfig; result: SearchResult; counts: PassengerCounts;
   origin: Airport; destination: Airport; departureDate: string;
@@ -412,6 +491,8 @@ function ResultsScreen(p: {
   const [airlineFilter, setAirlineFilter] = useState<Set<string>>(new Set());
   const [bucketFilter, setBucketFilter] = useState<Set<TimeBucket>>(new Set());
   const [sort, setSort] = useState<SortMode>("price");
+  // OTA-023: which offer's package-comparison table is open (one at a time).
+  const [compareOfferId, setCompareOfferId] = useState<string | null>(null);
   const offers = filterAndSortOffers(p.result.offers, { airlines: airlineFilter, buckets: bucketFilter, sort });
   const total = totalPassengers(p.counts);
   // OTA-022 (TC-04/TC-05): filtering/sorting runs only on the offers this
@@ -494,6 +575,21 @@ function ResultsScreen(p: {
       {offers.map((offer) => (
         <article className="card offer" key={offer.offerId}>
           <OfferSummary offer={offer} />
+          {/* OTA-023: compare this flight's fare packages side by side
+              (baggage, change/refund, fare before fee, fee, total). */}
+          {offer.farePackages.length > 1 && (
+            <button type="button" className="btn ghost compare-toggle"
+              aria-expanded={compareOfferId === offer.offerId}
+              onClick={() => setCompareOfferId(compareOfferId === offer.offerId ? null : offer.offerId)}>
+              {compareOfferId === offer.offerId
+                ? "Ẩn so sánh gói"
+                : `So sánh ${offer.farePackages.length} gói cước`}
+            </button>
+          )}
+          {compareOfferId === offer.offerId && (
+            <PackageComparisonTable offer={offer} total={total}
+              quoteBusy={p.quoteBusy} onChoose={p.onChoose} />
+          )}
           <div className="packages">
             {offer.farePackages.map((pkg) => (
               <div className="package" key={pkg.packageId}>
