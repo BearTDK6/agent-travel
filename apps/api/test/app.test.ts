@@ -111,6 +111,24 @@ describe("domain pricing + fake provider", () => {
       o.farePackages[0].bookingClass === o.farePackages[1].bookingClass &&
       o.farePackages[0].baggageKg !== o.farePackages[1].baggageKg);
     expect(sameClass).toBeTruthy();
+    // OTA-017: normalized identity (TC-06/TC-07).
+    for (const o of offers) {
+      expect(o.offerKey).toMatch(/^[0-9a-f]{64}$/);
+      expect(o.tripType).toBe("OW");
+      expect(o.direction).toBe("outbound");
+      expect(o.cabinClass).toBe("ECONOMY");
+      expect(o.segments).toHaveLength(1);
+      expect(o.segments[0].flightNumber).toBe(o.flightNumber);
+      expect(o.segments[0].origin).toBe(o.origin);
+      expect(o.segments[0].destination).toBe(o.destination);
+      expect(o.stops).toBe(o.segments.length - 1);
+      for (const p of o.farePackages) {
+        expect(p.packageKey).toMatch(/^[0-9a-f]{64}$/);
+        expect(p.fareGroup).toBeTruthy();
+      }
+    }
+    const vj120 = offers.find((o) => o.flightNumber === "VJ120");
+    expect(new Set(vj120!.farePackages.map((p) => p.packageKey)).size).toBe(2);
     for (const o of offers) {
       // Offer flies on exactly the date the client picked (QA1), +07:00.
       expect(o.departureAt.startsWith(`${futureDate()}T`)).toBe(true);

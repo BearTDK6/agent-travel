@@ -7,13 +7,22 @@
  */
 import { createHash } from "node:crypto";
 import type {
+  CabinClass,
   FarePackage,
   FlightOffer,
   OrderStatus,
   PassengerCounts,
   PassengerType,
   PriceBreakdownLine,
+  TripDirection,
+  TripType,
 } from "@ota/contracts";
+import {
+  assertNoDuplicateOfferKeys,
+  assertNoDuplicatePackageKeys,
+  buildPackageKey,
+  normalizeOffer,
+} from "./normalize.js";
 
 // OTA-015 (#16): airport/airline catalog lives in catalog.ts; re-exported
 // here so existing imports (app.ts, tests) keep working unchanged.
@@ -78,9 +87,13 @@ interface FlightTemplate {
   packages: {
     suffix: string;
     name: string;
+    /** OTA-017 fare group (nhóm giá); bookingClass alone is not unique. */
+    fareGroup: string;
     bookingClass: string;
     baggageKg: number;
     cabinBaggageKg: number;
+    checkedPieces: number;
+    cabinPieces: number;
     fareDeltaVnd: number;
     refundable: boolean;
     changeable: boolean;
@@ -91,9 +104,12 @@ interface FlightTemplate {
 const ECO = {
   suffix: "eco",
   name: "Eco Tiết kiệm",
+  fareGroup: "ECO_SAVER",
   bookingClass: "Y",
   baggageKg: 0,
   cabinBaggageKg: 7,
+  checkedPieces: 0,
+  cabinPieces: 1,
   fareDeltaVnd: 0,
   refundable: false,
   changeable: true,
@@ -102,9 +118,12 @@ const ECO = {
 const FLEX = {
   suffix: "flex",
   name: "Eco Linh hoạt",
+  fareGroup: "ECO_FLEX",
   bookingClass: "M",
   baggageKg: 23,
   cabinBaggageKg: 10,
+  checkedPieces: 1,
+  cabinPieces: 1,
   fareDeltaVnd: 350_000,
   refundable: true,
   changeable: true,
@@ -113,15 +132,17 @@ const FLEX = {
 
 /**
  * Deterministic fake schedule. Deliberately includes the hard cases:
- * VN210 twice at different times (same flight number, different offerId)
- * and VJ120 with two packages sharing bookingClass "E" but different
- * baggage/price (packageId is the key, never flight number/class).
+ * VN210 twice at different times (same flight number, different offerId
+ * and offerKey — TC-06) and VJ120 with two packages sharing bookingClass
+ * "E" but different baggage/price (packageId/packageKey is the key, never
+ * flight number/class — TC-07). OTA-017: every offer is normalized
+ * (segments, tripType, direction, cabinClass, offerKey) via normalize.ts.
  */
 const TEMPLATES: FlightTemplate[] = [
   { airlineCode: "VN", airlineName: "Vietnam Airlines", flightNumber: "VN210", departTime: "06:00", durationMinutes: 125, adultBaseFareVnd: 1_450_000, packages: [ECO, FLEX] },
   { airlineCode: "VJ", airlineName: "Vietjet Air", flightNumber: "VJ120", departTime: "08:15", durationMinutes: 130, adultBaseFareVnd: 990_000, packages: [
-    { suffix: "eco-light", name: "Eco Light", bookingClass: "E", baggageKg: 0, cabinBaggageKg: 7, fareDeltaVnd: 0, refundable: false, changeable: true, description: "Không hoàn vé. Chưa gồm hành lý ký gửi, xách tay 7kg." },
-    { suffix: "eco-plus", name: "Eco Plus", bookingClass: "E", baggageKg: 20, cabinBaggageKg: 7, fareDeltaVnd: 180_000, refundable: false, changeable: true, description: "Không hoàn vé. Gồm 20kg hành lý ký gửi, xách tay 7kg." },
+    { suffix: "eco-light", name: "Eco Light", fareGroup: "ECO_LIGHT", bookingClass: "E", baggageKg: 0, cabinBaggageKg: 7, checkedPieces: 0, cabinPieces: 1, fareDeltaVnd: 0, refundable: false, changeable: true, description: "Không hoàn vé. Chưa gồm hành lý ký gửi, xách tay 7kg." },
+    { suffix: "eco-plus", name: "Eco Plus", fareGroup: "ECO_PLUS", bookingClass: "E", baggageKg: 20, cabinBaggageKg: 7, checkedPieces: 1, cabinPieces: 1, fareDeltaVnd: 180_000, refundable: false, changeable: true, description: "Không hoàn vé. Gồm 20kg hành lý ký gửi, xách tay 7kg." },
   ] },
   { airlineCode: "QH", airlineName: "Bamboo Airways", flightNumber: "QH202", departTime: "10:45", durationMinutes: 120, adultBaseFareVnd: 1_150_000, packages: [ECO, FLEX] },
   { airlineCode: "VN", airlineName: "Vietnam Airlines", flightNumber: "VN210", departTime: "13:30", durationMinutes: 125, adultBaseFareVnd: 1_290_000, packages: [ECO, FLEX] },
@@ -141,20 +162,54 @@ export function fakeOffers(
   passengers: PassengerCounts,
 ): FlightOffer[] {
   const offset = routeFareOffset(origin, destination);
-  return TEMPLATES.map((t, i) => {
+  // S0 demo is one-way economy; tripType/direction/cabinClass are fixed
+  // here so the shape is ready for RT/MC and other cabins (OTA-017).
+  const tripType: TripType = "OW";
+  const direction: TripDirection = "outbound";
+  const cabinClass: CabinClass = "ECONOMY";
+  const offers = TEMPLATES.map((t) => {
     const departure = new Date(`${departureDate}T${t.departTime}:00+07:00`);
     const arrival = new Date(departure.getTime() + t.durationMinutes * 60_000);
     const isoVn = (d: Date) =>
       `${new Date(d.getTime() + 7 * 3600_000).toISOString().slice(0, 19)}+07:00`;
-    const offerId = `offer-${origin}-${destination}-${departureDate}-${i + 1}-${t.flightNumber}-${t.departTime.replace(":", "")}`;
+    const departureAt = isoVn(departure);
+    const arrivalAt = isoVn(arrival);
+    // OTA-017: offerId is derived from content (route + date + flight +
+    // time), never from the template position — reordering templates must
+    // not renumber offers. Identity itself is offerKey (content hash).
+    const offerId = `offer-${origin}-${destination}-${departureDate}-${t.flightNumber}-${t.departTime.replace(":", "")}`;
+    const normalized = normalizeOffer({
+      tripType,
+      direction,
+      cabinClass,
+      segments: [{
+        leg: 1,
+        airlineCode: t.airlineCode,
+        flightNumber: t.flightNumber,
+        origin,
+        destination,
+        departureAt,
+        arrivalAt,
+        durationMinutes: t.durationMinutes,
+      }],
+      origin,
+      destination,
+      departureAt,
+      arrivalAt,
+      durationMinutes: t.durationMinutes,
+    });
     const farePackages: FarePackage[] = t.packages.map((p) => {
       const priced = pricePackage(t.adultBaseFareVnd + offset + p.fareDeltaVnd, passengers);
-      return {
+      const pkg: FarePackage = {
         packageId: `${offerId}-${p.suffix}`,
+        packageKey: "", // filled below once offerKey is known
         name: p.name,
+        fareGroup: p.fareGroup,
         bookingClass: p.bookingClass,
         baggageKg: p.baggageKg,
         cabinBaggageKg: p.cabinBaggageKg,
+        checkedPieces: p.checkedPieces,
+        cabinPieces: p.cabinPieces,
         totalPriceVnd: priced.totalPriceVnd,
         serviceFeeVnd: priced.serviceFeeVnd,
         priceBreakdown: priced.priceBreakdown,
@@ -164,21 +219,32 @@ export function fakeOffers(
           description: p.description,
         },
       };
+      pkg.packageKey = buildPackageKey(normalized.offerKey, pkg);
+      return pkg;
     });
-    return {
+    const offer: FlightOffer = {
       offerId,
+      offerKey: normalized.offerKey,
+      tripType: normalized.tripType,
+      direction: normalized.direction,
+      cabinClass: normalized.cabinClass,
       airlineCode: t.airlineCode,
       airlineName: t.airlineName,
       flightNumber: t.flightNumber,
       origin,
       destination,
-      departureAt: isoVn(departure),
-      arrivalAt: isoVn(arrival),
+      departureAt,
+      arrivalAt,
       durationMinutes: t.durationMinutes,
-      stops: 0,
+      stops: normalized.stops,
+      segments: normalized.segments,
       farePackages,
     };
+    assertNoDuplicatePackageKeys(offer);
+    return offer;
   });
+  assertNoDuplicateOfferKeys(offers);
+  return offers;
 }
 
 /** Stable hash of a JSON payload for idempotency conflict detection. */

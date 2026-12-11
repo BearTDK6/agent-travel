@@ -84,19 +84,56 @@ export interface PriceBreakdownLine {
   totalVnd: number;
 }
 export interface FareConditions { refundable: boolean; changeable: boolean; description: string }
+/** OTA-017: canonical fare-group code (nhóm giá), e.g. ECO_SAVER, ECO_FLEX.
+ *  Distinct from bookingClass: two packages may share a booking class
+ *  (VJ120 Eco Light / Eco Plus both "E") but never a fare group + baggage
+ *  combination. See docs/normalization.md. */
 export interface FarePackage {
   packageId: string;
+  /** Content-derived identity: sha256(offerKey + fareGroup + bookingClass
+   *  + baggage). Two packages with the same booking class but different
+   *  baggage/fare group always get different packageKeys (TC-07). */
+  packageKey: string;
   name: string;
+  fareGroup: string;
   bookingClass: string;
   baggageKg: number;
   cabinBaggageKg: number;
+  /** Checked/cabin pieces, e.g. "1 PCs x 23kg" (OTA-016 §8.2: Airdata
+   *  baggageAllowances carry quantity; 0 means no checked baggage). */
+  checkedPieces?: number;
+  cabinPieces?: number;
   totalPriceVnd: number;
   serviceFeeVnd: number;
   priceBreakdown: PriceBreakdownLine[];
   conditions: FareConditions;
 }
+/** OTA-017: one leg of an itinerary (chặng). A direct flight has exactly
+ *  one segment; a connecting trip has one per leg, in travel order. */
+export interface FlightSegment {
+  leg: number; // 1-based, in travel order
+  airlineCode: string;
+  flightNumber: string;
+  origin: string;
+  destination: string;
+  departureAt: string; // ISO 8601 with +07:00 offset
+  arrivalAt: string; // ISO 8601 with +07:00 offset
+  durationMinutes: number;
+  operatingAirlineCode?: string;
+  aircraft?: string;
+}
+export type TripType = "OW" | "RT" | "MC";
+export type TripDirection = "outbound" | "return";
+export type CabinClass = "ECONOMY" | "PREMIUM_ECONOMY" | "BUSINESS" | "FIRST";
 export interface FlightOffer {
   offerId: string;
+  /** Content-derived identity: sha256(tripType + direction + cabinClass +
+   *  segments). Two rows with the same flight number at different times
+   *  always get different offerKeys (TC-06); identical content dedupes. */
+  offerKey: string;
+  tripType: TripType;
+  direction: TripDirection;
+  cabinClass: CabinClass;
   airlineCode: string;
   airlineName: string;
   flightNumber: string;
@@ -106,6 +143,9 @@ export interface FlightOffer {
   arrivalAt: string;
   durationMinutes: number;
   stops: number;
+  /** Ordered legs; segments[0].origin === origin,
+   *  segments[last].destination === destination, stops === segments.length - 1. */
+  segments: FlightSegment[];
   farePackages: FarePackage[];
   /** Present on quote/order snapshots: the package the customer selected. */
   selectedPackage?: FarePackage;
