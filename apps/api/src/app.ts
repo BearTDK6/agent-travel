@@ -20,6 +20,11 @@ import {
   type SearchRecord,
   type Store,
 } from "./store.js";
+import {
+  buildSearchSample,
+  createSampleSink,
+  type SampleSink,
+} from "./samples.js";
 
 const QUOTE_TTL_MS = 15 * 60_000;
 /** OTA-018: search-cache lifetime. A search older than this is stale:
@@ -129,7 +134,10 @@ function orderView(o: OrderRecord): Order {
   };
 }
 
-export function createApp(store: Store = new InMemoryStore()): Express {
+export function createApp(
+  store: Store = new InMemoryStore(),
+  sampleSink: SampleSink = createSampleSink(),
+): Express {
   const app = express();
   // JSON parsing first: malformed/oversized bodies keep their 400/413
   // contract even before CSRF is checked (qa4).
@@ -164,7 +172,13 @@ export function createApp(store: Store = new InMemoryStore()): Express {
     };
 
   app.get("/health", (_req, res) => {
-    res.json({ status: "ok", providerMode: process.env.PROVIDER_MODE ?? "fake" });
+    res.json({
+      status: "ok",
+      providerMode: process.env.PROVIDER_MODE ?? "fake",
+      // OTA-020: provider-sample sink counters (recorded / dropped-quota /
+      // write-errors). No sample content, no customer data here.
+      samples: sampleSink.metrics(),
+    });
   });
 
   app.get("/api/v1/session", (req, res) => {
@@ -226,14 +240,30 @@ export function createApp(store: Store = new InMemoryStore()): Express {
     // version in force right now (SystemConfig.version).
     const config = await store.getSystemConfig();
     const expiresAt = new Date(Date.now() + SEARCH_TTL_MS).toISOString();
+    const providerRef = `fake-${randomUUID()}`;
+    const offers = fakeOffers(origin, destination, body.departureDate, passengers);
     await store.createSearch({
       searchId, sessionId, origin, destination,
       departureDate: body.departureDate, passengers, scenario,
       expiresAt,
-      providerRef: `fake-${randomUUID()}`,
+      providerRef,
       feeVersion: config.version,
-      offers: fakeOffers(origin, destination, body.departureDate, passengers),
+      offers,
     });
+    // OTA-020: keep a filtered sample of the provider response for
+    // support/debugging. Fire-and-forget — the sink never throws, so a
+    // dead MongoDB cannot fail or delay the search response.
+    void sampleSink.record(buildSearchSample({
+      searchId,
+      provider: process.env.PROVIDER_MODE ?? "fake",
+      providerRef,
+      scenario,
+      origin,
+      destination,
+      departureDate: body.departureDate,
+      passengers,
+      offers,
+    }));
     res.status(202).json({ searchId, status: "COMPLETED", expiresAt });
   }));
 
