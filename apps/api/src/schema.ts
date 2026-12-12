@@ -72,6 +72,11 @@ CREATE TABLE IF NOT EXISTS orders (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS orders_session_idx ON orders(session_id);
+-- OTA-028: immutable price snapshot accepted at order time (see
+-- docs/order-snapshot.md). Backfill for pre-OTA-028 rows: NULL here means
+-- "rebuilt from the stored offer" (store.snapshotFromRow), never a
+-- recorded acceptance.
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS price_snapshot JSONB;
 CREATE TABLE IF NOT EXISTS order_passengers (
   id SERIAL PRIMARY KEY,
   order_id UUID NOT NULL REFERENCES orders(id) ON DELETE CASCADE,

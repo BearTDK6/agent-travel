@@ -69,6 +69,8 @@ services:
       REDIS_URL: redis://redis:6379
       MONGO_URL: mongodb://mongo:27017/ota_dev
       SESSION_SECRET: ${SESSION_SECRET:-demo-local-only-change-me}
+      # OTA-028: base64 32 bytes; unset -> dev-only fallback key + warning.
+      PII_ENCRYPTION_KEY: ${PII_ENCRYPTION_KEY:-}
     command: ["sh", "-c", "node dist/migrate.js && node dist/index.js"]
     ports:
       - "127.0.0.1:3001:3001"

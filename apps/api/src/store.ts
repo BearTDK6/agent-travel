@@ -3,18 +3,24 @@
  * Docker/demo; the in-memory implementation mirrors the same semantics
  * (idempotency, unique quote->order, unique hold command) so API tests run
  * without a database. Both enforce: wrong session == not found (404).
+ * OTA-028: only the PgStore encrypts PII at rest (pii.ts) — the
+ * InMemoryStore is ephemeral process memory with no "at rest", so it
+ * keeps plaintext; never point production traffic at it.
  */
 import { DEFAULT_SYSTEM_CONFIG } from "@ota/contracts";
 import type {
+  FareConditions,
   FlightOffer,
   OrderContact,
   OrderPassenger,
   OrderStatus,
   PassengerCounts,
+  PriceBreakdownLine,
   Scenario,
   SystemConfig,
 } from "@ota/contracts";
 import type { Pool, PoolClient } from "pg";
+import { decryptContact, decryptPassenger, encryptContact, encryptPassenger } from "./pii.js";
 
 export class StoreError extends Error {
   constructor(
@@ -101,6 +107,40 @@ export interface OrderRecord {
   offer: FlightOffer;
   scenario: Scenario;
   createdAt: string;
+  /**
+   * OTA-028 (TC-15): immutable price snapshot taken at order creation —
+   * the exact fare the customer accepted (unit prices, fee, total,
+   * conditions, baggage) plus the versions in force (fee schedule +
+   * terms). The server never trusts a price the client sends; this
+   * snapshot is the only source of truth for what was charged, so a
+   * later price/terms change cannot rewrite history.
+   */
+  priceSnapshot: OrderPriceSnapshot;
+}
+
+/**
+ * OTA-028: the accepted fare, frozen at order time. feeVersion is the
+ * SystemConfig.version captured at search time (OTA-018); termsVersion
+ * is SystemConfig.termsVersion at order time; acceptedAt is the order
+ * creation instant. Rows written before OTA-028 have no snapshot column
+ * and are rebuilt from the stored offer with feeVersion 0 /
+ * termsVersion "unknown" (see legacySnapshot in PgStore.fetchOrder).
+ */
+export interface OrderPriceSnapshot {
+  quoteId: string;
+  offerId: string;
+  packageId: string;
+  fareGroup: string;
+  bookingClass: string;
+  priceBreakdown: PriceBreakdownLine[];
+  serviceFeeVnd: number;
+  totalPriceVnd: number;
+  conditions: FareConditions;
+  baggageKg: number;
+  cabinBaggageKg: number;
+  feeVersion: number;
+  termsVersion: string;
+  acceptedAt: string;
 }
 
 export interface CreateOrderInput {
@@ -112,6 +152,8 @@ export interface CreateOrderInput {
   contact: OrderContact;
   idempotencyKey: string;
   payloadHash: string;
+  /** OTA-028: built by the API from the quote snapshot, never from the client. */
+  priceSnapshot: OrderPriceSnapshot;
 }
 export interface BookOrderInput {
   orderId: string;
@@ -229,6 +271,9 @@ export class InMemoryStore implements Store {
       offer: quote.offer,
       scenario: quote.scenario,
       createdAt: new Date().toISOString(),
+      // OTA-028: deep copy — later mutation of the caller's snapshot
+      // (or of the quote) must never rewrite the stored acceptance.
+      priceSnapshot: structuredClone(input.priceSnapshot),
     };
     this.orders.set(order.orderId, order);
     this.idempotency.set(idemKey, { hash: input.payloadHash, resourceId: order.orderId });
@@ -284,6 +329,34 @@ function mapQuote(r: Row): QuoteRecord {
     offer: r.offer as FlightOffer,
     passengers: r.passengers as PassengerCounts,
     scenario: r.scenario as Scenario,
+  };
+}
+
+/**
+ * OTA-028: read the stored price snapshot. Rows written before OTA-028
+ * have a NULL price_snapshot column — rebuild the best snapshot we can
+ * from the stored offer + totals and mark it with feeVersion 0 /
+ * termsVersion "unknown" so nobody mistakes a rebuilt snapshot for a
+ * recorded acceptance.
+ */
+function snapshotFromRow(r: Row, offer: FlightOffer): OrderPriceSnapshot {
+  if (r.price_snapshot) return r.price_snapshot as OrderPriceSnapshot;
+  const selected = offer.selectedPackage;
+  return {
+    quoteId: String(r.quote_id),
+    offerId: offer.offerId,
+    packageId: selected?.packageId ?? "",
+    fareGroup: selected?.fareGroup ?? "",
+    bookingClass: selected?.bookingClass ?? "",
+    priceBreakdown: selected?.priceBreakdown ?? [],
+    serviceFeeVnd: Number(r.service_fee_vnd),
+    totalPriceVnd: Number(r.total_price_vnd),
+    conditions: selected?.conditions ?? { refundable: false, changeable: false, description: "" },
+    baggageKg: selected?.baggageKg ?? 0,
+    cabinBaggageKg: selected?.cabinBaggageKg ?? 0,
+    feeVersion: 0,
+    termsVersion: "unknown",
+    acceptedAt: iso(r.created_at) as string,
   };
 }
 
@@ -368,21 +441,26 @@ export class PgStore implements Store {
       `SELECT type, first_name, last_name, date_of_birth FROM order_passengers WHERE order_id=$1 ORDER BY id`,
       [orderId],
     );
+    const offer = r.offer as FlightOffer;
+    // OTA-028: PII is stored encrypted — decrypt on read. A wrong key or
+    // tampered ciphertext throws here (fail closed) instead of returning
+    // garbage or plaintext to the caller.
     return {
       orderId: String(r.id), orderCode: String(r.order_code), quoteId: String(r.quote_id),
       sessionId: String(r.session_id), status: r.status as OrderStatus,
       totalPriceVnd: Number(r.total_price_vnd), serviceFeeVnd: Number(r.service_fee_vnd),
       holdCode: (r.hold_code as string | null) ?? null,
       holdUntil: iso(r.hold_until), payBy: iso(r.pay_by),
-      passengers: pax.rows.map((p: Row) => ({
+      passengers: pax.rows.map((p: Row) => decryptPassenger({
         type: p.type as OrderPassenger["type"],
         firstName: String(p.first_name), lastName: String(p.last_name),
         dateOfBirth: String(p.date_of_birth),
       })),
-      contact: r.contact as OrderContact,
-      offer: r.offer as FlightOffer,
+      contact: decryptContact(r.contact as OrderContact),
+      offer,
       scenario: r.scenario as Scenario,
       createdAt: iso(r.created_at) as string,
+      priceSnapshot: snapshotFromRow(r, offer),
     };
   }
 
@@ -416,11 +494,11 @@ export class PgStore implements Store {
       try {
         await client.query(
           `INSERT INTO orders (id, order_code, quote_id, session_id, status,
-             total_price_vnd, service_fee_vnd, contact, offer, scenario)
-           VALUES ($1,$2,$3,$4,'DRAFT',$5,$6,$7::jsonb,$8::jsonb,$9)`,
+             total_price_vnd, service_fee_vnd, contact, offer, scenario, price_snapshot)
+           VALUES ($1,$2,$3,$4,'DRAFT',$5,$6,$7::jsonb,$8::jsonb,$9,$10::jsonb)`,
           [input.orderId, input.orderCode, input.quoteId, input.sessionId,
-           quote.totalPriceVnd, quote.serviceFeeVnd, JSON.stringify(input.contact),
-           JSON.stringify(quote.offer), quote.scenario],
+           quote.totalPriceVnd, quote.serviceFeeVnd, JSON.stringify(encryptContact(input.contact)),
+           JSON.stringify(quote.offer), quote.scenario, JSON.stringify(input.priceSnapshot)],
         );
       } catch (e) {
         if ((e as { code?: string }).code === "23505") {
@@ -429,10 +507,12 @@ export class PgStore implements Store {
         throw e;
       }
       for (const p of input.passengers) {
+        // OTA-028: PII is encrypted before it touches the database.
+        const enc = encryptPassenger(p);
         await client.query(
           `INSERT INTO order_passengers (order_id, type, first_name, last_name, date_of_birth)
            VALUES ($1,$2,$3,$4,$5)`,
-          [input.orderId, p.type, p.firstName, p.lastName, p.dateOfBirth],
+          [input.orderId, p.type, enc.firstName, enc.lastName, enc.dateOfBirth],
         );
       }
       await client.query(

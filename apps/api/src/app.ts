@@ -15,6 +15,7 @@ import {
   errSearchExpired,
   InMemoryStore,
   StoreError,
+  type OrderPriceSnapshot,
   type OrderRecord,
   type QuoteRecord,
   type SearchRecord,
@@ -458,6 +459,33 @@ export function createApp(
       return badRequest(res, "Thông tin liên hệ không hợp lệ (tên, email, số điện thoại).");
     }
 
+    // OTA-028 (TC-15): freeze the accepted fare into an immutable
+    // snapshot. Everything comes from the server-side quote (+ the fee
+    // schedule version captured at search time + the terms version in
+    // force now) — any totalPriceVnd / priceSnapshot the client sends
+    // in the body is ignored entirely, so editing the price in the
+    // browser cannot change what the order is charged.
+    const selected = quote.offer.selectedPackage;
+    if (!selected) throw new Error("quote has no selected package");
+    const config = await store.getSystemConfig();
+    const search = await store.getSearch(quote.searchId, sessionId);
+    const priceSnapshot: OrderPriceSnapshot = {
+      quoteId: quote.quoteId,
+      offerId: quote.offerId,
+      packageId: quote.packageId,
+      fareGroup: selected.fareGroup,
+      bookingClass: selected.bookingClass,
+      priceBreakdown: selected.priceBreakdown,
+      serviceFeeVnd: quote.serviceFeeVnd,
+      totalPriceVnd: quote.totalPriceVnd,
+      conditions: selected.conditions,
+      baggageKg: selected.baggageKg,
+      cabinBaggageKg: selected.cabinBaggageKg,
+      feeVersion: search?.feeVersion ?? config.version,
+      termsVersion: config.termsVersion,
+      acceptedAt: new Date().toISOString(),
+    };
+
     const order = await store.createOrder({
       orderId: randomUUID(),
       orderCode: `OTA${randomUUID().replace(/-/g, "").slice(0, 6).toUpperCase()}`,
@@ -476,6 +504,7 @@ export function createApp(
       },
       idempotencyKey,
       payloadHash: payloadHash(body),
+      priceSnapshot,
     });
     res.status(201).json(orderView(order));
   }));
