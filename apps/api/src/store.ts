@@ -74,8 +74,9 @@ export const errHoldNotAccepting = () =>
       "Vui lòng thử lại sau hoặc liên hệ hỗ trợ.",
     "RETRY", true,
   );
-export const holdSalesOpen = (config: SystemConfig): boolean =>
-  config.featureFlags?.hold === true;
+export const holdSalesOpen = (
+  config: SystemConfig | null | undefined,
+): boolean => config?.featureFlags?.hold === true;
 /** OTA-074 (#75) flagged rollout / rollback drill (TC-42): the same
  *  server-side lock for the two money writes. docs/release-rollback.md
  *  promises payment=false opens no new payment session and
@@ -95,8 +96,9 @@ export const errPaymentNotAccepting = () =>
       "Vui lòng thử lại sau hoặc liên hệ hỗ trợ.",
     "RETRY", true,
   );
-export const paymentSalesOpen = (config: SystemConfig): boolean =>
-  config.featureFlags?.payment === true;
+export const paymentSalesOpen = (
+  config: SystemConfig | null | undefined,
+): boolean => config?.featureFlags?.payment === true;
 export const errTicketingNotAccepting = () =>
   new StoreError(
     503, "TICKETING_NOT_ACCEPTING",
@@ -104,8 +106,9 @@ export const errTicketingNotAccepting = () =>
       "Đơn đã thanh toán chờ xử lý qua bàn hỗ trợ.",
     "RETRY", true,
   );
-export const ticketingOpen = (config: SystemConfig): boolean =>
-  config.featureFlags?.ticketing === true;
+export const ticketingOpen = (
+  config: SystemConfig | null | undefined,
+): boolean => config?.featureFlags?.ticketing === true;
 export const errQuoteExpired = () =>
   new StoreError(410, "QUOTE_EXPIRED", "Báo giá đã hết hạn, vui lòng tìm chuyến và chọn lại giá.", "REQUOTE", false);
 /** OTA-018: search cache expired — the cached offers must not be quoted. */

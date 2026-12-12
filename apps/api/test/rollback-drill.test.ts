@@ -25,7 +25,7 @@ import {
   type PaymentIpnSignedPayload,
 } from "../src/payment-gateway.js";
 import {
-  InMemoryStore, paymentSalesOpen, ticketingOpen,
+  holdSalesOpen, InMemoryStore, paymentSalesOpen, ticketingOpen,
 } from "../src/store.js";
 import { FakeTicketingProvider } from "../src/ticketing.js";
 
@@ -60,6 +60,14 @@ describe("OTA-074 rollback drill: flags lock dangerous writes (TC-42)", () => {
     };
     expect(paymentSalesOpen(broken)).toBe(false);
     expect(ticketingOpen(broken)).toBe(false);
+    // QA #137: a wholly broken config payload (e.g. JSON null in the
+    // SystemConfig row) must fail closed, not throw into a 500.
+    expect(paymentSalesOpen(null)).toBe(false);
+    expect(paymentSalesOpen(undefined)).toBe(false);
+    expect(ticketingOpen(null)).toBe(false);
+    expect(ticketingOpen(undefined)).toBe(false);
+    expect(holdSalesOpen(null)).toBe(false);
+    expect(holdSalesOpen(undefined)).toBe(false);
   });
 
   it("schema migrations stay additive so the previous version reads them", () => {
