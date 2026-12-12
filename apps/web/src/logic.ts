@@ -90,6 +90,42 @@ export function filterAndSortOffers(
   else sorted.sort((a, b) => a.durationMinutes - b.durationMinutes);
   return sorted;
 }
+/** OTA-069: render the results list in batches so a long provider
+ *  response (dozens of offers, each with fare packages) does not build
+ *  hundreds of DOM nodes up front on a small phone. Pure slicing — the
+ *  offers, their order and their prices are exactly what
+ *  filterAndSortOffers returned; "xem thêm" only reveals more of them. */
+export const OFFER_PAGE_SIZE = 10;
+export interface VisibleOffers<T> {
+  visible: T[];
+  /** Offers still hidden behind the "xem thêm" button. */
+  hiddenCount: number;
+  /** How many the next "xem thêm" press would reveal. */
+  nextCount: number;
+}
+export function visibleOffers<T>(
+  offers: T[], shownCount: number, pageSize: number = OFFER_PAGE_SIZE,
+): VisibleOffers<T> {
+  const page = Number.isFinite(pageSize) && pageSize > 0 ? Math.floor(pageSize) : OFFER_PAGE_SIZE;
+  const shown = Number.isFinite(shownCount)
+    ? Math.min(Math.max(Math.floor(shownCount), page), offers.length)
+    : Math.min(page, offers.length);
+  const hiddenCount = offers.length - shown;
+  return {
+    visible: offers.slice(0, shown),
+    hiddenCount,
+    nextCount: Math.min(page, hiddenCount),
+  };
+}
+/** OTA-069: the shown count after one more "xem thêm" press, clamped
+ *  to the list length so the button disappears exactly at the end. */
+export function nextShownCount(
+  shownCount: number, total: number, pageSize: number = OFFER_PAGE_SIZE,
+): number {
+  const page = Number.isFinite(pageSize) && pageSize > 0 ? Math.floor(pageSize) : OFFER_PAGE_SIZE;
+  const shown = Number.isFinite(shownCount) ? Math.max(Math.floor(shownCount), page) : page;
+  return Math.min(shown + page, Math.max(total, 0));
+}
 export function totalPassengers(c: PassengerCounts): number {
   return c.adults + c.children + c.infants;
 }

@@ -301,3 +301,64 @@ select:focus-visible, textarea:focus-visible, [tabindex]:focus-visible {
 .confirmation-steps .step-done { color: #14532d; font-weight: 700; }
 .confirmation-steps .step-current { color: var(--text); font-weight: 700; text-decoration: underline; }
 .confirmation-steps .step-attention { color: #8a5a00; font-weight: 700; }
+
+/* OTA-069: mobile + performance pass (docs/mobile-performance.md).
+   Goal: no page-level horizontal overflow at 360px — the return leg
+   (when round-trip search lands) and the total price stay readable on
+   a small phone — and long lists stay cheap to render. Wide content
+   that genuinely needs room (steps, package comparison) scrolls
+   inside its own box, never the page. */
+html { -webkit-text-size-adjust: 100%; }
+body { overflow-x: hidden; overflow-x: clip; }
+img, svg { max-width: 100%; }
+.container {
+  width: 100%;
+  padding-left: max(16px, env(safe-area-inset-left));
+  padding-right: max(16px, env(safe-area-inset-right));
+}
+/* Grid/flex children default to min-content width, which is how a long
+   airport name, date input or price pushes a 360px page sideways. */
+.route-grid > *, .form-grid > *, .checkout-grid > *, .packages > *,
+.scenario-grid > *, .support-grid > *, .support-filters > *,
+.summary-bar > *, .times > *, .header-inner > * { min-width: 0; }
+input, select, textarea { min-width: 0; max-width: 100%; font-size: 16px; }
+.filter-group select { max-width: 100%; }
+.brand { min-width: 0; }
+.brand strong, .brand small { overflow-wrap: anywhere; }
+/* Long unbroken strings (codes, emails, notes, condition text) wrap
+   instead of stretching their card. */
+.card, .alert, .package li, .support-timeline p, .support-notes p,
+.support-case, .summary-bar strong, .summary-bar small {
+  overflow-wrap: anywhere;
+}
+/* Totals wrap under their label instead of overflowing; the amount
+   itself stays whole and right-aligned. */
+.summary-card .total-line { flex-wrap: wrap; }
+.summary-card .total-line strong {
+  margin-left: auto; text-align: right; overflow-wrap: anywhere;
+}
+.package-price strong, .price-change strong, .price-change s {
+  overflow-wrap: anywhere;
+}
+.compare { max-width: 100%; -webkit-overflow-scrolling: touch; }
+.compare-table th, .compare-table td { overflow-wrap: anywhere; }
+.steps { max-width: 100%; -webkit-overflow-scrolling: touch; }
+.modal { max-width: min(520px, 100%); }
+/* Long lists: off-screen offer/support cards skip layout+paint until
+   scrolled near (progressive enhancement — older Safari ignores it).
+   The intrinsic size keeps the scrollbar stable. */
+.offer { content-visibility: auto; contain-intrinsic-size: auto 340px; }
+.support-case { content-visibility: auto; contain-intrinsic-size: auto 96px; }
+.show-more { width: 100%; margin-bottom: 16px; }
+/* No double-tap-zoom delay on controls (Android Chrome / Safari). */
+button, .chip, .scenario, .terms, .direct-only { touch-action: manipulation; }
+@media (max-width: 640px) {
+  .times { gap: 8px; }
+  .duration { min-width: 48px; }
+  .times > div > strong { font-size: 20px; }
+  .compare-table { min-width: 420px; font-size: 13px; }
+  .compare-table tbody th { white-space: normal; }
+  .package-price .btn { flex: 1 1 auto; }
+  .summary-bar .btn { flex: 1 1 auto; }
+  .counter { flex-wrap: wrap; }
+}

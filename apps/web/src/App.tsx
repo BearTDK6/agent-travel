@@ -1,7 +1,11 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { DEFAULT_SYSTEM_CONFIG, type SystemConfig } from "@ota/contracts";
 import { fetchSystemConfig } from "./systemConfig.js";
-import SupportScreen from "./SupportScreen.js";
+// OTA-069: the internal support console is a separate chunk loaded on
+// demand — travellers booking a flight never download staff tooling in
+// the initial bundle. The hash carries no token (OTA-047), so a lazy
+// load changes nothing about who can open it.
+const SupportScreen = lazy(() => import("./SupportScreen.js"));
 import { ApiError, api, newIdempotencyKey, searchFlights, serverNowMs } from "./api.js";
 import {
   PASSENGER_LABEL, dateInputValue, dayOffset, formatDateTimeVi, formatDateVi,
@@ -10,15 +14,15 @@ import {
 import {
   CABIN_LABELS, CABIN_OPTIONS, LOOKUP_GRANT_EXPIRED_MESSAGE, LOOKUP_MAX_SENDS,
   LOOKUP_SENT_MESSAGE, TIME_BUCKETS,
-  canResendLookupOtp, comparePackages, displayName, filterAndSortOffers, firstErrorField,
+  OFFER_PAGE_SIZE, canResendLookupOtp, comparePackages, displayName, filterAndSortOffers, firstErrorField,
   formatCountdown, isCompleteLookupOtp, lookupErrorMessage, lookupResendCooldownSeconds,
-  maskLookupContactInput, normalizeLookupOtpInput, passengerReviewRows, secondsUntil,
+  maskLookupContactInput, nextShownCount, normalizeLookupOtpInput, passengerReviewRows, secondsUntil,
   validateLookupRequest,
   confirmationDocumentRows, confirmationView,
   isFakeGatewayRedirect, orderPollDelayMs, orderStatusGuidance, orderTrackingView, parseOrderIdFromHash,
   parsePaymentReturnHint, passengerTypeList, paymentCountdownSeconds, paymentScreenState,
   paymentStatusLabel, quoteVersionKey, resultsEmptyState, validateGatewayRedirect,
-  reviewConsentValid, totalPassengers,
+  reviewConsentValid, totalPassengers, visibleOffers,
   validatePassengerForm, validateSearchCriteria,
   type FieldErrors, type SortMode, type TimeBucket,
 } from "./logic.js";
@@ -248,7 +252,13 @@ export default function App() {
           <LookupScreen config={config} onNewBooking={resetToSearch} />
         )}
         {screen === "support" && (
-          <SupportScreen onExit={resetToSearch} />
+          <Suspense fallback={(
+            <section className="card" role="status" aria-live="polite">
+              <p>Đang tải màn hình hỗ trợ nội bộ…</p>
+            </section>
+          )}>
+            <SupportScreen onExit={resetToSearch} />
+          </Suspense>
         )}
         {screen === "search" && (
           <SearchScreen config={config} origin={origin} destination={destination}
@@ -613,6 +623,26 @@ function ResultsScreen(p: {
   // OTA-023: which offer's package-comparison table is open (one at a time).
   const [compareOfferId, setCompareOfferId] = useState<string | null>(null);
   const offers = filterAndSortOffers(p.result.offers, { airlines: airlineFilter, buckets: bucketFilter, sort });
+  // OTA-069: render offers in batches (see visibleOffers) so a long
+  // result list stays light on a small phone; changing the search,
+  // filters or sort starts again from the first batch and closes any
+  // open package comparison (its offer may no longer be visible).
+  const [shownCount, setShownCount] = useState(OFFER_PAGE_SIZE);
+  const countRef = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    setShownCount(OFFER_PAGE_SIZE);
+    setCompareOfferId(null);
+  }, [p.result, airlineFilter, bucketFilter, sort]);
+  const page = visibleOffers(offers, shownCount);
+  function showMore() {
+    const next = nextShownCount(shownCount, offers.length);
+    setShownCount(next);
+    // The button unmounts once everything is shown; move keyboard
+    // focus to the result count instead of dropping it to <body>.
+    if (next >= offers.length) {
+      requestAnimationFrame(() => countRef.current?.focus({ preventScroll: true }));
+    }
+  }
   const total = totalPassengers(p.counts);
   // OTA-022 (TC-04/TC-05): filtering/sorting runs only on the offers this
   // search already returned — no second request to the provider. The empty
@@ -671,9 +701,10 @@ function ResultsScreen(p: {
           )}
         </div>
       </div>
-      <p className="muted" aria-live="polite">
+      <p className="muted" aria-live="polite" ref={countRef} tabIndex={-1}>
         {offers.length} chuyến phù hợp
         {hasFilters ? ` trên tổng ${p.result.offers.length} chuyến` : ""}
+        {page.hiddenCount > 0 ? ` · đang hiện ${page.visible.length} chuyến đầu` : ""}
         {" · "}giá là tổng cho {total} khách
       </p>
       {p.error && <p className="alert error" role="alert">{p.error}</p>}
@@ -691,7 +722,7 @@ function ResultsScreen(p: {
           <button type="button" className="btn primary" onClick={clearFilters}>Xóa bộ lọc, xem tất cả</button>
         </div>
       )}
-      {offers.map((offer) => (
+      {page.visible.map((offer) => (
         <article className="card offer" key={offer.offerId}>
           <OfferSummary offer={offer} />
           {/* OTA-023: compare this flight's fare packages side by side
@@ -745,6 +776,11 @@ function ResultsScreen(p: {
           </div>
         </article>
       ))}
+      {page.hiddenCount > 0 && (
+        <button type="button" className="btn ghost show-more" onClick={showMore}>
+          Xem thêm {page.nextCount} chuyến (còn {page.hiddenCount} chuyến chưa hiện)
+        </button>
+      )}
     </section>
   );
 }
