@@ -126,6 +126,10 @@ describe("OTA-042 support console (#43)", () => {
   it("search by code/PNR is masked: no DOB, full contact or full PNR; actions never contain book", async () => {
     const order = await makeOrder(true);
     (store as any).orders.get(order.orderId).pnr = "XYZ789";
+    // OTA-047: deadline + last provider check ride along in the masked
+    // view so the console can sort by deadline / show "kiểm tra cuối".
+    (store as any).orders.get(order.orderId).payBy = "2030-01-01T00:00:00.000Z";
+    (store as any).orders.get(order.orderId).lastRetrievedAt = "2026-12-12T01:02:03.000Z";
     for (const code of [order.orderCode.toLowerCase(), "xyz789"]) {
       const r = await support("GET", `/api/v1/support/orders?code=${code}`, AGENT1_TOKEN);
       expect(r.status).toBe(200);
@@ -138,6 +142,8 @@ describe("OTA-042 support console (#43)", () => {
       expect(item.contactMasked).toBe("a***@example.com");
       expect(item.passengers).toEqual([{ type: "ADT", nameMasked: "N*** V***" }]);
       expect(item.assignee).toBeNull();
+      expect(item.payBy).toBe("2030-01-01T00:00:00.000Z");
+      expect(item.lastRetrievedAt).toBe("2026-12-12T01:02:03.000Z");
       expect(item.actions).toEqual(["claim", "note", "sync", "release"]);
       expect(item.actions).not.toContain("book");
       const json = JSON.stringify(r.body);

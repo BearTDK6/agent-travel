@@ -290,6 +290,11 @@ function supportOrderView(o: OrderRecord, assignee: string | null) {
     totalPriceVnd: o.totalPriceVnd,
     bookedTotalPriceVnd: o.bookedTotalPriceVnd,
     holdUntil: o.holdUntil,
+    // OTA-047: the console sorts cases by deadline and shows the last
+    // provider check, so the masked view carries both. Same payBy rule
+    // as orderView: no payment deadline while payment is blocked.
+    payBy: orderPaymentBlocked(o) ? null : (o.payBy ?? o.holdUntil),
+    lastRetrievedAt: o.lastRetrievedAt,
     pnrMasked: maskPnr(o.pnr),
     contactMasked: maskContact(o.contact),
     passengers: o.passengers.map((p) => ({

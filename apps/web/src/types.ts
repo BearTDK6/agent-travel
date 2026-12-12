@@ -79,3 +79,36 @@ export interface LookupOrderView {
   paymentBlocked: boolean; scheduleChanged: boolean; priceMismatch: boolean;
   nextStep: string; actions: string[];
 }
+
+/** OTA-047: support console wire types (mirror the OTA-042 masked view
+ *  in docs/support-console.md). Everything here is already masked by
+ *  the API; `actions` only ever contains claim/note/sync/release. */
+export type SupportAction = "claim" | "note" | "sync" | "release";
+export interface SupportOrder {
+  orderId: string; orderCode: string; status: string;
+  route: { origin: string; destination: string };
+  departureDate: string | null;
+  totalPriceVnd: number; bookedTotalPriceVnd: number | null;
+  holdUntil: string | null;
+  /** OTA-047: payment deadline (null while payment is blocked) and the
+   *  last provider sync — the console sorts by deadline and shows the
+   *  last check. Null lastRetrievedAt = never synced from provider. */
+  payBy: string | null; lastRetrievedAt: string | null;
+  pnrMasked: string | null; contactMasked: string;
+  passengers: { type: PassengerType; nameMasked: string }[];
+  legs: { direction: string; status: string; pnrMasked: string | null;
+    passengerCount: number; departureAt: string | null;
+    previousDepartureAt: string | null; scheduleChanged: boolean;
+    reason: string | null }[];
+  paymentBlocked: boolean; scheduleChanged: boolean; priceMismatch: boolean;
+  priceDeltaVnd: number | null;
+  assignee: string | null;
+  createdAt: string; supportEscalatedAt: string | null;
+  actions: string[];
+}
+export interface SupportNote {
+  id: string; author: string; body: string; createdAt: string;
+}
+export interface SupportOrderDetail extends SupportOrder {
+  notes: SupportNote[];
+}

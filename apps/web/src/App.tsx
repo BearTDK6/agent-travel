@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DEFAULT_SYSTEM_CONFIG, type SystemConfig } from "@ota/contracts";
 import { fetchSystemConfig } from "./systemConfig.js";
+import SupportScreen from "./SupportScreen.js";
 import { ApiError, api, newIdempotencyKey, searchFlights } from "./api.js";
 import {
   PASSENGER_LABEL, dateInputValue, dayOffset, formatDateTimeVi, formatDateVi,
@@ -23,7 +24,7 @@ import type {
   PassengerInput, PassengerType, Quote, Scenario, SearchResult,
 } from "./types.js";
 
-type Screen = "search" | "results" | "checkout" | "order" | "lookup";
+type Screen = "search" | "results" | "checkout" | "order" | "lookup" | "support";
 
 const FALLBACK_AIRPORTS: Airport[] = [
   { code: "HAN", name: "Sân bay Nội Bài", city: "Hà Nội" },
@@ -53,10 +54,15 @@ function orderIdFromHash(): string | null {
 function isLookupHash(): boolean {
   return window.location.hash === "#/tra-cuu";
 }
+// OTA-047: the support hash carries no staff token — it lives only in
+// SupportScreen memory, so a shared/refreshed link opens a login form.
+function isSupportHash(): boolean {
+  return window.location.hash === "#/ho-tro";
+}
 
 export default function App() {
   const [config, setConfig] = useState<SystemConfig>(DEFAULT_SYSTEM_CONFIG);
-  const [screen, setScreen] = useState<Screen>(() => (orderIdFromHash() ? "order" : isLookupHash() ? "lookup" : "search"));
+  const [screen, setScreen] = useState<Screen>(() => (orderIdFromHash() ? "order" : isLookupHash() ? "lookup" : isSupportHash() ? "support" : "search"));
   const [sessionError, setSessionError] = useState<string | null>(null);
   const [origin, setOrigin] = useState<Airport>(FALLBACK_AIRPORTS[0]);
   const [destination, setDestination] = useState<Airport>(FALLBACK_AIRPORTS[1]);
@@ -96,6 +102,7 @@ export default function App() {
       const id = orderIdFromHash();
       if (id) { setOrderId(id); setScreen("order"); }
       else if (isLookupHash()) setScreen("lookup");
+      else if (isSupportHash()) setScreen("support");
     };
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
@@ -104,6 +111,11 @@ export default function App() {
   const goOrder = useCallback((id: string) => {
     window.location.hash = `/don-hang/${encodeURIComponent(id)}`;
     setOrderId(id); setScreen("order"); window.scrollTo({ top: 0 });
+  }, []);
+
+  const goSupport = useCallback(() => {
+    window.location.hash = "/ho-tro";
+    setScreen("support"); window.scrollTo({ top: 0 });
   }, []);
 
   const goLookup = useCallback(() => {
@@ -175,6 +187,7 @@ export default function App() {
           </button>
           <span className="support-label">{config.supportChannelLabel}</span>
           <button type="button" className="btn ghost" onClick={goLookup}>Tra cứu đơn</button>
+          <button type="button" className="btn ghost" onClick={goSupport}>Hỗ trợ nội bộ</button>
         </div>
       </header>
       <main className="container">
@@ -186,9 +199,12 @@ export default function App() {
             </li>
           ))}
         </ol>
-        {sessionError && screen !== "order" && screen !== "lookup" && <p className="alert warn">{sessionError}</p>}
+        {sessionError && screen !== "order" && screen !== "lookup" && screen !== "support" && <p className="alert warn">{sessionError}</p>}
         {screen === "lookup" && (
           <LookupScreen config={config} onNewBooking={resetToSearch} />
+        )}
+        {screen === "support" && (
+          <SupportScreen onExit={resetToSearch} />
         )}
         {screen === "search" && (
           <SearchScreen config={config} origin={origin} destination={destination}

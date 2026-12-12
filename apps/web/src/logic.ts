@@ -1,5 +1,8 @@
 import type { CabinClass } from "@ota/contracts";
-import type { FarePackage, Offer, PassengerCounts, PassengerType, Quote } from "./types.js";
+import type {
+  FarePackage, Offer, PassengerCounts, PassengerType, Quote,
+  SupportAction, SupportOrder, SupportOrderDetail,
+} from "./types.js";
 
 /** OTA-021: the search form never allows more than 9 travellers in total
  *  (the API rejects larger groups with the same limit). */
@@ -496,4 +499,186 @@ export function maskLookupContactInput(contact: string): string {
   if (at > 0) return `${trimmed[0]}***${trimmed.slice(at)}`;
   const digits = trimmed.replace(/\D/g, "");
   return digits.length >= 4 ? `***${digits.slice(-4)}` : "***";
+}
+
+/** OTA-047: internal support console (FE over the OTA-042 API,
+ *  docs/support-console.md). The staff token lives only in component
+ *  memory — never localStorage/sessionStorage/cookie/URL — and the
+ *  console deliberately has NO money/ticket/re-book action: even if a
+ *  future API payload listed one, allowedSupportActions drops it, so
+ *  the UI can never render a collect-payment or issue-ticket button. */
+export const SUPPORT_ACTIONS: SupportAction[] = ["claim", "note", "sync", "release"];
+export const SUPPORT_ACTION_LABELS: Record<SupportAction, string> = {
+  claim: "Nhận việc",
+  note: "Ghi chú",
+  sync: "Đồng bộ với hãng",
+  release: "Trả việc",
+};
+/** Keep only the four support actions, in canonical order, de-duped.
+ *  Anything else (pay, book, ticket, refund…) is dropped, never shown. */
+export function allowedSupportActions(actions: string[] | undefined): SupportAction[] {
+  const present = new Set(actions ?? []);
+  return SUPPORT_ACTIONS.filter((a) => present.has(a));
+}
+
+/** Order statuses the support search accepts (OTA-042 ORDER_STATUSES). */
+export const SUPPORT_STATUSES: { id: string; label: string }[] = [
+  { id: "DRAFT", label: "Nháp (chưa gửi giữ chỗ)" },
+  { id: "PENDING", label: "Đang giữ chỗ" },
+  { id: "HELD", label: "Đã giữ chỗ" },
+  { id: "UNKNOWN", label: "Chưa rõ kết quả giữ chỗ" },
+  { id: "REJECTED", label: "Hãng từ chối" },
+  { id: "SUPPORT_REVIEW", label: "Chờ hỗ trợ kiểm tra" },
+  { id: "EXPIRED", label: "Hết hạn giữ" },
+  { id: "PARTIAL", label: "Giữ một phần" },
+];
+export function supportStatusLabel(status: string): string {
+  return SUPPORT_STATUSES.find((s) => s.id === status)?.label ?? status;
+}
+
+export interface SupportFilters {
+  /** Exact order code or PNR (case-insensitive on the API). */
+  code: string;
+  status: string; // "" = any
+  assignee: "" | "me" | "unassigned";
+  createdFrom: string; // YYYY-MM-DD or ""
+  createdTo: string; // YYYY-MM-DD or ""
+}
+/** Default queue: unassigned cases — the API requires ≥1 criterion, so
+ *  the console never fires an unfiltered search. */
+export const DEFAULT_SUPPORT_FILTERS: SupportFilters = {
+  code: "", status: "", assignee: "unassigned", createdFrom: "", createdTo: "",
+};
+/** Client-side mirror of the API rules: ≥1 criterion, code ≤64 chars,
+ *  createdFrom ≤ createdTo. Returns the Vietnamese error or null. */
+export function validateSupportFilters(f: SupportFilters): string | null {
+  const hasCriterion = Boolean(
+    f.code.trim() || f.status || f.assignee || f.createdFrom || f.createdTo);
+  if (!hasCriterion)
+    return "Cần ít nhất một tiêu chí lọc (mã đơn/PNR, trạng thái, người phụ trách hoặc khoảng ngày tạo).";
+  if (f.code.trim().length > 64) return "Mã đơn/PNR quá dài (tối đa 64 ký tự).";
+  if (f.createdFrom && f.createdTo && f.createdFrom > f.createdTo)
+    return "Ngày tạo từ không được sau ngày tạo đến.";
+  return null;
+}
+/** Query string for GET /api/v1/support/orders — only the five criteria
+ *  the API allows, empties omitted, code trimmed. */
+export function buildSupportQuery(f: SupportFilters): string {
+  const params = new URLSearchParams();
+  if (f.code.trim()) params.set("code", f.code.trim());
+  if (f.status) params.set("status", f.status);
+  if (f.assignee) params.set("assignee", f.assignee);
+  if (f.createdFrom) params.set("createdFrom", f.createdFrom);
+  if (f.createdTo) params.set("createdTo", f.createdTo);
+  return params.toString();
+}
+
+function validTimeMs(iso: string | null | undefined): number | null {
+  if (!iso) return null;
+  const ms = new Date(iso).getTime();
+  return Number.isNaN(ms) ? null : ms;
+}
+/** The deadline that drives the queue: the earlier of payBy / holdUntil
+ *  (whichever the API sent), or null when the case has no deadline. */
+export function supportDeadline(
+  order: Pick<SupportOrder, "payBy" | "holdUntil">,
+): { at: string; kind: "payBy" | "holdUntil" } | null {
+  const payByMs = validTimeMs(order.payBy);
+  const holdMs = validTimeMs(order.holdUntil);
+  if (payByMs === null && holdMs === null) return null;
+  if (holdMs === null || (payByMs !== null && payByMs <= holdMs))
+    return { at: order.payBy as string, kind: "payBy" };
+  return { at: order.holdUntil as string, kind: "holdUntil" };
+}
+/** Queue order (OTA-047 acceptance): nearest deadline first, cases
+ *  without a deadline last; ties break by oldest created, then code.
+ *  Returns a new array — the API order is left untouched. */
+export function sortSupportCasesByDeadline<T extends
+  Pick<SupportOrder, "payBy" | "holdUntil" | "createdAt" | "orderCode">>(orders: T[]): T[] {
+  return [...orders].sort((a, b) => {
+    const da = supportDeadline(a);
+    const db = supportDeadline(b);
+    if (da && db) {
+      const diff = new Date(da.at).getTime() - new Date(db.at).getTime();
+      if (diff !== 0) return diff;
+    } else if (da) return -1;
+    else if (db) return 1;
+    const created = a.createdAt.localeCompare(b.createdAt);
+    return created !== 0 ? created : a.orderCode.localeCompare(b.orderCode);
+  });
+}
+export type SupportDeadlineState = "overdue" | "soon" | "ok" | "none";
+/** Urgency badge for a deadline: overdue, due within 2 hours, later,
+ *  or no deadline at all. `nowMs` is injectable for tests. */
+export function supportDeadlineState(
+  order: Pick<SupportOrder, "payBy" | "holdUntil">, nowMs: number = Date.now(),
+): SupportDeadlineState {
+  const deadline = supportDeadline(order);
+  if (!deadline) return "none";
+  const diff = new Date(deadline.at).getTime() - nowMs;
+  if (diff < 0) return "overdue";
+  if (diff <= 2 * 3600_000) return "soon";
+  return "ok";
+}
+/** "Lần kiểm tra cuối" (OTA-047 acceptance): when the order was last
+ *  synced back from the provider, or null = never checked yet. */
+export function supportLastCheckedAt(
+  order: Pick<SupportOrder, "lastRetrievedAt">,
+): string | null {
+  return validTimeMs(order.lastRetrievedAt) === null ? null : order.lastRetrievedAt;
+}
+
+export interface SupportTimelineEvent { at: string; label: string; detail?: string }
+/** Case timeline built ONLY from timestamps the API actually returns
+ *  (created, escalated to support, last provider check, deadlines,
+ *  staff notes) — no invented events. Oldest first. */
+export function supportTimeline(detail: SupportOrderDetail): SupportTimelineEvent[] {
+  const events: SupportTimelineEvent[] = [];
+  const push = (at: string | null, label: string, detailText?: string) => {
+    if (validTimeMs(at) !== null) events.push({ at: at as string, label, detail: detailText });
+  };
+  push(detail.createdAt, "Tạo đơn");
+  push(detail.supportEscalatedAt, "Chuyển bộ phận hỗ trợ");
+  push(supportLastCheckedAt(detail), "Kiểm tra cuối với hãng");
+  push(detail.holdUntil, "Hạn giữ chỗ");
+  if (detail.payBy && detail.payBy !== detail.holdUntil)
+    push(detail.payBy, "Hạn thanh toán");
+  for (const note of detail.notes)
+    push(note.createdAt, `Ghi chú của ${note.author}`, note.body);
+  return events.sort((a, b) => a.at.localeCompare(b.at));
+}
+
+/** Note body rule mirrored from the API: 1..2000 chars after trim. */
+export const SUPPORT_NOTE_MAX_CHARS = 2000;
+export function validateSupportNote(body: string): string | null {
+  const text = body.trim();
+  if (!text) return "Vui lòng nhập nội dung ghi chú.";
+  if (text.length > SUPPORT_NOTE_MAX_CHARS)
+    return `Ghi chú tối đa ${SUPPORT_NOTE_MAX_CHARS} ký tự.`;
+  return null;
+}
+
+/** Map a support API failure to clear Vietnamese copy. The staff token
+ *  is never part of any message; unknown failures use the caller's
+ *  generic fallback rather than raw server text. */
+export function supportErrorMessage(
+  status: number, code: string | undefined, fallback: string,
+): string {
+  if (status === 401 || code === "SUPPORT_UNAUTHORIZED")
+    return "Mã xác thực nhân viên chưa đúng hoặc đã bị thu hồi. Vui lòng đăng nhập lại bằng mã được cấp.";
+  if (status === 403 || code === "SUPPORT_FORBIDDEN")
+    return "Ca này đang do nhân viên khác phụ trách. Chỉ người phụ trách hoặc trưởng ca mới ghi chú/đồng bộ/trả việc được.";
+  if (status === 409 || code === "SUPPORT_CASE_CLAIMED")
+    return "Ca này vừa được nhân viên khác nhận. Vui lòng tải lại danh sách để xem người phụ trách hiện tại.";
+  if (status === 503 || code === "SUPPORT_NOT_CONFIGURED")
+    return "Bàn hỗ trợ nội bộ chưa được cấu hình trên máy chủ (thiếu SUPPORT_STAFF). Liên hệ quản trị hệ thống.";
+  if (status === 422)
+    return "Đơn chưa gửi yêu cầu giữ chỗ nên chưa đồng bộ với hãng được.";
+  if (status === 404)
+    return "Không tìm thấy đơn này. Mã đơn có thể đã thay đổi — vui lòng tải lại danh sách.";
+  if (status === 400)
+    return "Tiêu chí lọc hoặc nội dung gửi lên chưa hợp lệ. Vui lòng kiểm tra lại.";
+  if (status === 0)
+    return "Không kết nối được tới máy chủ. Vui lòng kiểm tra mạng và thử lại.";
+  return fallback;
 }

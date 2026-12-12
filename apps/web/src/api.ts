@@ -1,6 +1,7 @@
 import type {
   Airport, CabinClass, ContactInput, LookupChallenge, LookupGrant, LookupOrderView,
   Offer, Order, PassengerCounts, PassengerInput, Quote, Scenario, SearchResult,
+  SupportNote, SupportOrder, SupportOrderDetail,
 } from "./types.js";
 
 export class ApiError extends Error {
@@ -148,3 +149,62 @@ export async function searchFlights(body: Parameters<typeof api.createSearch>[0]
     await new Promise((r) => setTimeout(r, 800));
   }
 }
+
+/** OTA-047: support console calls (OTA-042 API). Staff authenticate
+ *  with a bearer token the caller keeps in memory only — deliberately
+ *  NOT the guest session cookie/CSRF flow above, and the token never
+ *  goes into the URL, storage, or any error message. There is no
+ *  pay/book/ticket call here: the console cannot collect money or
+ *  issue/re-book a ticket. */
+async function supportRequest<T>(
+  token: string, path: string, init?: RequestInit,
+): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      ...init,
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+        ...((init?.headers ?? {}) as Record<string, string>),
+      },
+    });
+  } catch {
+    throw new ApiError(0, "Không kết nối được tới máy chủ.");
+  }
+  const text = await res.text();
+  let data: unknown = null;
+  try { data = text ? JSON.parse(text) : null; } catch { /* giữ null */ }
+  if (!res.ok) {
+    const code = (data as { code?: string } | null)?.code;
+    const msg = (data as { message?: string } | null)?.message
+      ?? `Máy chủ trả lỗi ${res.status}.`;
+    throw new ApiError(res.status, msg, code);
+  }
+  return data as T;
+}
+
+const supportOrderPath = (orderId: string) =>
+  `/api/v1/support/orders/${encodeURIComponent(orderId)}`;
+
+export const supportApi = {
+  /** `query` comes from buildSupportQuery (logic.ts) — allowed criteria only. */
+  search: (token: string, query: string) =>
+    supportRequest<{ orders: SupportOrder[]; count: number }>(
+      token, `/api/v1/support/orders?${query}`),
+  get: (token: string, orderId: string) =>
+    supportRequest<SupportOrderDetail>(token, supportOrderPath(orderId)),
+  claim: (token: string, orderId: string) =>
+    supportRequest<{ orderId: string; assignee: string | null; previousAssignee: string | null }>(
+      token, `${supportOrderPath(orderId)}/claim`, { method: "POST", body: "{}" }),
+  release: (token: string, orderId: string) =>
+    supportRequest<{ orderId: string; assignee: string | null; previousAssignee: string | null }>(
+      token, `${supportOrderPath(orderId)}/release`, { method: "POST", body: "{}" }),
+  addNote: (token: string, orderId: string, body: string) =>
+    supportRequest<{ note: SupportNote }>(
+      token, `${supportOrderPath(orderId)}/notes`,
+      { method: "POST", body: JSON.stringify({ body }) }),
+  sync: (token: string, orderId: string) =>
+    supportRequest<{ retrieveId: string; orderId: string; status: string }>(
+      token, `${supportOrderPath(orderId)}/sync`, { method: "POST", body: "{}" }),
+};

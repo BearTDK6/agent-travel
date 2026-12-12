@@ -1,8 +1,9 @@
-# Bàn hỗ trợ nội bộ (OTA-042, #43)
+# Bàn hỗ trợ nội bộ (OTA-042, #43; giao diện OTA-047, #48)
 
 Backend cho nhân viên hỗ trợ tra cứu và xử lý đơn: tìm đơn, nhận việc
 (claim), ghi chú, đồng bộ lại trạng thái từ hãng (sync), trả việc
-(release). Giao diện console FE là OTA sau; tài liệu này là hợp đồng API.
+(release), kèm giao diện console FE tối thiểu (OTA-047). Tài liệu này
+là hợp đồng API + mô tả giao diện.
 
 ## Xác thực nhân viên
 
@@ -39,7 +40,11 @@ bao giờ là tra cứu theo thông tin cá nhân.
 Mọi phản hồi đều đã che: PNR dạng `X***9`, liên hệ `a***@example.com`,
 hành khách chỉ còn loại khách + tên đã che (`N*** V***`), **không**
 ngày sinh, không email/SĐT đầy đủ. Trường `actions` cố định là
-`["claim","note","sync","release"]`.
+`["claim","note","sync","release"]`. Phản hồi còn kèm `holdUntil`,
+`payBy` (hạn thanh toán; `null` khi đơn đang bị chặn thanh toán, cùng
+quy tắc với view của khách) và `lastRetrievedAt` (lần kiểm tra cuối
+với hãng; `null` = chưa từng đồng bộ) để console sắp xếp theo hạn
+chót và hiển thị lần kiểm tra cuối.
 
 ## Quy tắc claim / ghi chú / sync / release
 
@@ -65,9 +70,42 @@ actor `unknown`). Chi tiết audit chỉ chứa loại tiêu chí, bản băm sh
 của mã đã tìm, số kết quả, id/độ dài ghi chú — không bao giờ chứa mã
 đơn/PNR gốc, liên hệ hay nội dung ghi chú.
 
+## Giao diện console FE (OTA-047, #48)
+
+- Route hash `#/ho-tro` (nút "Hỗ trợ nội bộ" trên header). Hash không
+  chứa token: nhân viên nhập mã xác thực vào form, mã **chỉ giữ trong
+  bộ nhớ** của trang (không localStorage/sessionStorage/cookie/URL);
+  tải lại trang hoặc bấm "Đăng xuất (xoá mã xác thực)" là mất mã.
+  Mọi lời gọi gửi `Authorization: Bearer <mã>` tới `/api/v1/support/*`,
+  không dùng cookie khách/CSRF.
+- Đăng nhập tải ngay hàng chờ mặc định `assignee=unassigned` (API cần
+  ≥1 tiêu chí). Bộ lọc: mã đơn/PNR khớp đúng, trạng thái, người phụ
+  trách (`unassigned`/`me`/tất cả), khoảng ngày tạo — đúng 5 tiêu chí
+  API cho phép. Danh sách sắp xếp phía FE theo hạn chót gần nhất trước
+  (sớm hơn trong `payBy`/`holdUntil`; ca không hạn xuống cuối), kèm
+  nhãn quá hạn/sắp tới hạn (≤2 giờ) và **lần kiểm tra cuối**
+  (`lastRetrievedAt`, hoặc "chưa kiểm tra với hãng").
+- Chi tiết ca: thông tin đã che, chặng bay, dòng thời gian dựng chỉ từ
+  mốc thời gian API trả (tạo đơn, chuyển hỗ trợ, kiểm tra cuối, hạn
+  giữ/thanh toán, ghi chú — không bịa sự kiện), ghi chú (xem + thêm
+  1..2000 ký tự), và các thao tác theo `actions` API trả:
+  nhận việc / lưu ghi chú / đồng bộ với hãng / trả việc. Sau mỗi thao
+  tác FE đọc lại chi tiết + danh sách để hiển thị đúng trạng thái máy
+  chủ (đồng bộ chỉ xếp hàng; bấm "Tải lại chi tiết" để xem lần kiểm
+  tra cuối mới).
+- **Không có lệnh thu tiền, xuất vé hay đặt lại vé** trên console: FE
+  chỉ render 4 action `claim/note/sync/release` (action lạ trong
+  payload bị loại bỏ), và client API không có lời gọi thanh toán/đặt
+  vé nào. Lỗi 401 (mã sai/thu hồi → xoá mã, về form đăng nhập), 403
+  (ca của người khác), 409 (vừa bị nhận), 503 (chưa cấu hình
+  `SUPPORT_STAFF`), 422/404/400 hiển thị thông báo tiếng Việt rõ,
+  không bao giờ lộ mã xác thực.
+
 ## Giới hạn hiện tại
 
 - Chưa có IdP/SSO thật: token tĩnh qua `SUPPORT_STAFF` trong kho bí
   mật; thu hồi token = sửa biến môi trường và khởi động lại API.
-- Chưa có giao diện console FE (OTA sau); API này là nền cho nó.
 - Ghi chú không sửa/xoá được qua API (append-only).
+- Danh sách tối đa 50 ca/lần lọc (giới hạn API), chưa có phân trang;
+  đồng bộ là xếp hàng bất đồng bộ nên lần kiểm tra cuối cập nhật khi
+  worker chạy xong và nhân viên tải lại chi tiết.
