@@ -234,6 +234,53 @@ CREATE TABLE IF NOT EXISTS airlines (
   aliases JSONB NOT NULL DEFAULT '[]'::jsonb,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- OTA-040 (TC-26/TC-27): cross-device order lookup. A challenge row is
+-- written for EVERY lookup request (order_id NULL = decoy: no match,
+-- ambiguous shared code, or contact mismatch) so responses and stored
+-- state never reveal whether an order exists. otp_hash is an HMAC, never
+-- the OTP; attempts/expiry/consumed_at enforce one-time use. The outbox
+-- row exists only for a real match and holds destination + OTP encrypted
+-- (pii.ts) until the sender (OTA-041 / real provider) delivers and
+-- clears it; rows past expires_at must never be sent.
+CREATE TABLE IF NOT EXISTS order_lookup_challenges (
+  id UUID PRIMARY KEY,
+  order_id UUID REFERENCES orders(id),
+  session_id TEXT NOT NULL,
+  request_key_hash TEXT NOT NULL,
+  contact_hash TEXT NOT NULL,
+  otp_hash TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  expires_at TIMESTAMPTZ NOT NULL,
+  consumed_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS order_lookup_challenges_key_idx
+  ON order_lookup_challenges(request_key_hash, created_at);
+CREATE INDEX IF NOT EXISTS order_lookup_challenges_session_idx
+  ON order_lookup_challenges(session_id, created_at);
+CREATE TABLE IF NOT EXISTS order_lookup_otp_outbox (
+  id UUID PRIMARY KEY,
+  challenge_id UUID NOT NULL REFERENCES order_lookup_challenges(id),
+  channel TEXT NOT NULL,
+  destination_encrypted TEXT NOT NULL,
+  otp_encrypted TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'PENDING',
+  expires_at TIMESTAMPTZ NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  sent_at TIMESTAMPTZ
+);
+-- OTA-040: the read grant issued after a correct OTP. Only the token
+-- hash is stored; scope is one order, read-only, bound to the session
+-- that proved the OTP, and it expires (15 minutes) on its own.
+CREATE TABLE IF NOT EXISTS order_lookup_grants (
+  grant_hash TEXT PRIMARY KEY,
+  order_id UUID NOT NULL REFERENCES orders(id),
+  session_id TEXT NOT NULL,
+  expires_at TIMESTAMPTZ NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS orders_pnr_idx ON orders(upper(pnr));
 `;
 
 export async function runMigrations(pool: Pool): Promise<void> {

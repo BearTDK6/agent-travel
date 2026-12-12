@@ -8,7 +8,9 @@
  */
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import express, { type Express, type NextFunction, type Request, type Response } from "express";
-import type { CabinClass, FlightQuote, Order, PassengerCounts, Scenario } from "@ota/contracts";
+import type {
+  CabinClass, FlightQuote, Order, OrderLookupOrderView, PassengerCounts, Scenario,
+} from "@ota/contracts";
 import { fakeOffers, filterOffersByCriteria, orderPresentation, payloadHash, roundToThousand, searchAirports, searchAirlines, isValidAirportCode } from "./domain.js";
 import {
   errNotFound,
@@ -35,6 +37,27 @@ import {
   traceIdOf,
   workerHealthConfigFromEnv,
 } from "./observability.js";
+import {
+  contactMatches,
+  generateGrantToken,
+  generateOtp,
+  hashLookupGrant,
+  hashLookupOtp,
+  isPlausibleLookupCode,
+  LOOKUP_GENERIC_MESSAGE,
+  LOOKUP_GRANT_TTL_MS,
+  LOOKUP_MAX_ATTEMPTS,
+  LOOKUP_MAX_CHALLENGES_PER_KEY,
+  LOOKUP_MAX_CHALLENGES_PER_SESSION,
+  LOOKUP_OTP_TTL_MS,
+  LOOKUP_WINDOW_MS,
+  lookupContactHash,
+  lookupRequestKeyHash,
+  maskContact,
+  normalizeLookupCode,
+  normalizeLookupContact,
+  type OtpSender,
+} from "./order-lookup.js";
 
 const QUOTE_TTL_MS = 15 * 60_000;
 /** OTA-018: search-cache lifetime. A search older than this is stale:
@@ -169,10 +192,47 @@ function orderView(o: OrderRecord): Order {
   };
 }
 
+/** OTA-040: what a lookup grant may see — no DOB, masked contact, no
+ *  write actions. The owning session still gets the full orderView. */
+function lookupOrderView(o: OrderRecord): OrderLookupOrderView {
+  const { nextStep } = orderPresentation(o.status);
+  return {
+    orderCode: o.orderCode,
+    status: o.status,
+    totalPriceVnd: o.totalPriceVnd,
+    serviceFeeVnd: o.serviceFeeVnd,
+    bookedTotalPriceVnd: o.bookedTotalPriceVnd,
+    holdUntil: o.holdUntil,
+    payBy: o.payBy ?? o.holdUntil,
+    pnr: o.pnr,
+    passengers: o.passengers.map((p) => ({
+      type: p.type, firstName: p.firstName, lastName: p.lastName,
+    })),
+    contactMasked: maskContact(o.contact),
+    offer: o.offer,
+    createdAt: o.createdAt,
+    nextStep,
+    actions: [],
+  };
+}
+
 export function createApp(
   store: Store = new InMemoryStore(),
   sampleSink: SampleSink = createSampleSink(),
+  options: { otpSender?: OtpSender } = {},
 ): Express {
+  // OTA-040: default OTP delivery queues into the store outbox (encrypted
+  // in Postgres) for OTA-041 / a real email-SMS provider to send. The OTP
+  // is never returned by the API and never logged.
+  const otpSender: OtpSender = options.otpSender ?? {
+    async send(input) {
+      // The challenge row is created by the endpoint together with this
+      // delivery (createLookupChallenge), so the default sender has
+      // nothing extra to do — see the endpoint below.
+      void input;
+    },
+  };
+  const otpSenderIsDefault = options.otpSender === undefined;
   const app = express();
   // OTA-027: trace + timing first — every request gets a traceId and one
   // structured access-log line (traceId, method, route, status,
@@ -620,6 +680,144 @@ export function createApp(
     }
     const request = await store.requestRetrieve(orderId, sessionId);
     res.status(202).json({ retrieveId: request.retrieveId, orderId, status: request.status });
+  }));
+
+
+  // OTA-040 (TC-26/TC-27): cross-device lookup. Anti-enumeration: the
+  // challenge response is identical for match / no match / ambiguous
+  // shared code / wrong contact / send-limit, and only an exact single
+  // match queues an OTP. A decoy challenge row is stored for non-matches
+  // so verify fails the same generic way as a wrong OTP.
+  app.post("/api/v1/order-lookup/challenges", wrap(async (req, res) => {
+    const sessionId = sessionIdOf(req, res);
+    const body = req.body as unknown;
+    if (!isRecord(body) || typeof body.code !== "string" || typeof body.contact !== "string" ||
+        !body.code.trim() || !body.contact.trim()) {
+      return badRequest(res, "Thiếu mã đơn/PNR hoặc thông tin liên hệ.");
+    }
+    const now = Date.now();
+    const expiresAt = new Date(now + LOOKUP_OTP_TTL_MS).toISOString();
+    const generic = (challengeId: string): void => {
+      res.status(202).json({ challengeId, expiresAt, message: LOOKUP_GENERIC_MESSAGE });
+    };
+
+    const code = normalizeLookupCode(body.code);
+    const contact = normalizeLookupContact(body.contact);
+    if (!isPlausibleLookupCode(code) || !contact) {
+      // Malformed input gets the same generic answer — format probing
+      // learns nothing about which codes exist.
+      return generic(randomUUID());
+    }
+    const requestKeyHash = lookupRequestKeyHash(code, contact);
+    const counts = await store.countRecentLookupChallenges(
+      requestKeyHash, sessionId, new Date(now - LOOKUP_WINDOW_MS).toISOString(),
+    );
+    if (counts.byKey >= LOOKUP_MAX_CHALLENGES_PER_KEY ||
+        counts.bySession >= LOOKUP_MAX_CHALLENGES_PER_SESSION) {
+      return generic(randomUUID()); // send limit: same answer, nothing sent
+    }
+    const candidates = await store.findOrdersByLookupCode(code);
+    const matches = candidates.filter((o) => contactMatches(o.contact, contact));
+    // Shared code: the contact must single out exactly one order, else
+    // no OTP and no hint that several orders share the code.
+    const matched = matches.length === 1 ? matches[0] : null;
+    const challengeId = randomUUID();
+    const otp = generateOtp();
+    const delivery = matched
+      ? { channel: contact.channel, destination: contact.value, otp }
+      : null;
+    await store.createLookupChallenge(
+      {
+        challengeId,
+        orderId: matched ? matched.orderId : null,
+        sessionId,
+        requestKeyHash,
+        contactHash: lookupContactHash(contact),
+        otpHash: hashLookupOtp(challengeId, otp),
+        attempts: 0,
+        expiresAt,
+        consumedAt: null,
+        createdAt: new Date(now).toISOString(),
+      },
+      // Default sender: delivery rides with the challenge into the
+      // encrypted outbox. An injected sender (tests / real provider)
+      // receives it directly instead, so it is not also queued.
+      otpSenderIsDefault ? delivery : null,
+    );
+    if (matched && !otpSenderIsDefault) {
+      try {
+        await otpSender.send({
+          challengeId, channel: contact.channel, destination: contact.value, otp, expiresAt,
+        });
+      } catch {
+        // A delivery failure must not change the response (that would
+        // reveal the match); the customer can request a new OTP, which
+        // supersedes this challenge. Never log the OTP/destination.
+        console.error("[api] order-lookup OTP delivery failed", JSON.stringify({ challengeId }));
+      }
+    }
+    return generic(challengeId);
+  }));
+
+  app.post("/api/v1/order-lookup/verify", wrap(async (req, res) => {
+    const sessionId = sessionIdOf(req, res);
+    const body = req.body as unknown;
+    if (!isRecord(body) || typeof body.challengeId !== "string" || typeof body.otp !== "string") {
+      return badRequest(res, "Thiếu mã thử thách hoặc OTP.");
+    }
+    const now = Date.now();
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(body.challengeId)) {
+      return fail(
+        res, 401, "LOOKUP_FAILED",
+        "Mã OTP không đúng hoặc đã hết hạn. Vui lòng yêu cầu mã mới.",
+        "REQUEST_NEW_OTP", false,
+      );
+    }
+    const grant = generateGrantToken();
+    const grantExpiresAt = new Date(now + LOOKUP_GRANT_TTL_MS).toISOString();
+    const result = await store.verifyLookupChallenge({
+      challengeId: body.challengeId,
+      sessionId,
+      otpHash: hashLookupOtp(body.challengeId, body.otp.trim()),
+      nowIso: new Date(now).toISOString(),
+      maxAttempts: LOOKUP_MAX_ATTEMPTS,
+      grantHash: hashLookupGrant(grant),
+      grantExpiresAt,
+    });
+    if (!result) {
+      // One generic failure for wrong/expired/used/exhausted/decoy —
+      // never which of those it was.
+      return fail(
+        res, 401, "LOOKUP_FAILED",
+        "Mã OTP không đúng hoặc đã hết hạn. Vui lòng yêu cầu mã mới.",
+        "REQUEST_NEW_OTP", false,
+      );
+    }
+    const order = await store.getOrderByLookupGrant(
+      hashLookupGrant(grant), sessionId, new Date(now).toISOString(),
+    );
+    res.json({
+      grant, expiresAt: grantExpiresAt, scope: "ORDER_READ",
+      orderCode: order?.orderCode ?? "",
+    });
+  }));
+
+  app.get("/api/v1/order-lookup/order", wrap(async (req, res) => {
+    const sessionId = sessionIdOf(req, res);
+    const grant = req.header("x-lookup-grant");
+    const order = grant
+      ? await store.getOrderByLookupGrant(
+          hashLookupGrant(grant), sessionId, new Date().toISOString(),
+        )
+      : null;
+    if (!order) {
+      return fail(
+        res, 401, "LOOKUP_GRANT_INVALID",
+        "Quyền tra cứu đã hết hạn hoặc không hợp lệ. Vui lòng tra cứu lại bằng OTP.",
+        "REQUEST_NEW_OTP", false,
+      );
+    }
+    res.json(lookupOrderView(order));
   }));
 
   app.use((_req, res) => fail(res, 404, "NOT_FOUND", "Đường dẫn không tồn tại."));

@@ -21,7 +21,8 @@ import type {
   SystemConfig,
 } from "@ota/contracts";
 import type { Pool, PoolClient } from "pg";
-import { decryptContact, decryptPassenger, encryptContact, encryptPassenger } from "./pii.js";
+import { decryptContact, decryptPassenger, encryptContact, encryptPassenger, encryptPiiField } from "./pii.js";
+import { hashesEqual, type LookupChannel } from "./order-lookup.js";
 import type { WorkerHealthInput } from "./observability.js";
 
 export class StoreError extends Error {
@@ -258,6 +259,30 @@ export interface RetrieveRequest {
   createdAt: string;
 }
 
+/**
+ * OTA-040 (TC-26/TC-27): one OTP lookup challenge. orderId null = decoy
+ * (no match / ambiguous shared code / wrong contact) — written anyway so
+ * neither the API response nor timing of stored state reveals whether an
+ * order exists. otpHash is an HMAC (order-lookup.ts), never the OTP.
+ */
+export interface LookupChallengeRecord {
+  challengeId: string;
+  orderId: string | null;
+  sessionId: string;
+  requestKeyHash: string;
+  contactHash: string;
+  otpHash: string;
+  attempts: number;
+  expiresAt: string;
+  consumedAt: string | null;
+  createdAt: string;
+}
+export interface LookupOtpDelivery {
+  channel: LookupChannel;
+  destination: string;
+  otp: string;
+}
+
 export interface Store {
   getSystemConfig(): Promise<SystemConfig>;
   createSearch(rec: SearchRecord): Promise<void>;
@@ -286,6 +311,40 @@ export interface Store {
   /** OTA-039 (#40): raw worker heartbeat + outbox facts for the
    *  observability snapshot (counts/ages only, no ids or PII). */
   getWorkerHealthInput(): Promise<WorkerHealthInput>;
+  /** OTA-040: every order whose order code OR PNR equals the normalised
+   *  code (usually 0 or 1; a shared PNR can yield several — the caller
+   *  must then require the contact to single out exactly one). */
+  findOrdersByLookupCode(code: string): Promise<OrderRecord[]>;
+  /** OTA-040: challenges created since `sinceIso` for this code+contact
+   *  key and for this session (send-rate limits, decoys included). */
+  countRecentLookupChallenges(
+    requestKeyHash: string, sessionId: string, sinceIso: string,
+  ): Promise<{ byKey: number; bySession: number }>;
+  /** OTA-040: store a challenge (invalidating earlier unconsumed ones
+   *  for the same order+contact) and, for a real match only, queue the
+   *  OTP delivery (encrypted at rest in Postgres) in the same unit of
+   *  work — no challenge without its delivery, no delivery without a
+   *  challenge. */
+  createLookupChallenge(
+    rec: LookupChallengeRecord, delivery: LookupOtpDelivery | null,
+  ): Promise<void>;
+  /** OTA-040: atomically check + consume a challenge. Returns the order
+   *  id and records the read grant on success; null for every failure
+   *  (wrong/expired/used/exhausted/decoy/wrong session) so the API can
+   *  answer one generic error. Attempts increment even on failure. */
+  verifyLookupChallenge(input: {
+    challengeId: string;
+    sessionId: string;
+    otpHash: string;
+    nowIso: string;
+    maxAttempts: number;
+    grantHash: string;
+    grantExpiresAt: string;
+  }): Promise<{ orderId: string } | null>;
+  /** OTA-040: the single order a live grant may read, else null. */
+  getOrderByLookupGrant(
+    grantHash: string, sessionId: string, nowIso: string,
+  ): Promise<OrderRecord | null>;
   close(): Promise<void>;
 }
 
@@ -327,6 +386,10 @@ export class InMemoryStore implements Store {
    *  runs against this store, so requests stay PENDING here — the API
    *  tests only check queueing + idempotency, not the worker apply. */
   private retrieveRequests: RetrieveRequest[] = [];
+  /** OTA-040: mirror of order_lookup_challenges / _grants / otp outbox. */
+  private lookupChallenges: LookupChallengeRecord[] = [];
+  private lookupGrants = new Map<string, { orderId: string; sessionId: string; expiresAt: string }>();
+  private lookupOutbox: { challengeId: string; channel: LookupChannel; destination: string; otp: string; expiresAt: string }[] = [];
 
   private recordEvent(orderId: string, type: OrderEventType, payload: Record<string, unknown>): void {
     this.events.push({ seq: this.nextSeq++, orderId, type, payload, createdAt: new Date().toISOString() });
@@ -506,6 +569,66 @@ export class InMemoryStore implements Store {
   eventCount(orderId?: string): number {
     return orderId === undefined ? this.events.length : this.events.filter((e) => e.orderId === orderId).length;
   }
+  async findOrdersByLookupCode(code: string): Promise<OrderRecord[]> {
+    return [...this.orders.values()].filter(
+      (o) => o.orderCode.toUpperCase() === code || (o.pnr ?? "").toUpperCase() === code,
+    );
+  }
+  async countRecentLookupChallenges(
+    requestKeyHash: string, sessionId: string, sinceIso: string,
+  ): Promise<{ byKey: number; bySession: number }> {
+    const recent = this.lookupChallenges.filter((c) => c.createdAt >= sinceIso);
+    return {
+      byKey: recent.filter((c) => c.requestKeyHash === requestKeyHash).length,
+      bySession: recent.filter((c) => c.sessionId === sessionId).length,
+    };
+  }
+  async createLookupChallenge(
+    rec: LookupChallengeRecord, delivery: LookupOtpDelivery | null,
+  ): Promise<void> {
+    if (rec.orderId) {
+      for (const c of this.lookupChallenges) {
+        if (c.orderId === rec.orderId && c.contactHash === rec.contactHash && !c.consumedAt) {
+          c.consumedAt = rec.createdAt; // superseded by the resend
+        }
+      }
+    }
+    this.lookupChallenges.push({ ...rec });
+    if (delivery) {
+      this.lookupOutbox.push({
+        challengeId: rec.challengeId, channel: delivery.channel,
+        destination: delivery.destination, otp: delivery.otp, expiresAt: rec.expiresAt,
+      });
+    }
+  }
+  async verifyLookupChallenge(input: {
+    challengeId: string; sessionId: string; otpHash: string; nowIso: string;
+    maxAttempts: number; grantHash: string; grantExpiresAt: string;
+  }): Promise<{ orderId: string } | null> {
+    const c = this.lookupChallenges.find((x) => x.challengeId === input.challengeId);
+    if (!c || c.sessionId !== input.sessionId) return null;
+    c.attempts += 1;
+    if (
+      !c.orderId || c.consumedAt || c.expiresAt <= input.nowIso ||
+      c.attempts > input.maxAttempts || !hashesEqual(c.otpHash, input.otpHash)
+    ) return null;
+    c.consumedAt = input.nowIso;
+    this.lookupGrants.set(input.grantHash, {
+      orderId: c.orderId, sessionId: input.sessionId, expiresAt: input.grantExpiresAt,
+    });
+    return { orderId: c.orderId };
+  }
+  async getOrderByLookupGrant(
+    grantHash: string, sessionId: string, nowIso: string,
+  ): Promise<OrderRecord | null> {
+    const g = this.lookupGrants.get(grantHash);
+    if (!g || g.sessionId !== sessionId || g.expiresAt <= nowIso) return null;
+    return this.orders.get(g.orderId) ?? null;
+  }
+  /** OTA-040 test helper: queued OTP deliveries (never exposed by API). */
+  lookupOutboxCount(): number {
+    return this.lookupOutbox.length;
+  }
   async close(): Promise<void> {}
 }
 
@@ -632,10 +755,15 @@ export class PgStore implements Store {
     return quote;
   }
 
-  private async fetchOrder(client: Pool | PoolClient, orderId: string, sessionId: string): Promise<OrderRecord | null> {
-    const { rows } = await client.query(
-      `SELECT * FROM orders WHERE id = $1 AND session_id = $2`, [orderId, sessionId],
-    );
+  private async fetchOrder(client: Pool | PoolClient, orderId: string, sessionId: string | null): Promise<OrderRecord | null> {
+    // sessionId null only for OTA-040 grant reads, where the grant row
+    // (checked by the caller) is the authorisation, not the session
+    // that created the order.
+    const { rows } = sessionId === null
+      ? await client.query(`SELECT * FROM orders WHERE id = $1`, [orderId])
+      : await client.query(
+          `SELECT * FROM orders WHERE id = $1 AND session_id = $2`, [orderId, sessionId],
+        );
     if (!rows[0]) return null;
     const r = rows[0] as Row;
     const pax = await client.query(
@@ -912,6 +1040,131 @@ export class PgStore implements Store {
     } finally {
       client.release();
     }
+  }
+
+  async findOrdersByLookupCode(code: string): Promise<OrderRecord[]> {
+    const { rows } = await this.pool.query(
+      `SELECT id FROM orders WHERE upper(order_code) = $1 OR upper(pnr) = $1`, [code],
+    );
+    const orders: OrderRecord[] = [];
+    for (const r of rows as Row[]) {
+      const order = await this.fetchOrder(this.pool, String(r.id), null);
+      if (order) orders.push(order);
+    }
+    return orders;
+  }
+  async countRecentLookupChallenges(
+    requestKeyHash: string, sessionId: string, sinceIso: string,
+  ): Promise<{ byKey: number; bySession: number }> {
+    const { rows } = await this.pool.query(
+      `SELECT
+         count(*) FILTER (WHERE request_key_hash = $1) AS by_key,
+         count(*) FILTER (WHERE session_id = $2) AS by_session
+       FROM order_lookup_challenges WHERE created_at >= $3`,
+      [requestKeyHash, sessionId, sinceIso],
+    );
+    const r = rows[0] as Row;
+    return { byKey: Number(r.by_key ?? 0), bySession: Number(r.by_session ?? 0) };
+  }
+  async createLookupChallenge(
+    rec: LookupChallengeRecord, delivery: LookupOtpDelivery | null,
+  ): Promise<void> {
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      if (rec.orderId) {
+        // A resend supersedes earlier unconsumed challenges for the same
+        // order+contact: only the newest OTP can ever verify.
+        await client.query(
+          `UPDATE order_lookup_challenges SET consumed_at = $1
+           WHERE order_id = $2 AND contact_hash = $3 AND consumed_at IS NULL`,
+          [rec.createdAt, rec.orderId, rec.contactHash],
+        );
+      }
+      await client.query(
+        `INSERT INTO order_lookup_challenges
+           (id, order_id, session_id, request_key_hash, contact_hash, otp_hash, expires_at, created_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+        [rec.challengeId, rec.orderId, rec.sessionId, rec.requestKeyHash,
+         rec.contactHash, rec.otpHash, rec.expiresAt, rec.createdAt],
+      );
+      if (delivery) {
+        await client.query(
+          `INSERT INTO order_lookup_otp_outbox
+             (id, challenge_id, channel, destination_encrypted, otp_encrypted, expires_at)
+           VALUES ($1,$2,$3,$4,$5,$6)`,
+          [randomUUID(), rec.challengeId, delivery.channel,
+           encryptPiiField(delivery.destination), encryptPiiField(delivery.otp),
+           rec.expiresAt],
+        );
+      }
+      await client.query("COMMIT");
+    } catch (e) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw e;
+    } finally {
+      client.release();
+    }
+  }
+  async verifyLookupChallenge(input: {
+    challengeId: string; sessionId: string; otpHash: string; nowIso: string;
+    maxAttempts: number; grantHash: string; grantExpiresAt: string;
+  }): Promise<{ orderId: string } | null> {
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const { rows } = await client.query(
+        `SELECT order_id, session_id, otp_hash, attempts, expires_at, consumed_at
+         FROM order_lookup_challenges WHERE id = $1 FOR UPDATE`,
+        [input.challengeId],
+      );
+      const r = rows[0] as Row | undefined;
+      if (!r || String(r.session_id) !== input.sessionId) {
+        await client.query("COMMIT");
+        return null;
+      }
+      const attempts = Number(r.attempts) + 1;
+      await client.query(
+        `UPDATE order_lookup_challenges SET attempts = $1 WHERE id = $2`,
+        [attempts, input.challengeId],
+      );
+      const ok =
+        r.order_id !== null && r.consumed_at === null &&
+        (iso(r.expires_at) as string) > input.nowIso &&
+        attempts <= input.maxAttempts &&
+        hashesEqual(String(r.otp_hash), input.otpHash);
+      if (!ok) {
+        await client.query("COMMIT");
+        return null;
+      }
+      await client.query(
+        `UPDATE order_lookup_challenges SET consumed_at = $1 WHERE id = $2`,
+        [input.nowIso, input.challengeId],
+      );
+      await client.query(
+        `INSERT INTO order_lookup_grants (grant_hash, order_id, session_id, expires_at)
+         VALUES ($1,$2,$3,$4)`,
+        [input.grantHash, String(r.order_id), input.sessionId, input.grantExpiresAt],
+      );
+      await client.query("COMMIT");
+      return { orderId: String(r.order_id) };
+    } catch (e) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw e;
+    } finally {
+      client.release();
+    }
+  }
+  async getOrderByLookupGrant(
+    grantHash: string, sessionId: string, nowIso: string,
+  ): Promise<OrderRecord | null> {
+    const { rows } = await this.pool.query(
+      `SELECT order_id FROM order_lookup_grants
+       WHERE grant_hash = $1 AND session_id = $2 AND expires_at > $3`,
+      [grantHash, sessionId, nowIso],
+    );
+    if (!rows[0]) return null;
+    return this.fetchOrder(this.pool, String((rows[0] as Row).order_id), null);
   }
 
   async getWorkerHealthInput(): Promise<WorkerHealthInput> {

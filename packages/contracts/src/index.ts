@@ -289,3 +289,59 @@ export interface RetrieveResponse {
   /** "PENDING" while the worker has not picked the request up. */
   status: "PENDING";
 }
+
+/**
+ * OTA-040 (TC-26/TC-27): cross-device order lookup by order code or PNR
+ * plus the contact on the order, proven with a one-time OTP. The
+ * challenge response is deliberately identical whether the code/contact
+ * matched an order or not (anti-enumeration): a challengeId is always
+ * returned, but only a real match ever sends an OTP, and verifying a
+ * decoy challenge fails with the same generic error as a wrong OTP.
+ */
+export interface OrderLookupChallengeRequest {
+  /** Order code (OTAxxxxxx) or provider PNR, case-insensitive. */
+  code: string;
+  /** Contact email or phone exactly as given on the order. */
+  contact: string;
+}
+export interface OrderLookupChallengeResponse {
+  challengeId: string;
+  /** OTP expiry (5 minutes); same shape for decoy challenges. */
+  expiresAt: string;
+  /** Generic message — never confirms that an order exists. */
+  message: string;
+}
+export interface OrderLookupVerifyRequest {
+  challengeId: string;
+  otp: string;
+}
+/** A short-lived, read-only grant for exactly one order. */
+export interface OrderLookupVerifyResponse {
+  /** Bearer token for header `x-lookup-grant`; stored hashed server-side. */
+  grant: string;
+  expiresAt: string;
+  scope: "ORDER_READ";
+  orderCode: string;
+}
+/**
+ * The limited view a lookup grant may read: status, itinerary and
+ * totals, passenger names (no dates of birth), masked contact. No
+ * write actions — booking/payment/retrieve stay with the owning
+ * session (or later sprints' own authorisation).
+ */
+export interface OrderLookupOrderView {
+  orderCode: string;
+  status: OrderStatus;
+  totalPriceVnd: number;
+  serviceFeeVnd: number;
+  bookedTotalPriceVnd: number | null;
+  holdUntil: string | null;
+  payBy: string | null;
+  pnr: string | null;
+  passengers: { type: PassengerType; firstName: string; lastName: string }[];
+  contactMasked: string;
+  offer: FlightOffer;
+  createdAt: string;
+  nextStep: string;
+  actions: string[];
+}
