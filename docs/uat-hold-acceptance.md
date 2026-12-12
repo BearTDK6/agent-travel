@@ -46,8 +46,9 @@ outbox thông báo với sender giả (thất bại/thành công có kiểm soá
 | — | Vệ sinh dữ liệu bằng chứng: không PII/PNR thật trong event/reconciliation/notification | ĐẠT | Probe quét toàn bộ payload: không email/SĐT/DOB/tên khách giả xuất hiện; dữ liệu nghiệm thu 100% là dữ liệu giả |
 
 Kết luận P0 trên fake/mock: **đạt toàn bộ 7/7 kịch bản (a–g)**,
-không bật thu tiền. Đây là điều kiện cần, chưa phải điều kiện đủ để
-đóng #51: còn chữ ký PO và phần kiểm chứng với BGT thật bên dưới.
+không bật thu tiền. Biên bản này được chốt ở phạm vi fake/mock theo
+ủy quyền PO (mục "Biên bản chốt" bên dưới); phần kiểm chứng với BGT
+thật vẫn chưa đạt và không được suy diễn từ kết quả fake.
 
 ## Chưa kiểm chứng (thiếu BGT-Airdata thật)
 
@@ -67,12 +68,41 @@ PO xác nhận:
   task cổng thanh toán/đại lý xuất vé (OTA-053→056) nghiệm thu sandbox.
 
 Khi có sandbox BGT, chạy lại đúng bảng P0 này trên UAT thật và bổ sung
-biên bản (không sửa kết luận fake thành kết luận thật).
+biên bản (không sửa kết luận fake thành kết luận thật). Việc chạy lại
+trên BGT thật theo dõi ở issue #3 (sandbox/quyền BGT-Airdata) và #98
+(UAT khứ hồi thật); đóng #51 ở phạm vi fake/mock không đóng các việc
+external đó và không mở quyền đặt vé/thu tiền/xuất vé thật.
+
+## Biên bản chốt (2026-12-12 tối, theo ủy quyền PO)
+
+- Người chốt: Muse (PM đội OTA), theo toàn quyền quyết định Nguyen
+  trao ngày 2026-12-10 và chỉ đạo tối 2026-12-12 "hoàn thiện theo
+  plan cho a trước". Đây là chốt theo ủy quyền, **không phải chữ ký
+  duyệt trực tiếp của PO**; không giả mạo chữ ký PO.
+- Phạm vi chốt: nghiệm thu giữ chỗ trên **fake/mock** cho demo/pilot
+  nội bộ — P0 đạt toàn bộ 7/7 kịch bản (a–g), probe UAT độc lập
+  33/33, bằng chứng đã loại dữ liệu nhạy cảm (dữ liệu giả 100%).
+  Dependency OTA-037/043/044/047/048 đã đóng nghiệm thu trước khi
+  chốt.
+- Không bật thu tiền: capability guard OTA-045 mặc định `disabled`;
+  payment/ticketing bị ép tắt trong cấu hình công bố khi chưa có
+  `PAYMENT_TICKETING_CAPABILITY=verified` (chỉ đặt sau quyết định
+  OTA-051 + nghiệm thu sandbox cổng thanh toán/xuất vé). Chốt biên
+  bản này không tự mở thu tiền/xuất vé thật.
+- Phần BGT thật ở mục "Chưa kiểm chứng" giữ nguyên là **chưa đạt**:
+  chỉ nghiệm thu lại khi có hợp đồng + sandbox/UAT BGT-Airdata và
+  phạm vi quyền book/issue được xác nhận (#3, #98). Nếu kết quả
+  trên BGT thật khác fake, mở issue sửa chữa riêng, không sửa ngược
+  kết luận fake thành kết luận thật.
+- Nguyen có thể thay đổi/hủy chốt này bất cứ lúc nào; thay đổi ghi
+  bổ sung vào biên bản, không xóa lịch sử.
 
 ## Ký nghiệm thu
 
 - QA: đã ký — QA agent đội OTA, ngày 2026-12-12. (P0 fake/mock đạt
   7/7, probe 33/33, baseline 323/323; phần BGT thật chưa kiểm chứng
   như trên; không bật thu tiền.)
-- PO (Nguyen): ______________________  Ngày: ____________
-  (để trống chờ PO ký — QA không ký thay PO, issue #51 chưa đóng)
+- PM chốt theo ủy quyền PO: Muse (PM), ngày 2026-12-12 — theo toàn
+  quyền 2026-12-10 + chỉ đạo hoàn thiện theo plan 2026-12-12, không
+  phải chữ ký duyệt trực tiếp của PO (Nguyen). Phạm vi fake/mock
+  demo/pilot; BGT thật chờ #3/#98.
