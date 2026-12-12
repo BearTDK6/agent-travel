@@ -25,6 +25,13 @@ import {
   createSampleSink,
   type SampleSink,
 } from "./samples.js";
+import {
+  observabilityConfigFromEnv,
+  observabilityMiddleware,
+  redactText,
+  RequestStats,
+  traceIdOf,
+} from "./observability.js";
 
 const QUOTE_TTL_MS = 15 * 60_000;
 /** OTA-018: search-cache lifetime. A search older than this is stale:
@@ -35,7 +42,10 @@ const SCENARIOS: Scenario[] = ["success", "price-change", "lost-response", "sold
 const CABIN_CLASSES: CabinClass[] = ["ECONOMY", "PREMIUM_ECONOMY", "BUSINESS", "FIRST"];
 
 function fail(res: Response, status: number, code: string, message: string, action = "NONE", retryable = false): void {
-  res.status(status).json({ code, message, traceId: randomUUID(), action, retryable });
+  // OTA-027: the error carries the request's traceId (same id as the
+  // x-trace-id header and the access log), so support can locate the
+  // failing request without any customer data.
+  res.status(status).json({ code, message, traceId: traceIdOf(res), action, retryable });
 }
 const badRequest = (res: Response, message: string) => fail(res, 400, "VALIDATION_ERROR", message);
 
@@ -141,6 +151,11 @@ export function createApp(
   sampleSink: SampleSink = createSampleSink(),
 ): Express {
   const app = express();
+  // OTA-027: trace + timing first — every request gets a traceId and one
+  // structured access-log line (traceId, method, route, status,
+  // durationMs; no query, no body).
+  const stats = new RequestStats(observabilityConfigFromEnv());
+  app.use(observabilityMiddleware(stats));
   // JSON parsing first: malformed/oversized bodies keep their 400/413
   // contract even before CSRF is checked (qa4).
   app.use(express.json({ limit: "100kb" }));
@@ -181,6 +196,13 @@ export function createApp(
       // write-errors). No sample content, no customer data here.
       samples: sampleSink.metrics(),
     });
+  });
+
+  // OTA-027: per-route latency (p50/p95/p99), provider-error counters,
+  // search-quota watch and alerts. No passenger data, no session ids —
+  // a slow request is located by its traceId alone.
+  app.get("/api/v1/observability", (_req, res) => {
+    res.json(stats.snapshot());
   });
 
   app.get("/api/v1/session", (req, res) => {
@@ -266,6 +288,8 @@ export function createApp(
       feeVersion: config.version,
       offers,
     });
+    // OTA-027: quota watch counts completed searches (per-minute window).
+    stats.recordSearch();
     // OTA-020: keep a filtered sample of the provider response for
     // support/debugging. Fire-and-forget — the sink never throws, so a
     // dead MongoDB cannot fail or delay the search response.
@@ -318,6 +342,8 @@ export function createApp(
     // flow stops here — no quote is created — and the customer picks
     // another package or re-searches instead of ordering on a dead offer.
     if (search.scenario === "sold-out") {
+      // OTA-027: provider-side failure counted for the observability snapshot.
+      stats.recordProviderError("SOLD_OUT");
       return fail(
         res, 409, "SOLD_OUT",
         "Gói giá này vừa hết chỗ. Vui lòng chọn gói khác hoặc tìm lại chuyến bay.",
@@ -343,6 +369,8 @@ export function createApp(
       if (!alreadyQuoted) {
         status = "PRICE_CHANGED";
         previousTotalPriceVnd = pkg.totalPriceVnd;
+        // OTA-027: provider reported a price move — counted, not just logged.
+        stats.recordProviderError("PRICE_CHANGED");
       }
     }
     const quote: QuoteRecord = {
@@ -487,7 +515,12 @@ export function createApp(
     if (e.type === "entity.parse.failed" || err instanceof SyntaxError || e.status === 400) {
       return fail(res, 400, "VALIDATION_ERROR", "Nội dung gửi lên không phải JSON hợp lệ.");
     }
-    console.error("[api] unhandled error", err instanceof Error ? err.message : err);
+    // OTA-027: log the traceId (not the customer) and mask emails / long
+    // digit runs in case the message ever carries one.
+    console.error(
+      "[api] unhandled error",
+      JSON.stringify({ traceId: traceIdOf(res), message: redactText(err instanceof Error ? err.message : String(err)) }),
+    );
     return fail(res, 500, "INTERNAL_ERROR", "Hệ thống gặp sự cố, vui lòng thử lại.", "RETRY", true);
   });
 
