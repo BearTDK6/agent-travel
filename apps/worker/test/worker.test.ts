@@ -20,12 +20,10 @@ interface FakeCommand {
   updated_at: Date;
 }
 
-interface FakeOrder {
-  id: string;
-  status: string;
-  hold_code: string | null;
-  hold_until: Date | null;
-  updated_at: Date;
+interface FakeEvent {
+  order_id: string;
+  type: string;
+  payload: Record<string, unknown>;
 }
 
 /**
@@ -36,9 +34,11 @@ interface FakeOrder {
 class FakeDb implements Db {
   commands: FakeCommand[] = [];
   orders: FakeOrder[] = [];
+  /** OTA-029: mirror of the order_events table. */
+  events: FakeEvent[] = [];
   queries: string[] = [];
   failOn: string | null = null;
-  private snapshot: { commands: FakeCommand[]; orders: FakeOrder[] } | null = null;
+  private snapshot: { commands: FakeCommand[]; orders: FakeOrder[]; events: FakeEvent[] } | null = null;
 
   async connect(): Promise<DbClient> {
     return {
@@ -49,7 +49,7 @@ class FakeDb implements Db {
   }
 
   private clone() {
-    return structuredClone({ commands: this.commands, orders: this.orders });
+    return structuredClone({ commands: this.commands, orders: this.orders, events: this.events });
   }
 
   private async query(text: string, params: unknown[]): Promise<QueryResult<unknown>> {
@@ -70,6 +70,7 @@ class FakeDb implements Db {
       if (this.snapshot) {
         this.commands = this.snapshot.commands;
         this.orders = this.snapshot.orders;
+        this.events = this.snapshot.events;
         this.snapshot = null;
       }
       return { rows: [], rowCount: 0 };
@@ -120,6 +121,13 @@ class FakeDb implements Db {
       const order = this.mustOrder(orderId);
       if (order.status !== "HELD") order.status = "UNKNOWN";
       order.updated_at = now;
+      return { rows: [], rowCount: 1 };
+    }
+    // OTA-029: the hold outcome event, in the same transaction as the
+    // status change. Unknown SQL still fails loudly (see header comment).
+    if (sql.startsWith("INSERT INTO order_events")) {
+      const [orderId, type, payload] = params as [string, string, string];
+      this.events.push({ order_id: orderId, type, payload: JSON.parse(payload) as Record<string, unknown> });
       return { rows: [], rowCount: 1 };
     }
     throw new Error(`FakeDb does not understand SQL: ${sql}`);
@@ -192,6 +200,10 @@ describe("processOnce", () => {
     expect(order.status).toBe("HELD");
     expect(order.hold_code).toBe(holdCodeFor("client-ref-1"));
     expect(order.hold_until?.getTime()).toBe(T0.getTime() + HOLD_DURATION_MS);
+    // OTA-029: the held outcome is recorded as an event in the same tx.
+    expect(db.events).toEqual([
+      { order_id: "order-1", type: "BOOK_HELD", payload: { commandId: "cmd-1", scenario: "success" } },
+    ]);
     // Claim must be concurrency-safe.
     expect(db.queries.some((q) => q.includes("FOR UPDATE SKIP LOCKED"))).toBe(true);
   });
@@ -224,6 +236,10 @@ describe("processOnce", () => {
     expect(cmd.status).toBe("UNKNOWN");
     expect(order.status).toBe("UNKNOWN");
     expect(order.hold_code).toBeNull();
+    // OTA-029: UNKNOWN outcome recorded as an event in the same tx.
+    expect(db.events).toEqual([
+      { order_id: "order-1", type: "BOOK_UNKNOWN", payload: { commandId: "cmd-1", scenario: "lost-response" } },
+    ]);
 
     // Not due yet: no guessing, no re-dispatch.
     expect(await processOnce(db, at(4_000))).toEqual({ action: "idle" });
@@ -235,6 +251,8 @@ describe("processOnce", () => {
     expect(order.status).toBe("HELD");
     expect(order.hold_code).toBe(holdCodeFor("client-ref-1"));
     expect(order.hold_until?.getTime()).toBe(at(5_000).getTime() + HOLD_DURATION_MS);
+    // OTA-029: reconcile appends its own event; UNKNOWN stays in history.
+    expect(db.events.map((e) => e.type)).toEqual(["BOOK_UNKNOWN", "BOOK_RECONCILED"]);
   });
 
   it("stale DISPATCHING (>30s) reconciles like UNKNOWN; fresh one is left alone", async () => {
@@ -286,6 +304,22 @@ describe("processOnce", () => {
     expect(await processOnce(db, at(1_000))).toMatchObject({ action: "held" });
     expect(db.commands[0].status).toBe("DONE");
     expect(db.orders[0].status).toBe("HELD");
+  });
+
+  it("event insert failure rolls back the whole hold outcome (OTA-029)", async () => {
+    const db = new FakeDb();
+    seed(db);
+    db.failOn = "INSERT INTO order_events";
+
+    await expect(processOnce(db, T0)).rejects.toThrow("simulated DB failure");
+    expect(db.commands[0].status).toBe("PENDING");
+    expect(db.commands[0].attempts).toBe(0);
+    expect(db.orders[0].status).toBe("PENDING");
+    expect(db.events).toEqual([]);
+
+    db.failOn = null;
+    expect(await processOnce(db, at(1_000))).toMatchObject({ action: "held" });
+    expect(db.events.map((e) => e.type)).toEqual(["BOOK_HELD"]);
   });
 
   it("idle when the outbox is empty", async () => {

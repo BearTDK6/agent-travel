@@ -164,6 +164,26 @@ export interface BookOrderInput {
   payloadHash: string;
 }
 
+/**
+ * OTA-029 (TC-18): append-only domain event, written in the SAME
+ * transaction as the state change it records. Payload carries only
+ * non-PII facts (ids, totals, command refs) — never passenger or
+ * contact data. seq is the total order of events for an order.
+ */
+export type OrderEventType =
+  | "ORDER_CREATED"
+  | "BOOK_INITIATED"
+  | "BOOK_HELD"
+  | "BOOK_UNKNOWN"
+  | "BOOK_RECONCILED";
+export interface OrderEvent {
+  seq: number;
+  orderId: string;
+  type: OrderEventType;
+  payload: Record<string, unknown>;
+  createdAt: string;
+}
+
 export interface Store {
   getSystemConfig(): Promise<SystemConfig>;
   createSearch(rec: SearchRecord): Promise<void>;
@@ -175,6 +195,9 @@ export interface Store {
   createOrder(input: CreateOrderInput): Promise<OrderRecord>;
   getOrder(orderId: string, sessionId: string): Promise<OrderRecord | null>;
   bookOrder(input: BookOrderInput): Promise<OrderRecord>;
+  /** OTA-029: events for one order, oldest first; [] when the order does
+   *  not exist or belongs to another session (same rule as getOrder). */
+  listOrderEvents(orderId: string, sessionId: string): Promise<OrderEvent[]>;
   close(): Promise<void>;
 }
 
@@ -209,6 +232,13 @@ export class InMemoryStore implements Store {
   private orders = new Map<string, OrderRecord>();
   private commands = new Map<string, { commandId: string; orderId: string; clientRef: string }>();
   private idempotency = new Map<string, { hash: string; resourceId: string }>();
+  /** OTA-029: mirror of the order_events table (same write rules). */
+  private events: OrderEvent[] = [];
+  private nextSeq = 1;
+
+  private recordEvent(orderId: string, type: OrderEventType, payload: Record<string, unknown>): void {
+    this.events.push({ seq: this.nextSeq++, orderId, type, payload, createdAt: new Date().toISOString() });
+  }
 
   constructor(private systemConfig: SystemConfig = DEFAULT_SYSTEM_CONFIG) {}
 
@@ -277,11 +307,24 @@ export class InMemoryStore implements Store {
     };
     this.orders.set(order.orderId, order);
     this.idempotency.set(idemKey, { hash: input.payloadHash, resourceId: order.orderId });
+    // OTA-029 (TC-18): the event is part of the same (in-memory) unit of
+    // work as the order row — no order without its ORDER_CREATED event.
+    this.recordEvent(order.orderId, "ORDER_CREATED", {
+      orderCode: order.orderCode,
+      quoteId: order.quoteId,
+      totalPriceVnd: order.totalPriceVnd,
+      serviceFeeVnd: order.serviceFeeVnd,
+    });
     return order;
   }
   async getOrder(orderId: string, sessionId: string): Promise<OrderRecord | null> {
     const rec = this.orders.get(orderId);
     return rec && rec.sessionId === sessionId ? rec : null;
+  }
+  async listOrderEvents(orderId: string, sessionId: string): Promise<OrderEvent[]> {
+    const rec = this.orders.get(orderId);
+    if (!rec || rec.sessionId !== sessionId) return [];
+    return this.events.filter((e) => e.orderId === orderId);
   }
   async bookOrder(input: BookOrderInput): Promise<OrderRecord> {
     const order = await this.getOrder(input.orderId, input.sessionId);
@@ -297,6 +340,13 @@ export class InMemoryStore implements Store {
     if (order.status === "DRAFT" && !this.commands.has(order.orderId)) {
       this.commands.set(order.orderId, { commandId: input.commandId, orderId: order.orderId, clientRef: input.clientRef });
       order.status = "PENDING";
+      // OTA-029 (TC-18): exactly one BOOK_INITIATED per hold command —
+      // a replay or a second key on an already-PENDING order adds none.
+      this.recordEvent(order.orderId, "BOOK_INITIATED", {
+        commandId: input.commandId,
+        clientRef: input.clientRef,
+        scenario: order.scenario,
+      });
     }
     this.idempotency.set(idemKey, { hash: input.payloadHash, resourceId: order.orderId });
     return order;
@@ -304,6 +354,10 @@ export class InMemoryStore implements Store {
   /** Test/inspection helper: number of hold commands created. */
   commandCount(): number {
     return this.commands.size;
+  }
+  /** OTA-029 test helper: number of events recorded for one order. */
+  eventCount(orderId?: string): number {
+    return orderId === undefined ? this.events.length : this.events.filter((e) => e.orderId === orderId).length;
   }
   async close(): Promise<void> {}
 }
@@ -468,6 +522,22 @@ export class PgStore implements Store {
     return this.fetchOrder(this.pool, orderId, sessionId);
   }
 
+  async listOrderEvents(orderId: string, sessionId: string): Promise<OrderEvent[]> {
+    const { rows } = await this.pool.query(
+      `SELECT e.seq, e.order_id, e.type, e.payload, e.created_at
+       FROM order_events e JOIN orders o ON o.id = e.order_id
+       WHERE e.order_id = $1 AND o.session_id = $2 ORDER BY e.seq ASC`,
+      [orderId, sessionId],
+    );
+    return rows.map((r: Row) => ({
+      seq: Number(r.seq),
+      orderId: String(r.order_id),
+      type: r.type as OrderEventType,
+      payload: r.payload as Record<string, unknown>,
+      createdAt: iso(r.created_at) as string,
+    }));
+  }
+
   async createOrder(input: CreateOrderInput): Promise<OrderRecord> {
     const client = await this.pool.connect();
     try {
@@ -520,6 +590,20 @@ export class PgStore implements Store {
          VALUES ($1,'create-order',$2,$3,$4)`,
         [input.sessionId, input.idempotencyKey, input.payloadHash, input.orderId],
       );
+      // OTA-029 (TC-18): the ORDER_CREATED event is written in the same
+      // transaction as the order row — a committed order always has its
+      // event, and a rolled-back attempt leaves none behind. Payload is
+      // non-PII by construction (ids + totals only).
+      await client.query(
+        `INSERT INTO order_events (order_id, type, payload)
+         VALUES ($1,'ORDER_CREATED',$2::jsonb)`,
+        [input.orderId, JSON.stringify({
+          orderCode: input.orderCode,
+          quoteId: input.quoteId,
+          totalPriceVnd: quote.totalPriceVnd,
+          serviceFeeVnd: quote.serviceFeeVnd,
+        })],
+      );
       const order = await this.fetchOrder(client, input.orderId, input.sessionId);
       await client.query("COMMIT");
       if (!order) throw new Error("order vanished after insert");
@@ -565,11 +649,26 @@ export class PgStore implements Store {
         if (locked.rows[0].status === "DRAFT") {
           // Command + outbox row in the same transaction as the status
           // change; UNIQUE(order_id) guarantees a single hold command.
-          await client.query(
+          // rowCount tells whether THIS transaction created the command:
+          // a concurrent book that committed first leaves rowCount 0,
+          // so exactly one BOOK_INITIATED event exists per command
+          // (OTA-029, TC-16/TC-18).
+          const inserted = await client.query(
             `INSERT INTO hold_commands (id, order_id, client_ref, scenario, status)
              VALUES ($1,$2,$3,$4,'PENDING') ON CONFLICT (order_id) DO NOTHING`,
             [input.commandId, input.orderId, input.clientRef, locked.rows[0].scenario],
           );
+          if (inserted.rowCount === 1) {
+            await client.query(
+              `INSERT INTO order_events (order_id, type, payload)
+               VALUES ($1,'BOOK_INITIATED',$2::jsonb)`,
+              [input.orderId, JSON.stringify({
+                commandId: input.commandId,
+                clientRef: input.clientRef,
+                scenario: locked.rows[0].scenario,
+              })],
+            );
+          }
           await client.query(
             `UPDATE orders SET status='PENDING', updated_at=now() WHERE id=$1`,
             [input.orderId],

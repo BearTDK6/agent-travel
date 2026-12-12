@@ -100,6 +100,22 @@ CREATE TABLE IF NOT EXISTS hold_commands (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS hold_commands_poll_idx ON hold_commands(status, created_at);
+-- OTA-029 (#30): append-only domain-event log (transactional outbox
+-- audit trail). Every order/book state change writes its event in the
+-- SAME transaction as the state change itself, so a committed order can
+-- never lack its ORDER_CREATED event and a rolled-back attempt can never
+-- leave an orphan event. Payload carries only non-PII facts (ids, totals,
+-- command refs) — never names, emails, phones or dates of birth.
+-- seq is the total order of events; created_at ties inside one
+-- transaction are resolved by it.
+CREATE TABLE IF NOT EXISTS order_events (
+  seq BIGSERIAL PRIMARY KEY,
+  order_id UUID NOT NULL REFERENCES orders(id),
+  type TEXT NOT NULL,
+  payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS order_events_order_idx ON order_events(order_id, seq);
 CREATE TABLE IF NOT EXISTS idempotency_keys (
   session_id TEXT NOT NULL,
   operation TEXT NOT NULL,

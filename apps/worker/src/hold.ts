@@ -6,6 +6,9 @@
  *                 attempts, created_at, updated_at)
  *   orders(id, order_code, session_id, status, hold_code, hold_until,
  *          scenario, total_price_vnd, created_at, updated_at)
+ *   order_events(seq, order_id, type, payload, created_at) — OTA-029:
+ *   every hold outcome writes its event (BOOK_HELD / BOOK_UNKNOWN /
+ *   BOOK_RECONCILED) in the same transaction as the status change.
  *
  * State machine for a hold command:
  *   PENDING --claim--> DISPATCHING --success------> DONE   (order HELD)
@@ -114,6 +117,15 @@ const MARK_ORDER_HELD_SQL = `
       updated_at = $1::timestamptz
   WHERE id = $4`;
 
+/**
+ * OTA-029 (#30, TC-18): record a domain event in the same transaction as
+ * the state change it describes. Payload carries only the command
+ * reference — no hold code, no passenger data.
+ */
+const INSERT_EVENT_SQL = `
+  INSERT INTO order_events (order_id, type, payload)
+  VALUES ($1, $2, $3::jsonb)`;
+
 const MARK_ORDER_UNKNOWN_SQL = `
   UPDATE orders
   SET status = 'UNKNOWN', updated_at = $1::timestamptz
@@ -150,6 +162,12 @@ export async function processOnce(db: Db, now: Date = new Date()): Promise<Proce
         "UPDATE hold_commands SET status = 'DONE', updated_at = $1::timestamptz WHERE id = $2",
         [now, cmd.id],
       );
+      // OTA-029: reconcile outcome recorded in the same transaction.
+      await client.query(INSERT_EVENT_SQL, [
+        cmd.order_id,
+        "BOOK_RECONCILED",
+        JSON.stringify({ commandId: cmd.id, scenario: cmd.scenario }),
+      ]);
       await client.query("COMMIT");
       return {
         action: "reconciled",
@@ -182,6 +200,12 @@ export async function processOnce(db: Db, now: Date = new Date()): Promise<Proce
         "UPDATE hold_commands SET status = 'UNKNOWN', updated_at = $1::timestamptz WHERE id = $2",
         [now, cmd.id],
       );
+      // OTA-029: UNKNOWN outcome recorded in the same transaction.
+      await client.query(INSERT_EVENT_SQL, [
+        cmd.order_id,
+        "BOOK_UNKNOWN",
+        JSON.stringify({ commandId: cmd.id, scenario: cmd.scenario }),
+      ]);
       await client.query("COMMIT");
       return {
         action: "unknown",
@@ -203,6 +227,12 @@ export async function processOnce(db: Db, now: Date = new Date()): Promise<Proce
       "UPDATE hold_commands SET status = 'DONE', updated_at = $1::timestamptz WHERE id = $2",
       [now, cmd.id],
     );
+    // OTA-029: held outcome recorded in the same transaction.
+    await client.query(INSERT_EVENT_SQL, [
+      cmd.order_id,
+      "BOOK_HELD",
+      JSON.stringify({ commandId: cmd.id, scenario: cmd.scenario }),
+    ]);
     await client.query("COMMIT");
     return {
       action: "held",
