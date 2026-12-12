@@ -140,7 +140,7 @@ describe("resolvePaymentGatewayMode (OTA-053)", () => {
 describe("createApp startup guard (OTA-053)", () => {
   const saved = { ...process.env };
   afterEach(() => {
-    for (const k of ["NODE_ENV", "PAYMENT_GATEWAY_MODE", "SESSION_SECRET"]) {
+    for (const k of ["NODE_ENV", "PAYMENT_GATEWAY_MODE", "SESSION_SECRET", "PII_ENCRYPTION_KEY"]) {
       if (saved[k] === undefined) delete process.env[k];
       else process.env[k] = saved[k];
     }
@@ -159,6 +159,7 @@ describe("createApp startup guard (OTA-053)", () => {
     process.env.NODE_ENV = "production";
     delete process.env.PAYMENT_GATEWAY_MODE;
     process.env.SESSION_SECRET = "test-only-session-secret";
+    process.env.PII_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString("base64"); // OTA-068
     expect(() => createApp(new InMemoryStore())).not.toThrow();
   });
 });

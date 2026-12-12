@@ -109,6 +109,7 @@ import {
   assertItineraryLinkConfigured,
   verifyItineraryToken,
 } from "./itinerary.js";
+import { assertPiiKeyConfigured } from "./pii.js";
 import type { ItineraryRecord } from "./store.js";
 
 const QUOTE_TTL_MS = 15 * 60_000;
@@ -664,6 +665,9 @@ export function createApp(
   // a malformed link TTL/base URL) must not start either — the
   // worker asserts the same before minting links at send time.
   assertItineraryLinkConfigured();
+  // OTA-068: production without PII_ENCRYPTION_KEY must not start —
+  // customer PII would be encrypted with the public dev fallback key.
+  assertPiiKeyConfigured();
   // OTA-049: per-IP abuse limits (search quota, OTP bombing/guessing).
   const rateLimit: RateLimitConfig = { ...rateLimitConfigFromEnv(), ...options.rateLimit };
   const searchLimiter = new FixedWindowRateLimiter(rateLimit.searchPerMin, 60_000);

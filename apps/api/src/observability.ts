@@ -23,19 +23,44 @@ import type { NextFunction, Request, Response } from "express";
 
 export const REDACTED = "[REDACTED]";
 
-/** Keys whose value must never reach a log, matched case-insensitively. */
+/** Keys whose value must never reach a log (normalized: lowercase,
+ *  non-alphanumerics stripped, so `api_key`/`apiKey`/`x-api-key`
+ *  all collapse to the same form). */
 const SENSITIVE_KEYS = new Set([
   // Guest identity / contact
   "contact", "email", "phone", "phonenumber", "firstname", "lastname",
   "fullname", "name", "dateofbirth", "dob", "passengers", "passenger",
-  "passport", "idnumber", "identitynumber", "nationalid",
+  "passport", "idnumber", "identitynumber", "nationalid", "destination",
+  "mobile", "telephone", "birthdate",
   // Session / auth / provider secrets
-  "sessionid", "ota_session", "csrftoken", "x-csrf-token", "apikey",
-  "ad-api-key", "authorization", "token", "password", "secret",
+  "sessionid", "otasession", "csrftoken", "xcsrftoken", "apikey",
+  "adapikey", "authorization", "token", "password", "secret", "cookie",
+  "csrf", "grant", "signature", "bearer", "credential", "credentials",
   // Booking / payment artefacts
   "otp", "pnr", "holdcode", "bookingcode", "ordercode", "card",
   "cardnumber", "cvv", "expiry", "payment", "billing",
 ]);
+
+/**
+ * OTA-068 (#69): exact-match denylists miss compound keys
+ * (`supportToken`, `contactEmail`, `otpCode`, `clientSecret`).
+ * A normalized key is also sensitive when it ends with a secret
+ * suffix or contains an identity/contact fragment. `name` stays
+ * exact-only so `brandName`/`fileName` remain loggable.
+ */
+const SENSITIVE_SUFFIXES = ["token", "secret", "password", "apikey", "privatekey"];
+const SENSITIVE_FRAGMENTS = [
+  "email", "phone", "passport", "dateofbirth", "cardnumber",
+];
+function isSensitiveKey(key: string): boolean {
+  const normalized = key.toLowerCase().replace(/[^a-z0-9]/g, "");
+  if (SENSITIVE_KEYS.has(normalized)) return true;
+  if (SENSITIVE_SUFFIXES.some((s) => normalized.endsWith(s))) return true;
+  if (SENSITIVE_FRAGMENTS.some((s) => normalized.includes(s))) return true;
+  // otp/pnr as a whole word part: otpCode, codeOtp, pnrValue...
+  return normalized.startsWith("otp") || normalized.endsWith("otp") ||
+    normalized.startsWith("pnr") || normalized.endsWith("pnr");
+}
 
 /**
  * Recursively replace sensitive values with "[REDACTED]". Objects and
@@ -48,17 +73,38 @@ export function redactForLog(value: unknown, depth = 0): unknown {
   if (typeof value === "object" && value !== null) {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      out[k] = SENSITIVE_KEYS.has(k.toLowerCase()) ? REDACTED : redactForLog(v, depth + 1);
+      out[k] = isSensitiveKey(k) ? REDACTED : redactForLog(v, depth + 1);
     }
     return out;
   }
+  // OTA-068: a sensitive value under an innocuous key (`detail`,
+  // `note`) still gets free-text redaction before it can be logged.
+  if (typeof value === "string") return redactText(value);
   return value;
 }
 
-/** Mask emails and long digit runs inside free-form text (error messages). */
+/**
+ * Mask sensitive values inside free-form text (error messages):
+ * emails, phone/card digit runs (with separators), bearer tokens,
+ * labelled secrets (`otp=…`, `token: …`), encrypted PII blobs and
+ * itinerary-link tokens. When in doubt, redact.
+ */
 export function redactText(text: string): string {
   return text
+    .replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s]+/gi, REDACTED)
     .replace(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g, REDACTED)
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, `Bearer ${REDACTED}`)
+    .replace(
+      /\b(otp|pnr|token|secret|password|api[-_ ]?key|authorization|cookie|grant|signature)\b\s*[:=]\s*[^\s,;]+/gi,
+      `$1=${REDACTED}`,
+    )
+    .replace(/enc:v1:[A-Za-z0-9+/=]+/g, REDACTED)
+    .replace(/\/itinerary\/[^\s/]+/g, `/itinerary/${REDACTED}`)
+    .replace(/\bv1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.\d+\.[A-Za-z0-9_-]+/g, REDACTED)
+    // Card-like: 13-19 digits, optionally grouped by spaces/dashes.
+    .replace(/\b(?:\d[ -]?){12,18}\d\b/g, REDACTED)
+    // VN phone with separators: +84 901 234 567 / 0901.234.567
+    .replace(/(?:\+84|0)(?:[ .-]?\d){8,10}\b/g, REDACTED)
     .replace(/\b\d{9,}\b/g, REDACTED);
 }
 

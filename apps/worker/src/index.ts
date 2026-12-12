@@ -12,18 +12,42 @@ import { Pool } from "pg";
 import { processOnce, type Db } from "./hold.js";
 import {
   assertItineraryLinkConfigured,
+  assertPiiKeyConfigured,
   enqueueDueReminders,
   processNotificationOnce,
   processOtpOnce,
   senderFromEnv,
   type NotificationSender,
 } from "./notify.js";
+import {
+  purgeExpiredEphemeralData,
+  RETENTION_INTERVAL_MS,
+} from "./retention.js";
 
 export const POLL_INTERVAL_MS = 1_000;
 export const MAX_BACKOFF_MS = 30_000;
 
 export function workerStatus(): { status: string; providerMode: string } {
   return { status: "polling", providerMode: process.env.PROVIDER_MODE ?? "fake" };
+}
+
+/**
+ * OTA-068: error messages are the one free-text thing the worker
+ * logs. Scrub connection URLs (which embed credentials), bearer
+ * tokens, labelled secrets, emails and long digit runs before
+ * logging — the API side does the same via redactText.
+ */
+export function safeErrorMessage(err: unknown): string {
+  const message = err instanceof Error ? err.message : "unknown error";
+  return message
+    .replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s]+/gi, "[REDACTED-URL]")
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [REDACTED]")
+    .replace(
+      /\b(otp|pnr|token|secret|password|api[-_ ]?key)\b\s*[:=]\s*[^\s,;]+/gi,
+      "$1=[REDACTED]",
+    )
+    .replace(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g, "[REDACTED]")
+    .replace(/\b\d{9,}\b/g, "[REDACTED]");
 }
 
 /** Exponential backoff for DB errors: 1s, 2s, 4s, ... capped at 30s. */
@@ -72,13 +96,32 @@ export async function runWorker(
   let failures = 0;
   const id = workerId();
   let lastHeartbeatAt = 0;
+  let lastRetentionAt = 0;
   while (!shouldStop()) {
     try {
+      // OTA-068: hourly retention purge of expired ephemeral rows
+      // (lookup grants/challenges/OTP outbox, stale searches/quotes,
+      // terminal notifications, dead heartbeats). Best-effort like
+      // the heartbeat: a purge failure is logged (counts/message
+      // only) and retried next hour, never blocks hold processing.
+      if (Date.now() - lastRetentionAt >= RETENTION_INTERVAL_MS) {
+        lastRetentionAt = Date.now();
+        await purgeExpiredEphemeralData(db)
+          .then((counts) => {
+            const total = Object.values(counts).reduce((a, b) => a + b, 0);
+            if (total > 0) {
+              console.log(`[worker] retention purge deleted=${total} ${JSON.stringify(counts)}`);
+            }
+          })
+          .catch((err: unknown) => {
+            console.error(`[worker] retention purge failed: ${safeErrorMessage(err)}`);
+          });
+      }
       if (Date.now() - lastHeartbeatAt >= HEARTBEAT_INTERVAL_MS) {
         lastHeartbeatAt = Date.now();
         await writeHeartbeat(db, id).catch((err: unknown) => {
           console.error(
-            `[worker] heartbeat failed: ${err instanceof Error ? err.message : "unknown error"}`,
+            `[worker] heartbeat failed: ${safeErrorMessage(err)}`,
           );
         });
       }
@@ -118,7 +161,7 @@ export async function runWorker(
     } catch (err) {
       failures += 1;
       const delay = backoffDelayMs(failures);
-      const message = err instanceof Error ? err.message : "unknown error";
+      const message = safeErrorMessage(err);
       console.error(`[worker] poll failed (attempt ${failures}), retry in ${delay}ms: ${message}`);
       await sleep(delay);
     }
@@ -130,6 +173,9 @@ async function main(): Promise<void> {
   // signing secret (or a malformed TTL/base URL) instead of
   // minting customer links with the dev placeholder at send time.
   assertItineraryLinkConfigured();
+  // OTA-068: same fail-fast for the PII key the worker decrypts
+  // notification destinations / OTPs with.
+  assertPiiKeyConfigured();
   const connectionString = process.env.DATABASE_URL;
   if (!connectionString) {
     console.error("[worker] DATABASE_URL is not set; cannot poll hold_commands");
@@ -140,7 +186,7 @@ async function main(): Promise<void> {
   // A pool-level error (e.g. idle client dropped) must not crash the loop;
   // the next poll surfaces real failures through backoff.
   pool.on("error", (err) => {
-    console.error(`[worker] pool error: ${err.message}`);
+    console.error(`[worker] pool error: ${safeErrorMessage(err)}`);
   });
 
   let stopping = false;
@@ -163,7 +209,7 @@ async function main(): Promise<void> {
 
 if (process.argv[1]?.endsWith("index.js") || process.argv[1]?.endsWith("index.ts")) {
   main().catch((err: unknown) => {
-    console.error(`[worker] fatal: ${err instanceof Error ? err.message : "unknown error"}`);
+    console.error(`[worker] fatal: ${safeErrorMessage(err)}`);
     process.exitCode = 1;
   });
 }

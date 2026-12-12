@@ -27,6 +27,7 @@
  */
 import { MongoClient, type Collection } from "mongodb";
 import type { FlightOffer, PassengerCounts, Scenario } from "@ota/contracts";
+import { redactText } from "./observability.js";
 
 /** Samples live 7 days, then MongoDB's TTL monitor removes them. */
 export const SAMPLE_TTL_MS = 7 * 24 * 3600_000;
@@ -224,7 +225,7 @@ export class MongoSampleSink implements SampleSink {
           this.counters.writeErrors += 1;
           console.warn(
             "[samples] mongo index setup failed (sampling continues):",
-            e instanceof Error ? e.message : e,
+            redactText(e instanceof Error ? e.message : String(e)),
           );
         }
       }
@@ -237,7 +238,7 @@ export class MongoSampleSink implements SampleSink {
       await client.close().catch(() => undefined);
       console.warn(
         "[samples] mongo unavailable, sampling paused 60s:",
-        e instanceof Error ? e.message : e,
+        redactText(e instanceof Error ? e.message : String(e)),
       );
       return null;
     }
@@ -260,7 +261,7 @@ export class MongoSampleSink implements SampleSink {
       this.unavailableUntil = Date.now() + MONGO_WRITE_COOLDOWN_MS;
       console.warn(
         "[samples] mongo write failed, sampling paused 60s:",
-        e instanceof Error ? e.message : e,
+        redactText(e instanceof Error ? e.message : String(e)),
       );
     }
   }

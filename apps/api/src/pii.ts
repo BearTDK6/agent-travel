@@ -9,9 +9,14 @@
  *
  * Key: env PII_ENCRYPTION_KEY, base64 of 32 bytes. Generate one with:
  *   node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
- * Unset -> a loud dev-only fallback key (same pattern as SESSION_SECRET):
- * demo data only, never a real deployment. The key is cached per env
- * value so tests can rotate it by changing the env var.
+ * OTA-068 (#69): production without the key refuses to run (same
+ * fail-fast as SESSION_SECRET) instead of encrypting real PII with
+ * the public dev fallback key. Outside production the fallback keeps
+ * local dev/demo zero-config; docker-compose passes an explicit
+ * demo-only default equal to the fallback so existing demo volumes
+ * keep decrypting. The key is cached per env value so tests can
+ * rotate it by changing the env var; an invalid value is never
+ * cached, so it keeps failing instead of resurrecting the old key.
  *
  * Scope: only the PgStore encrypts (that is the persistence layer).
  * InMemoryStore is ephemeral test/local state with no "at rest" — it
@@ -27,24 +32,40 @@ const DEV_FALLBACK_KEY = Buffer.from("ota-demo-dev-only-pii-key-000000", "utf8")
 let cachedRaw: string | undefined;
 let cachedKey: Buffer | null = null;
 
-export function piiKey(): Buffer {
-  const raw = process.env.PII_ENCRYPTION_KEY;
-  if (raw === cachedRaw && cachedKey) return cachedKey;
-  cachedRaw = raw;
+export function piiKey(env: NodeJS.ProcessEnv = process.env): Buffer {
+  const raw = env.PII_ENCRYPTION_KEY?.trim();
+  // Cache is keyed by the raw value of the real process env only;
+  // an injected env (tests) always resolves fresh.
+  const cacheable = env === process.env;
+  if (cacheable && raw === cachedRaw && cachedKey) return cachedKey;
+  let key: Buffer;
   if (raw) {
-    const key = Buffer.from(raw, "base64");
+    key = Buffer.from(raw, "base64");
     if (key.length !== 32) {
       throw new Error("PII_ENCRYPTION_KEY must be base64 of 32 bytes");
     }
-    cachedKey = key;
-    return key;
+  } else if (env.NODE_ENV === "production") {
+    throw new Error(
+      "PII_ENCRYPTION_KEY is required when NODE_ENV=production " +
+        "(refusing to encrypt customer PII with the public dev fallback key)",
+    );
+  } else {
+    console.warn(
+      "[api] PII_ENCRYPTION_KEY not set — using dev-only fallback key; " +
+        "set a real key before any non-demo deployment",
+    );
+    key = DEV_FALLBACK_KEY;
   }
-  console.warn(
-    "[api] PII_ENCRYPTION_KEY not set — using dev-only fallback key; " +
-      "set a real key before any non-demo deployment",
-  );
-  cachedKey = DEV_FALLBACK_KEY;
-  return cachedKey;
+  if (cacheable) {
+    cachedRaw = raw;
+    cachedKey = key;
+  }
+  return key;
+}
+
+/** Fail fast at startup; called by createApp before serving. */
+export function assertPiiKeyConfigured(env: NodeJS.ProcessEnv = process.env): void {
+  piiKey(env);
 }
 
 /** Encrypt one short PII field. Empty input stays empty (no ciphertext for a missing value). */

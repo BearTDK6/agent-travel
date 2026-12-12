@@ -6,6 +6,7 @@
  */
 import { Pool } from "pg";
 import { runMigrations } from "./schema.js";
+import { redactText } from "./observability.js";
 
 async function main(): Promise<void> {
   const url = process.env.DATABASE_URL;
@@ -36,6 +37,6 @@ async function main(): Promise<void> {
 }
 
 main().catch((e: unknown) => {
-  console.error("[api] migrate failed", e instanceof Error ? e.message : e);
+  console.error("[api] migrate failed", redactText(e instanceof Error ? e.message : String(e)));
   process.exit(1);
 });

@@ -1740,6 +1740,21 @@ export class InMemoryStore implements Store {
   async createLookupChallenge(
     rec: LookupChallengeRecord, delivery: LookupOtpDelivery | null,
   ): Promise<void> {
+    // OTA-068: this mirror holds OTP deliveries in plaintext (no
+    // worker drains it), so expired deliveries/challenges/grants are
+    // pruned opportunistically instead of accumulating forever.
+    // Challenges outlive expiry by the 15-minute rate-limit window
+    // (countRecentLookupChallenges) before they are dropped.
+    const pruneBefore = new Date(
+      new Date(rec.createdAt).getTime() - 15 * 60_000,
+    ).toISOString();
+    this.lookupOutbox = this.lookupOutbox.filter((d) => d.expiresAt > rec.createdAt);
+    this.lookupChallenges = this.lookupChallenges.filter(
+      (c) => c.expiresAt > pruneBefore,
+    );
+    for (const [hash, g] of this.lookupGrants) {
+      if (g.expiresAt <= rec.createdAt) this.lookupGrants.delete(hash);
+    }
     if (rec.orderId) {
       for (const c of this.lookupChallenges) {
         if (c.orderId === rec.orderId && !c.consumedAt) {

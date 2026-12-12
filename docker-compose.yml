@@ -75,8 +75,13 @@ services:
       # for api+worker) before any non-demo deployment.
       ITINERARY_LINK_SECRET: ${ITINERARY_LINK_SECRET:-}
       ITINERARY_LINK_BASE_URL: ${ITINERARY_LINK_BASE_URL:-}
-      # OTA-028: base64 32 bytes; unset -> dev-only fallback key + warning.
-      PII_ENCRYPTION_KEY: ${PII_ENCRYPTION_KEY:-}
+      # OTA-028/068: base64 32 bytes. Production now refuses to
+      # start without it, so compose passes an explicit DEMO-ONLY
+      # default (base64 of the old dev fallback key, so existing
+      # demo volumes keep decrypting). Set a real key from the
+      # secret store before any non-demo deployment — rotating it
+      # makes previously encrypted PII undecryptable (fail closed).
+      PII_ENCRYPTION_KEY: ${PII_ENCRYPTION_KEY:-b3RhLWRlbW8tZGV2LW9ubHktcGlpLWtleS0wMDAwMDA=}
       # OTA-049: guests reach the API only through the web nginx (API
       # port is loopback), so trust its X-Forwarded-For for per-IP
       # rate limits. Do NOT enable if the API is exposed directly.
@@ -108,7 +113,7 @@ services:
       # OTA-041: worker decrypts notification destinations / OTPs with
       # the same key the api encrypted them with; sender stays fake
       # until a real email/SMS provider is connected.
-      PII_ENCRYPTION_KEY: ${PII_ENCRYPTION_KEY:-}
+      PII_ENCRYPTION_KEY: ${PII_ENCRYPTION_KEY:-b3RhLWRlbW8tZGV2LW9ubHktcGlpLWtleS0wMDAwMDA=}
       NOTIFY_MODE: ${NOTIFY_MODE:-fake}
       # OTA-057: worker mints the signed itinerary link at send time;
       # it must resolve the same secret as the api (dedicated secret

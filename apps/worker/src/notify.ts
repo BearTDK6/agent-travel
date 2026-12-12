@@ -45,6 +45,27 @@
 import { createDecipheriv, createHmac, randomUUID } from "node:crypto";
 import type { Db, DbClient } from "./hold.js";
 
+/**
+ * OTA-068 (#69): a sender/provider error message is stored in
+ * notification_outbox.last_error. It must never persist a
+ * destination, itinerary link, OTP or credential the provider
+ * echoed back — scrub before storing (mirrors the API redactText).
+ */
+export function scrubStoredError(message: string): string {
+  return message
+    .replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s]+/gi, "[REDACTED]")
+    .replace(/\/itinerary\/[^\s/]+/g, "/itinerary/[REDACTED]")
+    .replace(/\bv1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.\d+\.[A-Za-z0-9_-]+/g, "[REDACTED]")
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [REDACTED]")
+    .replace(
+      /\b(otp|pnr|token|secret|password|api[-_ ]?key)\b\s*[:=]\s*[^\s,;]+/gi,
+      "$1=[REDACTED]",
+    )
+    .replace(/enc:v1:[A-Za-z0-9+/=]+/g, "[REDACTED]")
+    .replace(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g, "[REDACTED]")
+    .replace(/\b\d{9,}\b/g, "[REDACTED]");
+}
+
 export type NotificationKind =
   | "ORDER_HELD"
   | "ORDER_REJECTED"
@@ -162,12 +183,31 @@ export function senderFromEnv(env: NodeJS.ProcessEnv = process.env): Notificatio
 const PII_CIPHER_PREFIX = "enc:v1:";
 const DEV_FALLBACK_KEY = Buffer.from("ota-demo-dev-only-pii-key-000000", "utf8");
 
-function piiKey(): Buffer {
-  const raw = process.env.PII_ENCRYPTION_KEY;
-  if (!raw) return DEV_FALLBACK_KEY;
+function piiKey(env: NodeJS.ProcessEnv = process.env): Buffer {
+  const raw = env.PII_ENCRYPTION_KEY?.trim();
+  if (!raw) {
+    // OTA-068 (#69): mirror apps/api/src/pii.ts — production must
+    // not decrypt customer PII/OTPs with the public dev fallback key.
+    if (env.NODE_ENV === "production") {
+      throw new Error(
+        "PII_ENCRYPTION_KEY is required when NODE_ENV=production " +
+          "(refusing to decrypt customer PII with the public dev fallback key)",
+      );
+    }
+    return DEV_FALLBACK_KEY;
+  }
   const key = Buffer.from(raw, "base64");
   if (key.length !== 32) throw new Error("PII_ENCRYPTION_KEY must be base64 of 32 bytes");
   return key;
+}
+
+/** Fail fast at worker startup (called from main), like the
+ *  itinerary-link assert, so a production worker without the PII
+ *  key never starts polling. */
+export function assertPiiKeyConfigured(
+  env: NodeJS.ProcessEnv = process.env,
+): void {
+  piiKey(env);
 }
 
 export function decryptField(value: string): string {
@@ -792,7 +832,7 @@ export async function processNotificationOnce(
             exhausted ? "FAILED" : "PENDING",
             attempts,
             exhausted ? null : new Date(now.getTime() + sendRetryDelayMs(attempts)),
-            message.slice(0, 500),
+            scrubStoredError(message).slice(0, 500),
             now,
           ],
         );

@@ -115,15 +115,19 @@ describe("#110 session cookie over HTTP", () => {
   it("createApp refuses to start in production without SESSION_SECRET", () => {
     const prevNodeEnv = process.env.NODE_ENV;
     const prevSecret = process.env.SESSION_SECRET;
+    const prevPiiKey = process.env.PII_ENCRYPTION_KEY;
     try {
       process.env.NODE_ENV = "production";
       delete process.env.SESSION_SECRET;
       expect(() => createApp(new InMemoryStore())).toThrow(/SESSION_SECRET/);
       process.env.SESSION_SECRET = "test-only-secret";
+      process.env.PII_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString("base64"); // OTA-068
       expect(() => createApp(new InMemoryStore())).not.toThrow();
     } finally {
       if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
       else process.env.NODE_ENV = prevNodeEnv;
+      if (prevPiiKey === undefined) delete process.env.PII_ENCRYPTION_KEY;
+      else process.env.PII_ENCRYPTION_KEY = prevPiiKey;
       if (prevSecret === undefined) delete process.env.SESSION_SECRET;
       else process.env.SESSION_SECRET = prevSecret;
     }
