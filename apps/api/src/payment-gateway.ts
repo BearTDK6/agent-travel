@@ -30,6 +30,17 @@
  * docs/payment-reconciliation.md. The browser return URL is never
  * trusted: only a signature-verified result (IPN or query) may record
  * PAID/FAILED/LATE_PAID.
+ *
+ * OTA-064 (#65) separates "accept NEW payments" from the callback
+ * path and adds secret rotation — see
+ * docs/environment-gateway-config.md.
+ * PAYMENT_GATEWAY_ACCEPT_NEW_PAYMENTS=false stops opening/reusing
+ * transactions (503 PAYMENT_NOT_ACCEPTING) while IPN, the staff
+ * reconciliation query, refund recording for an existing transaction
+ * and the payment-status read keep working, so in-flight payments
+ * can always settle. PAYMENT_GATEWAY_SECRET_PREVIOUS optionally keeps
+ * the outgoing secret valid for signature verification during a
+ * rotation window; it never signs anything new.
  */
 
 import { createHmac, timingSafeEqual } from "node:crypto";
@@ -69,6 +80,25 @@ export function resolvePaymentGatewayMode(
 }
 
 /**
+ * OTA-064 (#65): whether NEW payment transactions may be opened (or
+ * an OPEN one reused). Deliberately separate from the gateway mode:
+ * turning this off must not strand transactions that already exist —
+ * their IPN callbacks, staff reconciliation queries and refund
+ * recordings keep working because those paths never consult this
+ * flag. Only the exact value "false" turns acceptance off; unset or
+ * any other value keeps the previous behaviour (accept, whenever
+ * fake mode is on), so a typo can never silently close payments —
+ * closing is the explicit, deliberate setting. An injected option
+ * (tests) wins over the environment.
+ */
+export function resolvePaymentGatewayAcceptNewPayments(
+  injected?: boolean,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  return injected ?? env.PAYMENT_GATEWAY_ACCEPT_NEW_PAYMENTS !== "false";
+}
+
+/**
  * Redirect target handed to the client. `.invalid` never resolves, so
  * this can never become a real collection page by accident; a real
  * gateway (post OTA-051 + sandbox QA) replaces it with its own URL.
@@ -92,6 +122,15 @@ export function fakeGatewayRedirectUrl(paymentTransactionId: string): string {
 export interface PaymentGatewayIpnConfig {
   merchantId: string;
   secret: string;
+  /**
+   * OTA-064 (#65): outgoing secret kept valid for VERIFICATION ONLY
+   * during a rotation window (PAYMENT_GATEWAY_SECRET_PREVIOUS).
+   * Callbacks/query results signed with either secret verify; nothing
+   * is ever signed with the previous secret, and responses never say
+   * which secret matched. Remove it once every transaction opened
+   * under the old secret has settled/expired.
+   */
+  previousSecret?: string;
 }
 
 /** Minimum accepted IPN secret length (fake/test secrets included). */
@@ -99,11 +138,17 @@ export const PAYMENT_GATEWAY_SECRET_MIN_LENGTH = 16;
 
 /**
  * Resolve the IPN config. Disabled mode needs none (null — the IPN
- * endpoint 404s). Fake mode requires PAYMENT_GATEWAY_MERCHANT_ID and
+ * endpoint 404s, whatever previous-secret value is lying around).
+ * Fake mode requires PAYMENT_GATEWAY_MERCHANT_ID and
  * PAYMENT_GATEWAY_SECRET (or the injected pair); missing/short values
  * throw so createApp fails fast instead of serving an IPN endpoint
- * that cannot verify signatures. Error messages name the variables,
- * never their values.
+ * that cannot verify signatures. The optional previous secret
+ * (OTA-064) is validated the same way when set — at least
+ * PAYMENT_GATEWAY_SECRET_MIN_LENGTH characters and different from the
+ * current secret: a short or duplicated "previous" value is a
+ * rotation mistake, and failing fast beats silently verifying
+ * against a weak/no-op second key. Error messages name the
+ * variables, never their values.
  */
 export function resolvePaymentGatewayIpnConfig(
   mode: PaymentGatewayMode,
@@ -119,6 +164,25 @@ export function resolvePaymentGatewayIpnConfig(
         `PAYMENT_GATEWAY_SECRET (at least ${PAYMENT_GATEWAY_SECRET_MIN_LENGTH} characters) ` +
         "so IPN callbacks can be verified (OTA-054); refusing to start the fake gateway without them",
     );
+  }
+  const previousSecret =
+    (injected?.previousSecret ?? env.PAYMENT_GATEWAY_SECRET_PREVIOUS ?? "").trim();
+  if (previousSecret) {
+    if (previousSecret.length < PAYMENT_GATEWAY_SECRET_MIN_LENGTH) {
+      throw new Error(
+        "PAYMENT_GATEWAY_SECRET_PREVIOUS, when set, must be at least " +
+          `${PAYMENT_GATEWAY_SECRET_MIN_LENGTH} characters (OTA-064); ` +
+          "refusing to start the fake gateway with a weak previous secret",
+      );
+    }
+    if (previousSecret === secret) {
+      throw new Error(
+        "PAYMENT_GATEWAY_SECRET_PREVIOUS must differ from " +
+          "PAYMENT_GATEWAY_SECRET (OTA-064); a rotation that keeps the " +
+          "same secret rotates nothing — refusing to start",
+      );
+    }
+    return { merchantId, secret, previousSecret };
   }
   return { merchantId, secret };
 }
@@ -174,4 +238,23 @@ export function verifyPaymentIpnSignature(
   const expected = Buffer.from(signPaymentIpn(payload, secret), "hex");
   const presented = Buffer.from(presentedSignature, "hex");
   return presented.length === expected.length && timingSafeEqual(presented, expected);
+}
+
+/**
+ * OTA-064 (#65): verify against the current secret and, during a
+ * rotation window, the previous one. Every candidate is checked
+ * (no early exit on a match) so timing does not reveal which secret
+ * signed, and the boolean result is all callers ever see — the
+ * secret and the presented signature are never logged or returned.
+ */
+export function verifyPaymentIpnSignatureAny(
+  payload: PaymentIpnSignedPayload,
+  presentedSignature: string,
+  secrets: readonly string[],
+): boolean {
+  let verified = false;
+  for (const secret of secrets) {
+    verified = verifyPaymentIpnSignature(payload, presentedSignature, secret) || verified;
+  }
+  return verified;
 }

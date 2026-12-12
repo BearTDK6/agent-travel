@@ -56,9 +56,10 @@ import {
 } from "./ticketing.js";
 import type { TicketingAttemptRecord } from "./store.js";
 import {
+  resolvePaymentGatewayAcceptNewPayments,
   resolvePaymentGatewayIpnConfig,
   resolvePaymentGatewayMode,
-  verifyPaymentIpnSignature,
+  verifyPaymentIpnSignatureAny,
   type PaymentGatewayIpnConfig,
   type PaymentGatewayMode,
   type PaymentIpnSignedPayload,
@@ -612,9 +613,14 @@ export function createApp(
     /** OTA-053: injectable for tests; default reads PAYMENT_GATEWAY_MODE. */
     paymentGatewayMode?: PaymentGatewayMode;
     /** OTA-054: injectable for tests; default reads
-     *  PAYMENT_GATEWAY_MERCHANT_ID / PAYMENT_GATEWAY_SECRET. Required
-     *  (fail-fast) whenever the fake gateway is enabled. */
+     *  PAYMENT_GATEWAY_MERCHANT_ID / PAYMENT_GATEWAY_SECRET (plus the
+     *  OTA-064 PAYMENT_GATEWAY_SECRET_PREVIOUS rotation window).
+     *  Required (fail-fast) whenever the fake gateway is enabled. */
     paymentGatewayIpn?: PaymentGatewayIpnConfig;
+    /** OTA-064: injectable for tests; default reads
+     *  PAYMENT_GATEWAY_ACCEPT_NEW_PAYMENTS (only "false" stops new
+     *  transactions; IPN/reconciliation/status keep working). */
+    paymentGatewayAcceptNewPayments?: boolean;
     /** OTA-056: injectable for tests; default reads TICKETING_MODE. */
     ticketingMode?: TicketingMode;
     /** OTA-056: injectable fake provider for tests (scenarios). */
@@ -629,6 +635,23 @@ export function createApp(
   // an IPN endpoint that cannot verify signatures must never serve.
   const paymentGatewayIpn = resolvePaymentGatewayIpnConfig(
     paymentGatewayMode, options.paymentGatewayIpn,
+  );
+  // OTA-064: accepting NEW transactions is a separate switch from the
+  // gateway mode — off means 503 on create/reuse only, while IPN,
+  // reconciliation, refunds and status reads for existing
+  // transactions keep working (see docs/environment-gateway-config.md).
+  const paymentGatewayAcceptNewPayments =
+    resolvePaymentGatewayAcceptNewPayments(options.paymentGatewayAcceptNewPayments);
+  // OTA-064: signature verification accepts the current secret and,
+  // during rotation, the previous one. Callers only ever see the
+  // boolean — which secret matched is never logged or returned.
+  const verifyGatewaySignature = (
+    signed: PaymentIpnSignedPayload, signature: string,
+  ): boolean => paymentGatewayIpn !== null && verifyPaymentIpnSignatureAny(
+    signed, signature,
+    paymentGatewayIpn.previousSecret
+      ? [paymentGatewayIpn.secret, paymentGatewayIpn.previousSecret]
+      : [paymentGatewayIpn.secret],
   );
   // OTA-056: fake ticketing is opt-in only and refused in
   // production — fail fast at startup, before serving anything.
@@ -1152,9 +1175,25 @@ export function createApp(
   // the creation event all live in the store, under the order lock.
   // 201 on creation, 200 with reused=true when a second tab/retry
   // returns the existing OPEN transaction.
+  // OTA-064: with acceptance switched off
+  // (PAYMENT_GATEWAY_ACCEPT_NEW_PAYMENTS=false) this answers a clear
+  // 503 PAYMENT_NOT_ACCEPTING instead — nothing is created AND an
+  // existing OPEN transaction is not reused/handed out again — while
+  // that transaction can still settle via IPN/reconciliation below.
+  // The FE surfaces the server message as-is (apps/web/src/api.ts),
+  // so the wording must stand on its own. Disabled mode still 404s
+  // first: acceptance only exists inside fake mode.
   app.post("/api/v1/orders/:orderId/payment-transactions", wrap(async (req, res) => {
     if (paymentGatewayMode !== "fake") {
       return fail(res, 404, "NOT_FOUND", "Đường dẫn không tồn tại.");
+    }
+    if (!paymentGatewayAcceptNewPayments) {
+      return fail(
+        res, 503, "PAYMENT_NOT_ACCEPTING",
+        "Thanh toán trực tuyến đang tạm dừng nhận giao dịch mới. " +
+          "Vui lòng thử lại sau hoặc liên hệ hỗ trợ.",
+        "RETRY", true,
+      );
     }
     const sessionId = sessionIdOf(req, res);
     const { transaction, reused } = await store.createOrReusePaymentTransaction(
@@ -1222,7 +1261,10 @@ export function createApp(
     const { merchantId, paymentTransactionId } = signed;
     // Signature before merchant/store checks: an unsigned or forged
     // callback learns nothing, not even whether the merchant matches.
-    if (!verifyPaymentIpnSignature(signed, signature, paymentGatewayIpn.secret) ||
+    // OTA-064: current OR previous secret verifies (rotation window);
+    // acceptance of new payments is irrelevant here — a callback for
+    // an existing transaction always settles.
+    if (!verifyGatewaySignature(signed, signature) ||
         merchantId !== paymentGatewayIpn.merchantId) {
       return rejected();
     }
@@ -1494,6 +1536,10 @@ export function createApp(
   // OTA-055/056/060: fake-mode switches shared by the operations
   // actions in the view and the write endpoints below. Off = the
   // action is not offered and the endpoint is a plain 404.
+  // OTA-064: deliberately NOT gated on acceptance of new payments —
+  // reconciliation and refund recording settle transactions that
+  // already exist, so they (and the derived operations actions)
+  // keep working while new transactions are paused.
   const paymentGatewayEnabled = (): boolean =>
     paymentGatewayMode === "fake" && paymentGatewayIpn !== null;
   const supportModes = () => ({
@@ -1675,10 +1721,13 @@ export function createApp(
     );
     // Shape -> signature -> merchant, all one generic rejection that
     // writes nothing (same scheme as the IPN, canonical v1).
+    // OTA-064: current OR previous secret verifies, and this stays
+    // available while new payments are not being accepted — it only
+    // ever settles a transaction that already exists.
     const parsed = parseSignedPaymentResult(req.body as unknown);
     if (!parsed) return rejected();
     const { signed, signature } = parsed;
-    if (!verifyPaymentIpnSignature(signed, signature, paymentGatewayIpn.secret) ||
+    if (!verifyGatewaySignature(signed, signature) ||
         signed.merchantId !== paymentGatewayIpn.merchantId) {
       return rejected();
     }
