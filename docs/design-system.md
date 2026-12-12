@@ -142,7 +142,11 @@ và sẽ fail nếu ai sửa token làm chữ xuống dưới 4,5:1.
   chuỗi lạ đều rơi về seed — màu trong suốt sẽ phá giả định tương phản
   của token chữ.
 - **Khi PO đổi màu thương hiệu**: `--accent-text` tự suy ra bằng
-  `color-mix` 72% nên thường vẫn đạt AA, nhưng PO/FE phải kiểm tra lại
+  `color-mix` 72% từ `--accent` lúc chạy (khai lại trên `.app` trong
+  `styles.css`, nơi `App.tsx` đặt inline `--accent` từ SystemConfig —
+  khai chỉ ở `:root` sẽ luôn trộn theo màu seed; trình duyệt cũ không
+  có `color-mix` giữ hex fallback của seed) nên thường vẫn đạt AA,
+  nhưng PO/FE phải kiểm tra lại
   tương phản của `--primary` (chữ nút/tiêu đề trên trắng và chữ trắng
   trên `--primary`) và `--accent-text` sau khi đổi — màu chính quá nhạt
   sẽ không đạt 4,5:1 dù token đúng. Test tương phản chỉ khóa màu seed.

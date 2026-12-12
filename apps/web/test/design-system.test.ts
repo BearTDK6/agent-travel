@@ -92,6 +92,18 @@ describe("OTA-009 design tokens", () => {
     }
   });
 
+  it("accent-text mix is re-declared on .app so it follows the runtime SystemConfig accent", () => {
+    // var() in a custom property resolves where it is declared: a
+    // :root-only mix always uses the seed --accent, never the inline
+    // override App.tsx sets on .app from SystemConfig (QA #145).
+    const supportsAt = css.indexOf("@supports (color: color-mix");
+    expect(supportsAt).toBeGreaterThan(css.indexOf("--accent-text: #"));
+    const block = css.slice(supportsAt, css.indexOf("\n}", supportsAt));
+    expect(block).toMatch(
+      /\.app \{\s*--accent-text: color-mix\(in srgb, var\(--accent\) 72%, black\);/);
+    expect(app).toContain('className="app" style={styleVars}');
+  });
+
   it("core components consume tokens instead of hard-coded values", () => {
     const expectations: [string, string[]][] = [
       [".card", ["var(--surface)", "var(--radius-lg)", "var(--space-5)", "var(--shadow-card)"]],

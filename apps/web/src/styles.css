@@ -31,11 +31,20 @@
   --touch-target: 44px; --control-height: 46px; --container-max: 1100px;
 }
 /* The @supports guard keeps the hex fallbacks above alive in the
-   minified build (a plain duplicate declaration gets collapsed). */
+   minified build (a plain duplicate declaration gets collapsed).
+   --accent-text is re-declared on .app because var() in a custom
+   property resolves on the element where it is declared: the :root
+   mix would always use the seed --accent, never the runtime
+   SystemConfig override App.tsx sets inline on .app. On .app the
+   mix follows the configured brand colour; engines without
+   color-mix keep the seed hex fallback above. */
 @supports (color: color-mix(in srgb, black 72%, white)) {
   :root {
     --accent-text: color-mix(in srgb, var(--accent) 72%, black);
     --warning-text: color-mix(in srgb, var(--warning) 72%, black);
+  }
+  .app {
+    --accent-text: color-mix(in srgb, var(--accent) 72%, black);
   }
 }
 * { box-sizing: border-box; }
