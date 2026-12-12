@@ -57,7 +57,7 @@ export interface Order {
   legs?: { direction: string; status: string; pnr?: string | null;
     passengerCount: number; departureAt?: string | null;
     previousDepartureAt?: string | null; scheduleChanged: boolean }[];
-  paymentBlocked?: boolean; scheduleChanged?: boolean;
+  paymentBlocked?: boolean; scheduleChanged?: boolean; priceMismatch?: boolean;
   passengers?: PassengerInput[]; contact?: ContactInput;
   offer?: Offer | null; scenario?: string; nextStep?: string; actions?: string[];
 }

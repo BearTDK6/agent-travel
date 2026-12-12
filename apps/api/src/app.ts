@@ -172,15 +172,21 @@ function quoteView(q: QuoteRecord): FlightQuote {
 function orderScheduleChanged(o: OrderRecord): boolean {
   return o.scheduleChangedAt !== null || o.legs.some((l) => l.scheduleChanged);
 }
-/** OTA-043: PARTIAL or schedule-changed orders must not be paid. */
+/** OTA-044: post-hold price mismatch flagged by the worker. */
+function orderPriceMismatch(o: OrderRecord): boolean {
+  return o.priceMismatchAt !== null;
+}
+/** OTA-043/044: PARTIAL, schedule-changed or price-mismatch orders
+ *  must not be paid. */
 function orderPaymentBlocked(o: OrderRecord): boolean {
-  return o.status === "PARTIAL" || orderScheduleChanged(o);
+  return o.status === "PARTIAL" || orderScheduleChanged(o) || orderPriceMismatch(o);
 }
 
 function orderView(o: OrderRecord): Order {
   const scheduleChanged = orderScheduleChanged(o);
+  const priceMismatch = orderPriceMismatch(o);
   const paymentBlocked = orderPaymentBlocked(o);
-  const { nextStep, actions } = orderPresentation(o.status, { scheduleChanged });
+  const { nextStep, actions } = orderPresentation(o.status, { scheduleChanged, priceMismatch });
   return {
     orderId: o.orderId,
     orderCode: o.orderCode,
@@ -207,6 +213,7 @@ function orderView(o: OrderRecord): Order {
     legs: o.legs,
     paymentBlocked,
     scheduleChanged,
+    priceMismatch,
     passengers: o.passengers,
     contact: o.contact,
     offer: o.offer,
@@ -221,8 +228,9 @@ function orderView(o: OrderRecord): Order {
  *  write actions. The owning session still gets the full orderView. */
 function lookupOrderView(o: OrderRecord): OrderLookupOrderView {
   const scheduleChanged = orderScheduleChanged(o);
+  const priceMismatch = orderPriceMismatch(o);
   const paymentBlocked = orderPaymentBlocked(o);
-  const { nextStep } = orderPresentation(o.status, { scheduleChanged });
+  const { nextStep } = orderPresentation(o.status, { scheduleChanged, priceMismatch });
   return {
     orderCode: o.orderCode,
     status: o.status,
@@ -249,6 +257,7 @@ function lookupOrderView(o: OrderRecord): OrderLookupOrderView {
     })),
     paymentBlocked,
     scheduleChanged,
+    priceMismatch,
     nextStep,
     actions: [],
   };
@@ -296,6 +305,8 @@ function supportOrderView(o: OrderRecord, assignee: string | null) {
     })),
     paymentBlocked: orderPaymentBlocked(o),
     scheduleChanged: orderScheduleChanged(o),
+    priceMismatch: orderPriceMismatch(o),
+    priceDeltaVnd: o.priceDeltaVnd,
     assignee,
     createdAt: o.createdAt,
     supportEscalatedAt: o.supportEscalatedAt,

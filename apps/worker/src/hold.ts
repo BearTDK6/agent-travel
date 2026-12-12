@@ -699,6 +699,55 @@ async function applyScheduleChanged(
   await enqueueNotification(client, input.orderId, "SCHEDULE_CHANGED", input.now);
 }
 
+/**
+ * OTA-044 (#45): record a post-hold price mismatch and stop payment.
+ * The `price_mismatch_at IS NULL` guard IS the idempotency: rowCount 1
+ * means this call first flagged the order, so only then are the event
+ * and notification written — re-applies (reconcile/retrieve/restart)
+ * change nothing and never duplicate them. Support is escalated in
+ * the same UPDATE (COALESCE keeps an earlier escalation time); the
+ * order stays HELD (the hold exists) but pay_by / payment lock are
+ * cleared so nothing can be charged at either total until staff
+ * resolve the difference with the customer. Returns true when this
+ * call flagged the mismatch.
+ */
+const MARK_PRICE_MISMATCH_SQL = `
+  UPDATE orders
+  SET price_mismatch_at = COALESCE(price_mismatch_at, $1::timestamptz),
+      support_escalated_at = COALESCE(support_escalated_at, $1::timestamptz),
+      pay_by = NULL,
+      payment_lock_expires_at = NULL,
+      updated_at = $1::timestamptz
+  WHERE id = $2 AND price_mismatch_at IS NULL`;
+
+/** OTA-044: a confirmed total that differs from the accepted total —
+ *  either direction. Null (no confirmed price) and 0 are not a mismatch. */
+export function isPriceMismatch(priceDeltaVnd: number | null | undefined): boolean {
+  return priceDeltaVnd != null && priceDeltaVnd !== 0;
+}
+
+export async function applyPriceMismatch(
+  client: DbClient,
+  input: {
+    now: Date; orderId: string; commandId: string;
+    scenario: string | null; priceDeltaVnd: number;
+  },
+): Promise<boolean> {
+  const marked = await client.query(MARK_PRICE_MISMATCH_SQL, [input.now, input.orderId]);
+  if (marked.rowCount !== 1) return false;
+  await client.query(INSERT_EVENT_SQL, [
+    input.orderId,
+    "PRICE_MISMATCH_AFTER_HOLD",
+    JSON.stringify({
+      commandId: input.commandId,
+      scenario: input.scenario,
+      priceDeltaVnd: input.priceDeltaVnd,
+    }),
+  ]);
+  await enqueueNotification(client, input.orderId, "PRICE_MISMATCH", input.now);
+  return true;
+}
+
 // COALESCE keeps an already-issued hold_code/hold_until/pnr stable when a
 // reconcile re-runs over an order that was in fact held before the crash.
 const MARK_ORDER_BOOKED_SQL = `
@@ -755,7 +804,7 @@ const CLAIM_RETRIEVE_SQL = `
 
 const SELECT_RETRIEVE_ORDER_SQL = `
   SELECT o.id, o.status, o.scenario, o.total_price_vnd, o.service_fee_vnd,
-         o.retrieve_version, o.schedule_changed_at,
+         o.retrieve_version, o.schedule_changed_at, o.price_delta_vnd, o.price_mismatch_at,
          (SELECT count(*) FROM order_passengers WHERE order_id = o.id) AS passenger_count,
          o.offer->>'departureAt' AS departure_at,
          h.id AS command_id, h.client_ref,
@@ -863,6 +912,10 @@ interface RetrieveOrderRow {
   passenger_count?: number | string;
   departure_at?: string | null;
   schedule_changed_at?: Date | string | null;
+  /** OTA-044: stored delta + mismatch flag, so a retrieve can flag a
+   *  legacy HELD order whose delta was recorded before OTA-044. */
+  price_delta_vnd?: number | string | null;
+  price_mismatch_at?: Date | string | null;
 }
 
 /**
@@ -923,6 +976,20 @@ async function processRetrieve(client: DbClient, now: Date): Promise<ProcessOutc
   if (!order.command_id || !order.client_ref || order.status === "DRAFT" || order.status === "PENDING") {
     await done("NOT_READY", null, "Chưa có kết quả giữ chỗ để đọc lại.");
     return { action: "retrieve-skipped", retrieveId: req.id, orderId: req.order_id, scenario: order.scenario };
+  }
+  // OTA-044: an order already HELD with a recorded non-zero delta but
+  // no mismatch flag (held before OTA-044 shipped) is flagged here,
+  // independent of the retrieve version guard below — the version may
+  // already be current, and payment must still stop. Idempotent: the
+  // helper no-ops once price_mismatch_at is set.
+  const storedPriceDeltaVnd = order.price_delta_vnd === null || order.price_delta_vnd === undefined
+    ? null
+    : Number(order.price_delta_vnd);
+  if (order.status === "HELD" && !order.price_mismatch_at && isPriceMismatch(storedPriceDeltaVnd)) {
+    await applyPriceMismatch(client, {
+      now, orderId: order.id, commandId: order.command_id,
+      scenario: order.scenario, priceDeltaVnd: storedPriceDeltaVnd as number,
+    });
   }
   // Provider-side version of this booking: the hold command's updated_at
   // is the last time the provider state changed (claim/outcome). A real
@@ -1029,6 +1096,26 @@ async function processRetrieve(client: DbClient, now: Date): Promise<ProcessOutc
       await applyScheduleChanged(client, {
         now, orderId: order.id, commandId: order.command_id, scenario: order.scenario,
       });
+    }
+    if (isPriceMismatch(provider.priceDeltaVnd)) {
+      // OTA-044: confirmed total differs from the accepted total —
+      // stop payment, escalate to support (idempotent on re-apply).
+      await applyPriceMismatch(client, {
+        now, orderId: order.id, commandId: order.command_id,
+        scenario: order.scenario, priceDeltaVnd: provider.priceDeltaVnd as number,
+      });
+    }
+    if (paymentBlockedFor("HELD", provider.legs) ||
+        isPriceMismatch(provider.priceDeltaVnd) ||
+        isPriceMismatch(storedPriceDeltaVnd)) {
+      // OTA-044: APPLY_RETRIEVED_SQL COALESCEs pay_by / payment lock
+      // back in; when payment is blocked (schedule change or price
+      // mismatch, including a legacy flag set above before the apply)
+      // clear them again so a re-retrieve never resurrects a deadline.
+      await client.query(
+        "UPDATE orders SET pay_by = NULL, payment_lock_expires_at = NULL, updated_at = $1::timestamptz WHERE id = $2",
+        [now, order.id],
+      );
     }
     await done(
       "APPLIED",
@@ -1342,12 +1429,23 @@ export async function processOnce(db: Db, now: Date = new Date()): Promise<Proce
         "Đối soát theo mã tham chiếu: hãng đã giữ chỗ.",
       ]);
       await upsertLegs(client, cmd.order_id, lookup.legs, pricing, now);
-      if (paymentBlockedFor(aggregateLegStatus(lookup.legs), lookup.legs)) {
+      const lookupScheduleChanged =
+        paymentBlockedFor(aggregateLegStatus(lookup.legs), lookup.legs);
+      if (lookupScheduleChanged) {
         // OTA-043: departure moved — stop payment, no held/reminder.
         await applyScheduleChanged(client, {
           now, orderId: cmd.order_id, commandId: cmd.id, scenario: cmd.scenario,
         });
-      } else {
+      }
+      if (isPriceMismatch(priceDeltaVnd)) {
+        // OTA-044: post-hold price mismatch — stop payment, support
+        // owns it, no held/reminder (both flags may apply together).
+        await applyPriceMismatch(client, {
+          now, orderId: cmd.order_id, commandId: cmd.id,
+          scenario: cmd.scenario, priceDeltaVnd,
+        });
+      }
+      if (!lookupScheduleChanged && !isPriceMismatch(priceDeltaVnd)) {
         // OTA-041: held notice + expiry reminder, same transaction.
         await enqueueNotification(client, cmd.order_id, "ORDER_HELD", now);
         await enqueueNotification(client, cmd.order_id, "HOLD_EXPIRY_REMINDER", now);
@@ -1517,12 +1615,23 @@ export async function processOnce(db: Db, now: Date = new Date()): Promise<Proce
       "Hãng xác nhận giữ chỗ.",
     ]);
     await upsertLegs(client, cmd.order_id, confirm.legs, pricing, now);
-    if (paymentBlockedFor(aggregateLegStatus(confirm.legs), confirm.legs)) {
+    const confirmScheduleChanged =
+      paymentBlockedFor(aggregateLegStatus(confirm.legs), confirm.legs);
+    if (confirmScheduleChanged) {
       // OTA-043: departure moved — stop payment, no held/reminder.
       await applyScheduleChanged(client, {
         now, orderId: cmd.order_id, commandId: cmd.id, scenario: cmd.scenario,
       });
-    } else {
+    }
+    if (isPriceMismatch(confirm.priceDeltaVnd)) {
+      // OTA-044: post-hold price mismatch — stop payment, support
+      // owns it, no held/reminder (both flags may apply together).
+      await applyPriceMismatch(client, {
+        now, orderId: cmd.order_id, commandId: cmd.id,
+        scenario: cmd.scenario, priceDeltaVnd: confirm.priceDeltaVnd as number,
+      });
+    }
+    if (!confirmScheduleChanged && !isPriceMismatch(confirm.priceDeltaVnd)) {
       // OTA-041: held notice + expiry reminder, same transaction.
       await enqueueNotification(client, cmd.order_id, "ORDER_HELD", now);
       await enqueueNotification(client, cmd.order_id, "HOLD_EXPIRY_REMINDER", now);

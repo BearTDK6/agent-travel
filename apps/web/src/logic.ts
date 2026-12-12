@@ -357,6 +357,8 @@ export function orderTrackingView(order: {
   /** OTA-043: payment stopped (partial trip / schedule change). */
   paymentBlocked?: boolean;
   scheduleChanged?: boolean;
+  /** OTA-044: post-hold price mismatch — payment stopped, support owns it. */
+  priceMismatch?: boolean;
 }): OrderTrackingView {
   const base = { showPayment: false, shouldPoll: false, doNotRebook: false, missingConfirmation: [] as string[] };
   switch (order.status) {
@@ -369,8 +371,8 @@ export function orderTrackingView(order: {
       // never re-book; polling will not resolve it quickly.
       return { ...base, category: "partial", doNotRebook: true };
     case "HELD": {
-      if (order.paymentBlocked || order.scheduleChanged) {
-        // OTA-043: departure moved — hide payment until accepted.
+      if (order.paymentBlocked || order.scheduleChanged || order.priceMismatch) {
+        // OTA-043/044: departure moved / price mismatch — hide payment.
         return { ...base, category: "partial", doNotRebook: true };
       }
       const missing: string[] = [];

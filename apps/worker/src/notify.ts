@@ -41,7 +41,9 @@ export type NotificationKind =
   /** OTA-043: one direction held, the other refused — payment stopped. */
   | "ORDER_PARTIAL"
   /** OTA-043: provider moved the departure — payment stopped. */
-  | "SCHEDULE_CHANGED";
+  | "SCHEDULE_CHANGED"
+  /** OTA-044: confirmed total after hold != accepted — payment stopped. */
+  | "PRICE_MISMATCH";
 
 /** Reminder goes out this long before hold_until. */
 export const REMINDER_LEAD_MS = 30 * 60 * 1000;
@@ -226,6 +228,16 @@ export function renderNotification(
           sign,
         ].join("\n"),
       };
+    case "PRICE_MISMATCH":
+      return {
+        subject: `[${brand.brandName}] Giá xác nhận của đơn ${payload.maskedOrderCode} có thay đổi`,
+        body: [
+          `Tổng tiền hãng xác nhận cho đơn ${payload.maskedOrderCode}${route}${depart} khác với tổng tiền bạn đã đồng ý.`,
+          "Vui lòng chưa thanh toán và không đặt lại — bộ phận hỗ trợ đang kiểm tra chênh lệch và sẽ liên hệ với bạn trước khi thu tiền.",
+          support,
+          sign,
+        ].join("\n"),
+      };
     case "ORDER_EXPIRED":
       return {
         subject: `[${brand.brandName}] Đơn ${payload.maskedOrderCode} đã hết hạn giữ chỗ`,
@@ -334,7 +346,7 @@ export async function enqueueDueReminders(db: Db, now: Date = new Date()): Promi
     await client.query("BEGIN");
     const { rows } = await client.query<{ id: string }>(
       `SELECT id FROM orders
-       WHERE status = 'HELD' AND schedule_changed_at IS NULL AND hold_until IS NOT NULL
+       WHERE status = 'HELD' AND schedule_changed_at IS NULL AND price_mismatch_at IS NULL AND hold_until IS NOT NULL
          AND hold_until > $1::timestamptz
          AND hold_until <= $2::timestamptz
        ORDER BY hold_until ASC LIMIT 20`,
@@ -377,11 +389,13 @@ interface NotificationRow {
   order_status: string;
   hold_until: string | Date | null;
   schedule_changed_at: string | Date | null;
+  /** OTA-044: post-hold price mismatch flag (send-time guard). */
+  price_mismatch_at: string | Date | null;
 }
 
 const CLAIM_NOTIFICATION_SQL = `
   SELECT n.id, n.order_id, n.kind, n.channel, n.destination_encrypted,
-         n.payload, n.attempts, o.status AS order_status, o.hold_until, o.schedule_changed_at
+         n.payload, n.attempts, o.status AS order_status, o.hold_until, o.schedule_changed_at, o.price_mismatch_at
   FROM notification_outbox n
   JOIN orders o ON o.id = n.order_id
   WHERE n.status = 'PENDING'
@@ -403,19 +417,26 @@ export function skipReason(
   holdUntil: Date | null,
   now: Date,
   scheduleChangedAt: Date | null = null,
+  priceMismatchAt: Date | null = null,
 ): string | null {
   switch (kind) {
     case "ORDER_HELD":
       // OTA-043: a schedule-changed hold gets SCHEDULE_CHANGED instead.
       if (scheduleChangedAt) return "schedule changed, payment stopped";
+      // OTA-044: a price-mismatch hold gets PRICE_MISMATCH instead.
+      if (priceMismatchAt) return "price mismatch after hold, payment stopped";
       return orderStatus === "HELD" ? null : `order is ${orderStatus}, no longer HELD`;
     case "ORDER_PARTIAL":
       return orderStatus === "PARTIAL" ? null : `order is ${orderStatus}, not PARTIAL`;
     case "SCHEDULE_CHANGED":
       if (orderStatus !== "HELD") return `order is ${orderStatus}, not HELD`;
       return scheduleChangedAt ? null : "no schedule change recorded";
+    case "PRICE_MISMATCH":
+      if (orderStatus !== "HELD") return `order is ${orderStatus}, not HELD`;
+      return priceMismatchAt ? null : "no price mismatch recorded";
     case "HOLD_EXPIRY_REMINDER":
       if (scheduleChangedAt) return "schedule changed, payment stopped";
+      if (priceMismatchAt) return "price mismatch after hold, payment stopped";
       if (orderStatus !== "HELD") return `order is ${orderStatus}, not HELD`;
       if (!holdUntil || holdUntil.getTime() <= now.getTime()) return "hold deadline passed";
       return null;
@@ -460,7 +481,8 @@ export async function processNotificationOnce(
     const row = rows[0];
     const holdUntil = row.hold_until ? new Date(row.hold_until) : null;
     const reason = skipReason(row.kind, row.order_status, holdUntil, now,
-      row.schedule_changed_at ? new Date(row.schedule_changed_at) : null);
+      row.schedule_changed_at ? new Date(row.schedule_changed_at) : null,
+      row.price_mismatch_at ? new Date(row.price_mismatch_at) : null);
     if (reason) {
       await client.query(
         `UPDATE notification_outbox

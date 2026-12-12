@@ -277,8 +277,17 @@ function stableStringify(value: unknown): string {
 
 export function orderPresentation(
   status: OrderStatus,
-  opts: { scheduleChanged?: boolean } = {},
+  opts: { scheduleChanged?: boolean; priceMismatch?: boolean } = {},
 ): { nextStep: string; actions: string[] } {
+  // OTA-044: a held order whose confirmed total differs from the
+  // accepted total is NOT payable at either price — support resolves
+  // the difference with the customer first (TC-12/TC-24).
+  if (status === "HELD" && opts.priceMismatch) {
+    return {
+      nextStep: "Tổng tiền hãng xác nhận khác với tổng tiền bạn đã đồng ý. Vui lòng chưa thanh toán và không đặt lại — bộ phận hỗ trợ đang kiểm tra chênh lệch và sẽ liên hệ với bạn.",
+      actions: ["CONTACT_SUPPORT"],
+    };
+  }
   // OTA-043: a held order whose departure moved is NOT payable until
   // the customer accepts the new time — support owns the conversation.
   if (status === "HELD" && opts.scheduleChanged) {

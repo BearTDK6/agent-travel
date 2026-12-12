@@ -146,6 +146,9 @@ export interface OrderRecord {
   legs: OrderLeg[];
   /** OTA-043: when the provider moved a departure (worker-owned). */
   scheduleChangedAt: string | null;
+  /** OTA-044: when a post-hold price mismatch was flagged (worker-owned);
+   *  non-null blocks payment until support resolves it. */
+  priceMismatchAt: string | null;
 }
 
 /**
@@ -597,6 +600,7 @@ export class InMemoryStore implements Store {
         reason: null,
       }],
       scheduleChangedAt: null,
+      priceMismatchAt: null,
     };
     this.orders.set(order.orderId, order);
     this.idempotency.set(idemKey, { hash: input.payloadHash, resourceId: order.orderId });
@@ -1080,6 +1084,7 @@ export class PgStore implements Store {
       supportEscalatedAt: iso(r.support_escalated_at),
       legs,
       scheduleChangedAt,
+      priceMismatchAt: iso(r.price_mismatch_at),
     };
   }
 

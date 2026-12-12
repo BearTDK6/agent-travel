@@ -370,6 +370,13 @@ CREATE TABLE IF NOT EXISTS order_pnrs (
 -- Non-NULL blocks payment (pay_by / payment lock cleared by worker)
 -- until support resolves the change with the customer.
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS schedule_changed_at TIMESTAMPTZ;
+-- OTA-044 (#45): when the provider-confirmed total after a hold first
+-- differed from the accepted total (price_delta_vnd <> 0). Non-NULL
+-- blocks payment (pay_by / payment lock cleared, support escalated by
+-- the worker) until staff resolve the difference with the customer —
+-- a post-hold price move is never silently charged. See
+-- docs/price-mismatch.md.
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS price_mismatch_at TIMESTAMPTZ;
 `;
 
 export async function runMigrations(pool: Pool): Promise<void> {

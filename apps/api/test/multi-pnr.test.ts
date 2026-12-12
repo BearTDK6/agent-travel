@@ -89,6 +89,7 @@ describe("order view legs (OTA-043)", () => {
     expect(order.scenario).toBe("partial-return-failed");
     expect(order.paymentBlocked).toBe(false);
     expect(order.scheduleChanged).toBe(false);
+    expect(order.priceMismatch).toBe(false);
     expect(order.legs).toEqual([{
       direction: "outbound", status: "PENDING", pnr: null, passengerCount: 1,
       departureAt: order.offer.departureAt, previousDepartureAt: null,
@@ -139,5 +140,33 @@ describe("order view legs (OTA-043)", () => {
     expect(view.body.paymentBlocked).toBe(true);
     expect(view.body.payBy).toBeNull();
     expect(view.body.actions).toEqual(["CONTACT_SUPPORT"]);
+  });
+});
+
+describe("OTA-044 post-hold price mismatch presentation", () => {
+  it("HELD + priceMismatch overrides the payable wording", () => {
+    const p = orderPresentation("HELD", { priceMismatch: true });
+    expect(p.actions).toEqual(["CONTACT_SUPPORT"]);
+    expect(p.nextStep).toContain("chưa thanh toán");
+    expect(p.nextStep).toContain("khác với tổng tiền bạn đã đồng ý");
+  });
+
+  it("HELD + price mismatch: priceMismatch, paymentBlocked, payBy null", async () => {
+    const { client, order } = await createOrder("success");
+    const record = await store.getOrder(order.orderId, client.sessionId);
+    // Simulate the worker's OTA-044 outcome on the stored record.
+    record!.status = "HELD";
+    record!.holdUntil = new Date(Date.now() + 3600_000).toISOString();
+    record!.payBy = null;
+    record!.priceDeltaVnd = 116_000;
+    record!.priceMismatchAt = new Date().toISOString();
+    record!.supportEscalatedAt = record!.priceMismatchAt;
+    const view = await client.call("GET", `/api/v1/orders/${order.orderId}`);
+    expect(view.status).toBe(200);
+    expect(view.body.priceMismatch).toBe(true);
+    expect(view.body.paymentBlocked).toBe(true);
+    expect(view.body.payBy).toBeNull();
+    expect(view.body.actions).toEqual(["CONTACT_SUPPORT"]);
+    expect(view.body.nextStep).toContain("chưa thanh toán");
   });
 });

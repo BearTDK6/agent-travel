@@ -289,6 +289,10 @@ export interface Order {
   paymentBlocked: boolean;
   /** OTA-043: the provider moved a departure time (see legs). */
   scheduleChanged: boolean;
+  /** OTA-044: the provider-confirmed total after the hold differs from
+   *  the accepted total (priceDeltaVnd <> 0) — payment is blocked and
+   *  support resolves the difference; never silently charged. */
+  priceMismatch: boolean;
   nextStep: string;
   actions: string[];
 }
@@ -390,6 +394,8 @@ export interface OrderLookupOrderView {
   }[];
   paymentBlocked: boolean;
   scheduleChanged: boolean;
+  /** OTA-044: mirrors Order.priceMismatch. */
+  priceMismatch: boolean;
   nextStep: string;
   actions: string[];
 }

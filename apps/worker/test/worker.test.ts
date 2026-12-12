@@ -4,8 +4,10 @@ import { backoffDelayMs, workerStatus } from "../src/index.js";
 import {
   HOLD_DURATION_MS,
   MAX_RECONCILE_ATTEMPTS,
+  applyPriceMismatch,
   confirmHold,
   holdCodeFor,
+  isPriceMismatch,
   lookupByReference,
   reconcileBackoffMs,
   pnrFor,
@@ -55,6 +57,8 @@ interface FakeOrder {
   updated_at: Date;
   /** OTA-043: schedule change + leg upsert inputs + notify facts. */
   schedule_changed_at: Date | null;
+  /** OTA-044: post-hold price mismatch flag. */
+  price_mismatch_at: Date | null;
   passenger_count: number;
   departure_at: string;
   order_code: string;
@@ -269,6 +273,8 @@ class FakeDb implements Db {
           passenger_count: order.passenger_count,
           departure_at: order.departure_at,
           schedule_changed_at: order.schedule_changed_at,
+          price_delta_vnd: order.price_delta_vnd,
+          price_mismatch_at: order.price_mismatch_at,
         }],
         rowCount: 1,
       };
@@ -450,6 +456,27 @@ class FakeDb implements Db {
       order.updated_at = now;
       return { rows: [], rowCount: 1 };
     }
+    // OTA-044: price mismatch flag — IS NULL guard is the idempotency.
+    if (sql.startsWith("UPDATE orders") && sql.includes("SET price_mismatch_at")) {
+      const [now, orderId] = params as [Date, string];
+      const order = this.mustOrder(orderId);
+      if (order.price_mismatch_at !== null) return { rows: [], rowCount: 0 };
+      order.price_mismatch_at = now;
+      order.support_escalated_at = order.support_escalated_at ?? now;
+      order.pay_by = null;
+      order.payment_lock_expires_at = null;
+      order.updated_at = now;
+      return { rows: [], rowCount: 1 };
+    }
+    // OTA-044: retrieve re-clear of pay_by/lock after APPLY COALESCE.
+    if (sql.startsWith("UPDATE orders SET pay_by = NULL")) {
+      const [now, orderId] = params as [Date, string];
+      const order = this.mustOrder(orderId);
+      order.pay_by = null;
+      order.payment_lock_expires_at = null;
+      order.updated_at = now;
+      return { rows: [], rowCount: 1 };
+    }
     // OTA-043: schedule change recorded, payment stopped.
     if (sql.startsWith("UPDATE orders") && sql.includes("SET schedule_changed_at")) {
       const [now, orderId] = params as [Date, string];
@@ -596,6 +623,7 @@ function seed(
     pay_by: null,
     updated_at: T0,
     schedule_changed_at: null,
+    price_mismatch_at: null,
     passenger_count: 2,
     departure_at: "2026-12-20T06:00:00+07:00",
     order_code: "OTA123456",
@@ -792,7 +820,17 @@ describe("processOnce", () => {
     expect(order.pnr).toBe(pnrFor("client-ref-1"));
     expect(order.booked_total_price_vnd).toBe(1_616_000);
     expect(order.price_delta_vnd).toBe(116_000);
-    expect(db.events.map((e) => e.type)).toEqual(["BOOK_HELD"]);
+    // OTA-044: post-hold mismatch stops payment + escalates support;
+    // no ORDER_HELD/reminder, only the mismatch notice.
+    expect(order.price_mismatch_at?.getTime()).toBe(T0.getTime());
+    expect(order.support_escalated_at?.getTime()).toBe(T0.getTime());
+    expect(order.pay_by).toBeNull();
+    expect(order.payment_lock_expires_at).toBeNull();
+    expect(db.events.map((e) => e.type)).toEqual(["BOOK_HELD", "PRICE_MISMATCH_AFTER_HOLD"]);
+    expect(db.events[1].payload).toEqual({
+      commandId: "cmd-1", scenario: "price-change", priceDeltaVnd: 116_000,
+    });
+    expect(db.notifications.map((n) => n.kind)).toEqual(["PRICE_MISMATCH"]);
     expect(db.reconciliation).toEqual([
       {
         order_id: "order-1",
@@ -1468,5 +1506,127 @@ describe("OTA-043 multi-PNR partial + schedule change", () => {
       .toEqual(["outbound:HELD", "return:REJECTED"]);
     expect(db.reconciliation).toMatchObject([{ outcome: "PARTIAL" }]);
     expect(db.notifications.map((n) => n.kind)).toEqual(["ORDER_PARTIAL"]);
+  });
+});
+
+describe("OTA-044 post-hold price mismatch (TC-12/TC-24)", () => {
+  it("delta 0 (success): no mismatch flag, held/reminder notices as before", async () => {
+    const db = new FakeDb();
+    const { order } = seed(db);
+    expect(await processOnce(db, T0)).toMatchObject({ action: "held" });
+    expect(order.price_delta_vnd).toBe(0);
+    expect(order.price_mismatch_at).toBeNull();
+    expect(order.support_escalated_at).toBeNull();
+    expect(order.pay_by).not.toBeNull();
+    expect(db.events.map((e) => e.type)).toEqual(["BOOK_HELD"]);
+    expect(db.notifications.map((n) => n.kind)).toEqual(["ORDER_HELD", "HOLD_EXPIRY_REMINDER"]);
+  });
+
+  it("reconcile lookup finding a price-change hold flags the mismatch", async () => {
+    const db = new FakeDb();
+    const { order } = seed(db, { scenario: "price-change", status: "UNKNOWN", attempts: 1 });
+    expect(await processOnce(db, at(6_000))).toMatchObject({ action: "reconciled" });
+    expect(order.status).toBe("HELD");
+    expect(order.price_delta_vnd).toBe(116_000);
+    expect(order.price_mismatch_at?.getTime()).toBe(at(6_000).getTime());
+    expect(order.support_escalated_at).not.toBeNull();
+    expect(order.pay_by).toBeNull();
+    expect(db.events.map((e) => e.type)).toEqual(["BOOK_RECONCILED", "PRICE_MISMATCH_AFTER_HOLD"]);
+    expect(db.notifications.map((n) => n.kind)).toEqual(["PRICE_MISMATCH"]);
+  });
+
+  it("retrieve applying a price-change hold flags the mismatch", async () => {
+    const db = new FakeDb();
+    const { order } = seed(
+      db,
+      { scenario: "price-change", status: "DONE", attempts: 1, updated_at: at(1_000) },
+      { status: "UNKNOWN" },
+    );
+    seedRetrieve(db);
+    expect(await processOnce(db, at(2_000))).toMatchObject({ action: "retrieved" });
+    expect(order.status).toBe("HELD");
+    expect(order.price_mismatch_at?.getTime()).toBe(at(2_000).getTime());
+    expect(order.support_escalated_at).not.toBeNull();
+    expect(order.pay_by).toBeNull();
+    expect(order.payment_lock_expires_at).toBeNull();
+    expect(db.events.map((e) => e.type)).toEqual(["RETRIEVE_APPLIED", "PRICE_MISMATCH_AFTER_HOLD"]);
+    expect(db.notifications.map((n) => n.kind)).toEqual(["PRICE_MISMATCH"]);
+  });
+
+  it("retrieve flags a legacy HELD order with a recorded delta, idempotently", async () => {
+    const db = new FakeDb();
+    const { order } = seed(
+      db,
+      { scenario: "price-change", status: "DONE", attempts: 1, updated_at: T0 },
+      {
+        status: "HELD", price_delta_vnd: 116_000, booked_total_price_vnd: 1_616_000,
+        retrieve_version: T0.getTime(), pay_by: at(HOLD_DURATION_MS),
+        payment_lock_expires_at: at(HOLD_DURATION_MS),
+      },
+    );
+    seedRetrieve(db);
+    // Version already current (stale) — the mismatch is still flagged.
+    expect(await processOnce(db, at(2_000))).toMatchObject({ action: "retrieve-stale" });
+    expect(order.price_mismatch_at?.getTime()).toBe(at(2_000).getTime());
+    expect(order.pay_by).toBeNull();
+    expect(order.support_escalated_at).not.toBeNull();
+    expect(db.events.filter((e) => e.type === "PRICE_MISMATCH_AFTER_HOLD")).toHaveLength(1);
+    expect(db.notifications.map((n) => n.kind)).toEqual(["PRICE_MISMATCH"]);
+
+    // A second retrieve never duplicates the event/notification.
+    seedRetrieve(db, { id: "ret-2", created_at: at(3_000), updated_at: at(3_000) });
+    expect(await processOnce(db, at(4_000))).toMatchObject({ action: "retrieve-stale" });
+    expect(order.price_mismatch_at?.getTime()).toBe(at(2_000).getTime());
+    expect(db.events.filter((e) => e.type === "PRICE_MISMATCH_AFTER_HOLD")).toHaveLength(1);
+    expect(db.notifications.map((n) => n.kind)).toEqual(["PRICE_MISMATCH"]);
+  });
+
+  it("isPriceMismatch: either direction counts, 0/null do not", () => {
+    expect(isPriceMismatch(116_000)).toBe(true);
+    expect(isPriceMismatch(-50_000)).toBe(true);
+    expect(isPriceMismatch(0)).toBe(false);
+    expect(isPriceMismatch(null)).toBe(false);
+    expect(isPriceMismatch(undefined)).toBe(false);
+  });
+
+  it("applyPriceMismatch with a negative delta flags once, then no-ops", async () => {
+    const queries: { text: string; params: unknown[] }[] = [];
+    let flagged = false;
+    const client: DbClient = {
+      query: async <Row>(text: string, params: unknown[] = []): Promise<QueryResult<Row>> => {
+        queries.push({ text, params });
+        if (text.includes("SET price_mismatch_at")) {
+          if (flagged) return { rows: [], rowCount: 0 } as QueryResult<Row>;
+          flagged = true;
+          return { rows: [], rowCount: 1 } as QueryResult<Row>;
+        }
+        if (text.includes("order_code, contact, offer")) {
+          return {
+            rows: [{
+              order_code: "OTA123456", contact: { email: "enc:v1:fake" },
+              offer: { origin: "HAN", destination: "SGN", departureAt: "2026-12-20T06:00:00+07:00" },
+              total_price_vnd: 1_500_000, hold_until: null,
+            }],
+            rowCount: 1,
+          } as QueryResult<Row>;
+        }
+        return { rows: [], rowCount: 1 } as QueryResult<Row>;
+      },
+      release: () => undefined,
+    };
+    const input = {
+      now: T0, orderId: "order-1", commandId: "cmd-1",
+      scenario: "price-change", priceDeltaVnd: -50_000,
+    };
+    expect(await applyPriceMismatch(client, input)).toBe(true);
+    expect(await applyPriceMismatch(client, input)).toBe(false);
+    const events = queries.filter((q) => q.text.includes("INSERT INTO order_events"));
+    expect(events).toHaveLength(1);
+    expect(JSON.parse(events[0].params[2] as string)).toEqual({
+      commandId: "cmd-1", scenario: "price-change", priceDeltaVnd: -50_000,
+    });
+    const notices = queries.filter((q) => q.text.includes("INSERT INTO notification_outbox"));
+    expect(notices).toHaveLength(1);
+    expect(notices[0].params[2]).toBe("PRICE_MISMATCH");
   });
 });

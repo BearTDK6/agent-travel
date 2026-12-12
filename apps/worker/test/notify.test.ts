@@ -111,6 +111,22 @@ describe("reminder guard (TC-30: no reminder after expiry or once ticketed)", ()
     expect(skipReason("HOLD_EXPIRY_REMINDER", "REJECTED", future, now)).not.toBeNull();
   });
 
+  it("PRICE_MISMATCH (OTA-044) only while HELD + flagged; held/reminder suppressed", () => {
+    const flagged = new Date("2026-12-12T09:55:00Z");
+    expect(skipReason("PRICE_MISMATCH", "HELD", future, now, null, flagged)).toBeNull();
+    expect(skipReason("PRICE_MISMATCH", "HELD", future, now)).toMatch(/no price mismatch/);
+    expect(skipReason("PRICE_MISMATCH", "EXPIRED", past, now, null, flagged)).toMatch(/EXPIRED/);
+    expect(skipReason("ORDER_HELD", "HELD", future, now, null, flagged)).toMatch(/price mismatch/);
+    expect(skipReason("HOLD_EXPIRY_REMINDER", "HELD", future, now, null, flagged))
+      .toMatch(/price mismatch/);
+    const { subject, body } = renderNotification("PRICE_MISMATCH", payload, brand);
+    expect(subject).toContain("OTA•••56");
+    expect(body).toContain("chưa thanh toán");
+    expect(body).toContain("Hỗ trợ Muse");
+    expect(body).not.toContain("@");
+    expect(body).not.toMatch(/PNR|mã đặt chỗ [A-Z0-9]{6}/);
+  });
+
   it("other notices only go out while they still describe the order", () => {
     expect(skipReason("ORDER_HELD", "HELD", future, now)).toBeNull();
     expect(skipReason("ORDER_HELD", "EXPIRED", past, now)).not.toBeNull();
