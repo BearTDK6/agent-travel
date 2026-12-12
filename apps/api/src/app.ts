@@ -43,7 +43,10 @@ import {
   type PaymentCapability,
 } from "./payment-capability.js";
 import {
+  resolvePaymentGatewayIpnConfig,
   resolvePaymentGatewayMode,
+  verifyPaymentIpnSignature,
+  type PaymentGatewayIpnConfig,
   type PaymentGatewayMode,
 } from "./payment-gateway.js";
 import {
@@ -350,12 +353,21 @@ export function createApp(
     paymentCapability?: PaymentCapability;
     /** OTA-053: injectable for tests; default reads PAYMENT_GATEWAY_MODE. */
     paymentGatewayMode?: PaymentGatewayMode;
+    /** OTA-054: injectable for tests; default reads
+     *  PAYMENT_GATEWAY_MERCHANT_ID / PAYMENT_GATEWAY_SECRET. Required
+     *  (fail-fast) whenever the fake gateway is enabled. */
+    paymentGatewayIpn?: PaymentGatewayIpnConfig;
     rateLimit?: Partial<RateLimitConfig>;
   } = {},
 ): Express {
   // OTA-053: fake payment gateway is opt-in only and refused in
   // production — fail fast at startup, before serving anything.
   const paymentGatewayMode = resolvePaymentGatewayMode(options.paymentGatewayMode);
+  // OTA-054: fake mode without merchant id + IPN secret fails fast —
+  // an IPN endpoint that cannot verify signatures must never serve.
+  const paymentGatewayIpn = resolvePaymentGatewayIpnConfig(
+    paymentGatewayMode, options.paymentGatewayIpn,
+  );
   // #110: production without SESSION_SECRET must not start.
   assertSessionSecretConfigured();
   // OTA-049: per-IP abuse limits (search quota, OTP bombing/guessing).
@@ -404,6 +416,14 @@ export function createApp(
     // guest cookie, so CSRF (a cookie attack) does not apply to them.
     // req.url here is mount-relative: "/support/...".
     if (req.url === "/support" || req.url.startsWith("/support/") || req.url.startsWith("/support?")) {
+      return next();
+    }
+    // OTA-054: the payment IPN is server-to-server (gateway -> API);
+    // it has no guest cookie and authenticates by HMAC signature in
+    // the handler instead. Exact path only — nothing else under
+    // /payment-gateway/ is exempt, and with the gateway disabled the
+    // handler still answers the plain 404.
+    if (req.url === "/payment-gateway/ipn" || req.url.startsWith("/payment-gateway/ipn?")) {
       return next();
     }
     const sessionId = existingSessionId(req);
@@ -870,6 +890,84 @@ export function createApp(
       String(req.params.orderId), sessionId, new Date().toISOString(),
     );
     res.status(reused ? 200 : 201).json({ ...transaction, reused });
+  }));
+
+  // OTA-054 (#55): fake-gateway IPN — see docs/payment-ipn.md.
+  // Server-to-server: no session/CSRF (exempted above), the HMAC
+  // signature is the authentication. Disabled by default: the same
+  // plain 404 as an unknown route. Every verification failure —
+  // malformed/missing fields, wrong merchant, bad signature, unknown
+  // transaction, amount/currency mismatch, expired — answers ONE
+  // generic 400 and writes nothing, so probing learns nothing about
+  // which transactions exist or what they hold; a conflicting result
+  // on a terminal transaction (only reachable with a valid signature)
+  // answers a generic 409 and never flips the recorded result. The
+  // signature and secret are never logged. A verified result is
+  // recorded on the transaction + one order event only: no ticketing
+  // (OTA-056), no query/refund (OTA-055), order status untouched.
+  app.post("/api/v1/payment-gateway/ipn", wrap(async (req, res) => {
+    if (paymentGatewayMode !== "fake" || !paymentGatewayIpn) {
+      return fail(res, 404, "NOT_FOUND", "Đường dẫn không tồn tại.");
+    }
+    const rejected = () => fail(
+      res, 400, "PAYMENT_IPN_REJECTED",
+      "Thông báo thanh toán không hợp lệ.",
+    );
+    const body = req.body as unknown;
+    if (!isRecord(body)) return rejected();
+    const { merchantId, paymentTransactionId, gatewayTransactionId,
+      amountVnd, currency, status, signature } = body;
+    // Shape first, all under the same generic rejection. Ids exclude
+    // whitespace/control characters so the signed canonical string
+    // (newline-joined, payment-gateway.ts) stays unambiguous.
+    const idLike = (v: unknown): v is string =>
+      typeof v === "string" && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(v);
+    if (!idLike(merchantId) || !idLike(gatewayTransactionId) ||
+        typeof paymentTransactionId !== "string" ||
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+          .test(paymentTransactionId) ||
+        typeof amountVnd !== "number" || !Number.isSafeInteger(amountVnd) ||
+        amountVnd <= 0 ||
+        typeof currency !== "string" || !/^[A-Z]{3}$/.test(currency) ||
+        (status !== "PAID" && status !== "FAILED") ||
+        typeof signature !== "string") {
+      return rejected();
+    }
+    // Signature before merchant/store checks: an unsigned or forged
+    // callback learns nothing, not even whether the merchant matches.
+    const signed = {
+      merchantId, paymentTransactionId, gatewayTransactionId,
+      amountVnd, currency,
+      // Narrowed by the shape check above.
+      status: status as "PAID" | "FAILED",
+    };
+    if (!verifyPaymentIpnSignature(signed, signature, paymentGatewayIpn.secret) ||
+        merchantId !== paymentGatewayIpn.merchantId) {
+      return rejected();
+    }
+    const { outcome } = await store.applyPaymentIpn({
+      paymentTransactionId,
+      gatewayTransactionId,
+      amountVnd,
+      currency,
+      status: signed.status,
+      nowIso: new Date().toISOString(),
+    });
+    if (outcome === "REJECTED") return rejected();
+    if (outcome === "CONFLICT") {
+      return fail(
+        res, 409, "PAYMENT_IPN_CONFLICT",
+        "Kết quả thanh toán đã được ghi nhận trước đó.",
+      );
+    }
+    // APPLIED (first time) or DUPLICATE (exact repeat): acknowledge
+    // either way so the gateway stops retrying; only APPLIED wrote.
+    res.status(200).json({
+      received: true,
+      paymentTransactionId,
+      status: signed.status,
+      duplicate: outcome === "DUPLICATE",
+    });
   }));
 
 

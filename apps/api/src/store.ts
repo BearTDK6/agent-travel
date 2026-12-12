@@ -236,7 +236,13 @@ export type OrderEventType =
   /** OTA-053: a (fake-gateway) payment transaction was opened for the
    *  order. Written only on creation — reusing the OPEN transaction
    *  from a second tab/retry adds no event. */
-  | "PAYMENT_TRANSACTION_CREATED";
+  | "PAYMENT_TRANSACTION_CREATED"
+  /** OTA-054: a signature-verified IPN recorded the payment result.
+   *  Written exactly once, with the OPEN -> PAID/FAILED transition;
+   *  duplicate/conflicting/rejected callbacks add no event. Recording
+   *  the result never tickets the order (OTA-056). */
+  | "PAYMENT_TRANSACTION_PAID"
+  | "PAYMENT_TRANSACTION_FAILED";
 export interface OrderEvent {
   seq: number;
   orderId: string;
@@ -393,11 +399,48 @@ export interface PaymentTransactionRecord {
   redirectUrl: string;
   expiresAt: string;
   createdAt: string;
+  /** OTA-054: gateway reference from the verified IPN, else null. */
+  gatewayTransactionId: string | null;
+  /** OTA-054: when the verified IPN result was recorded, else null. */
+  resultAt: string | null;
 }
 export interface CreatePaymentTransactionResult {
   transaction: PaymentTransactionRecord;
   /** True when the existing OPEN transaction was returned unchanged. */
   reused: boolean;
+}
+
+/**
+ * OTA-054 (#55): one signature-verified IPN result to apply. The API
+ * layer has already checked the merchant id and the HMAC signature;
+ * the store re-checks everything that depends on stored state (the
+ * transaction exists, amount/currency match the server snapshot, it
+ * is still OPEN and unexpired) under the row lock, so concurrent or
+ * repeated callbacks cannot double-apply.
+ */
+export interface ApplyPaymentIpnInput {
+  paymentTransactionId: string;
+  gatewayTransactionId: string;
+  amountVnd: number;
+  currency: string;
+  status: "PAID" | "FAILED";
+  nowIso: string;
+}
+export type ApplyPaymentIpnOutcome =
+  /** First valid callback: OPEN -> PAID/FAILED + one event. */
+  | "APPLIED"
+  /** Exact repeat of the applied callback: no write, no event. */
+  | "DUPLICATE"
+  /** Terminal transaction, different result/reference: never flips. */
+  | "CONFLICT"
+  /** Unknown / amount or currency mismatch / expired / EXPIRED /
+   *  gateway reference already used elsewhere: no write at all. */
+  | "REJECTED";
+export interface ApplyPaymentIpnResult {
+  outcome: ApplyPaymentIpnOutcome;
+  /** The transaction after the call; null only when it does not exist
+   *  (the API answers every REJECTED the same generic way either way). */
+  transaction: PaymentTransactionRecord | null;
 }
 
 /** Order is not HELD yet (or no longer) — nothing payable exists. */
@@ -467,6 +510,55 @@ function paymentTransactionExpiresAt(input: {
       deadlineMs - PAYMENT_SAFETY_BUFFER_MS,
     ),
   ).toISOString();
+}
+
+/**
+ * OTA-054 IPN decision, shared verbatim by both stores. Order matters:
+ * amount/currency are checked against the server snapshot first (a
+ * callback for the wrong amount is rejected even as a "repeat"), then
+ * terminal states answer DUPLICATE only for the exact applied callback
+ * (same result + same gateway reference — a repeat arriving after the
+ * original expiry is still a duplicate, not an error) and CONFLICT for
+ * anything else, so a late FAILED can never flip a PAID transaction
+ * (or vice versa). Only a still-OPEN, unexpired transaction whose
+ * gateway reference is not already recorded on another transaction
+ * may be APPLIED. Every non-APPLIED outcome writes nothing — in
+ * particular an OPEN-but-expired transaction is left for the OTA-053
+ * sweep to mark EXPIRED, never mutated by a rejected callback.
+ */
+function paymentIpnDecision(
+  tx: Pick<PaymentTransactionRecord,
+    "amountVnd" | "currency" | "status" | "expiresAt" | "gatewayTransactionId">,
+  input: ApplyPaymentIpnInput,
+  gatewayReferenceUsedElsewhere: boolean,
+): ApplyPaymentIpnOutcome {
+  if (input.amountVnd !== tx.amountVnd || input.currency !== tx.currency) {
+    return "REJECTED";
+  }
+  if (tx.status === "PAID" || tx.status === "FAILED") {
+    return tx.status === input.status &&
+      tx.gatewayTransactionId === input.gatewayTransactionId
+      ? "DUPLICATE"
+      : "CONFLICT";
+  }
+  if (tx.status !== "OPEN") return "REJECTED"; // EXPIRED
+  if (tx.expiresAt <= input.nowIso) return "REJECTED";
+  if (gatewayReferenceUsedElsewhere) return "REJECTED";
+  return "APPLIED";
+}
+
+/** OTA-054 event payload: ids + amount only — no signature, no PII. */
+function paymentIpnEventPayload(
+  tx: PaymentTransactionRecord, input: ApplyPaymentIpnInput,
+): Record<string, unknown> {
+  return {
+    paymentTransactionId: tx.paymentTransactionId,
+    gatewayTransactionId: input.gatewayTransactionId,
+    amountVnd: tx.amountVnd,
+    currency: tx.currency,
+    gateway: tx.gateway,
+    status: input.status,
+  };
 }
 
 export interface Store {
@@ -579,6 +671,17 @@ export interface Store {
   createOrReusePaymentTransaction(
     orderId: string, sessionId: string, nowIso: string,
   ): Promise<CreatePaymentTransactionResult>;
+  /** OTA-054: apply one signature-verified IPN result (merchant +
+   *  signature already checked by the API). Atomically: the first
+   *  valid callback for an OPEN, unexpired transaction whose amount/
+   *  currency match the snapshot moves it to PAID/FAILED and writes
+   *  exactly one PAYMENT_TRANSACTION_PAID/FAILED order event in the
+   *  same unit of work; exact repeats are DUPLICATE (no write),
+   *  conflicting results on a terminal transaction are CONFLICT (never
+   *  flips), and unknown/mismatched/expired callbacks are REJECTED
+   *  (no write). The order status is never changed here — ticketing
+   *  after payment is OTA-056. */
+  applyPaymentIpn(input: ApplyPaymentIpnInput): Promise<ApplyPaymentIpnResult>;
   close(): Promise<void>;
 }
 
@@ -1020,6 +1123,8 @@ export class InMemoryStore implements Store {
       redirectUrl: fakeGatewayRedirectUrl(paymentTransactionId),
       expiresAt,
       createdAt: nowIso,
+      gatewayTransactionId: null,
+      resultAt: null,
     };
     this.paymentTransactions.push(transaction);
     // OTA-029 pattern: event in the same unit of work, creation only,
@@ -1032,6 +1137,35 @@ export class InMemoryStore implements Store {
       expiresAt: transaction.expiresAt,
     });
     return { transaction: { ...transaction }, reused: false };
+  }
+  async applyPaymentIpn(input: ApplyPaymentIpnInput): Promise<ApplyPaymentIpnResult> {
+    // No awaits in this body: find-decide-apply is atomic in-process,
+    // mirroring the Postgres row lock — concurrent duplicate callbacks
+    // still apply exactly once.
+    const tx = this.paymentTransactions.find(
+      (t) => t.paymentTransactionId === input.paymentTransactionId,
+    );
+    if (!tx) return { outcome: "REJECTED", transaction: null };
+    const outcome = paymentIpnDecision(
+      tx,
+      input,
+      this.paymentTransactions.some(
+        (t) => t.paymentTransactionId !== tx.paymentTransactionId &&
+          t.gatewayTransactionId === input.gatewayTransactionId,
+      ),
+    );
+    if (outcome !== "APPLIED") return { outcome, transaction: { ...tx } };
+    tx.status = input.status;
+    tx.gatewayTransactionId = input.gatewayTransactionId;
+    tx.resultAt = input.nowIso;
+    // OTA-029 pattern: the result event in the same unit of work,
+    // exactly once; the order itself is untouched (OTA-056 tickets).
+    this.recordEvent(
+      tx.orderId,
+      input.status === "PAID" ? "PAYMENT_TRANSACTION_PAID" : "PAYMENT_TRANSACTION_FAILED",
+      paymentIpnEventPayload(tx, input),
+    );
+    return { outcome, transaction: { ...tx } };
   }
   /** OTA-053 test helper: stored transactions for one order (copies). */
   paymentTransactionsFor(orderId: string): PaymentTransactionRecord[] {
@@ -1105,8 +1239,20 @@ function mapPaymentTransaction(r: Row): PaymentTransactionRecord {
     redirectUrl: String(r.redirect_url),
     expiresAt: iso(r.expires_at) as string,
     createdAt: iso(r.created_at) as string,
+    // OTA-054 columns; null until a verified IPN result is recorded
+    // (and on rows written before the columns existed).
+    gatewayTransactionId:
+      r.gateway_transaction_id === null || r.gateway_transaction_id === undefined
+        ? null
+        : String(r.gateway_transaction_id),
+    resultAt: iso(r.result_at),
   };
 }
+
+/** OTA-054: payment_transactions columns mapPaymentTransaction reads. */
+const PAYMENT_TRANSACTION_COLUMNS =
+  "id, order_id, amount_vnd, currency, status, gateway, redirect_url, " +
+  "expires_at, created_at, gateway_transaction_id, result_at";
 
 export class PgStore implements Store {
   constructor(private pool: Pool) {}
@@ -1875,8 +2021,7 @@ export class PgStore implements Store {
         [orderId, nowIso],
       );
       const open = await client.query(
-        `SELECT id, order_id, amount_vnd, currency, status, gateway,
-                redirect_url, expires_at, created_at
+        `SELECT ${PAYMENT_TRANSACTION_COLUMNS}
          FROM payment_transactions
          WHERE order_id = $1 AND status = 'OPEN'`,
         [orderId],
@@ -1894,8 +2039,7 @@ export class PgStore implements Store {
            (id, order_id, amount_vnd, currency, status, gateway,
             redirect_url, expires_at, created_at, updated_at)
          VALUES ($1,$2,$3,'VND','OPEN','fake',$4,$5,$6,$6)
-         RETURNING id, order_id, amount_vnd, currency, status, gateway,
-                   redirect_url, expires_at, created_at`,
+         RETURNING ${PAYMENT_TRANSACTION_COLUMNS}`,
         [
           paymentTransactionId,
           orderId,
@@ -1924,6 +2068,75 @@ export class PgStore implements Store {
         transaction: mapPaymentTransaction(inserted.rows[0] as Row),
         reused: false,
       };
+    } catch (e) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw e;
+    } finally {
+      client.release();
+    }
+  }
+  async applyPaymentIpn(input: ApplyPaymentIpnInput): Promise<ApplyPaymentIpnResult> {
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      // Lock the transaction row: concurrent duplicate/conflicting
+      // callbacks serialise here, so exactly one of them can apply.
+      // The partial unique index on gateway_transaction_id (schema.ts)
+      // is the backstop against one gateway reference landing twice.
+      const locked = await client.query(
+        `SELECT ${PAYMENT_TRANSACTION_COLUMNS}
+         FROM payment_transactions WHERE id = $1 FOR UPDATE`,
+        [input.paymentTransactionId],
+      );
+      if (!locked.rows[0]) {
+        await client.query("COMMIT");
+        return { outcome: "REJECTED", transaction: null };
+      }
+      const tx = mapPaymentTransaction(locked.rows[0] as Row);
+      const elsewhere = await client.query(
+        `SELECT EXISTS(
+           SELECT 1 FROM payment_transactions
+           WHERE gateway_transaction_id = $1 AND id <> $2
+         ) AS used`,
+        [input.gatewayTransactionId, input.paymentTransactionId],
+      );
+      const outcome = paymentIpnDecision(
+        tx, input, (elsewhere.rows[0] as Row).used === true,
+      );
+      if (outcome !== "APPLIED") {
+        // DUPLICATE / CONFLICT / REJECTED write nothing at all.
+        await client.query("COMMIT");
+        return { outcome, transaction: tx };
+      }
+      const updated = await client.query(
+        `UPDATE payment_transactions
+         SET status = $2, gateway_transaction_id = $3,
+             result_at = $4, updated_at = $4
+         WHERE id = $1 AND status = 'OPEN'
+         RETURNING ${PAYMENT_TRANSACTION_COLUMNS}`,
+        [input.paymentTransactionId, input.status,
+         input.gatewayTransactionId, input.nowIso],
+      );
+      // The row lock makes this unreachable, but never write the event
+      // for a transition that did not happen.
+      if (!updated.rows[0]) {
+        await client.query("ROLLBACK");
+        return { outcome: "REJECTED", transaction: tx };
+      }
+      const applied = mapPaymentTransaction(updated.rows[0] as Row);
+      // OTA-029 pattern: the result event commits with the transition,
+      // exactly once; the order row is untouched (OTA-056 tickets).
+      await client.query(
+        `INSERT INTO order_events (order_id, type, payload)
+         VALUES ($1,$2,$3::jsonb)`,
+        [applied.orderId,
+         input.status === "PAID"
+           ? "PAYMENT_TRANSACTION_PAID"
+           : "PAYMENT_TRANSACTION_FAILED",
+         JSON.stringify(paymentIpnEventPayload(applied, input))],
+      );
+      await client.query("COMMIT");
+      return { outcome, transaction: applied };
     } catch (e) {
       await client.query("ROLLBACK").catch(() => undefined);
       throw e;

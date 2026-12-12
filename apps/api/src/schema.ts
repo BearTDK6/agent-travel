@@ -406,6 +406,23 @@ CREATE UNIQUE INDEX IF NOT EXISTS payment_transactions_one_open_idx
   ON payment_transactions(order_id) WHERE status = 'OPEN';
 CREATE INDEX IF NOT EXISTS payment_transactions_order_idx
   ON payment_transactions(order_id, created_at);
+-- OTA-054 (#55): verified IPN result (see docs/payment-ipn.md). Status
+-- gains PAID/FAILED (OPEN -> PAID/FAILED exactly once, under the row
+-- lock in store.ts; duplicates/conflicts write nothing).
+-- gateway_transaction_id is the gateway's reference from the verified
+-- callback, result_at when it was recorded; both NULL until then,
+-- including on rows written before these columns existed. The partial
+-- unique index stops one gateway reference being recorded on two
+-- transactions. No signature or secret is ever stored. A restore
+-- drill still only expires OPEN rows (scripts/restore-drill.sh does
+-- not reference these columns, so pre-OTA-054 backups drill fine).
+ALTER TABLE payment_transactions
+  ADD COLUMN IF NOT EXISTS gateway_transaction_id TEXT;
+ALTER TABLE payment_transactions
+  ADD COLUMN IF NOT EXISTS result_at TIMESTAMPTZ;
+CREATE UNIQUE INDEX IF NOT EXISTS payment_transactions_gateway_ref_idx
+  ON payment_transactions(gateway_transaction_id)
+  WHERE gateway_transaction_id IS NOT NULL;
 `;
 
 export async function runMigrations(pool: Pool): Promise<void> {

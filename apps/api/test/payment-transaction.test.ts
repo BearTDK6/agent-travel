@@ -23,7 +23,14 @@ const servers: Server[] = [];
 afterAll(() => servers.forEach((s) => s.close()));
 
 async function start(store: InMemoryStore, options?: Parameters<typeof createApp>[2]) {
-  const server = createApp(store, undefined, options).listen(0);
+  // OTA-054: fake mode also requires the IPN merchant/secret pair
+  // (fail-fast); inject fake test values unless a test overrides them.
+  const merged = options?.paymentGatewayMode === "fake" && !options.paymentGatewayIpn
+    ? { ...options, paymentGatewayIpn: {
+        merchantId: "fake-merchant-053", secret: "fake-ipn-secret-053-test-only",
+      } }
+    : options;
+  const server = createApp(store, undefined, merged).listen(0);
   servers.push(server);
   const address = server.address();
   if (typeof address !== "object" || address === null) throw new Error("no address");

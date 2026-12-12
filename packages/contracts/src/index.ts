@@ -386,8 +386,13 @@ export interface OrderLookupVerifyResponse {
  * safety buffer, so a gateway session can never outlive the hold.
  * redirectUrl points at the fake gateway (.invalid — never a real
  * collection page) until a real gateway contract/sandbox exists.
+ *
+ * OTA-054 (#55): a signature-verified IPN callback moves OPEN to PAID
+ * or FAILED exactly once (repeats are idempotent, conflicts never flip
+ * a terminal state); gatewayTransactionId/resultAt record that result.
+ * The order itself is NOT ticketed by an IPN — that is OTA-056.
  */
-export type PaymentTransactionStatus = "OPEN" | "EXPIRED";
+export type PaymentTransactionStatus = "OPEN" | "EXPIRED" | "PAID" | "FAILED";
 export interface PaymentTransaction {
   paymentTransactionId: string;
   orderId: string;
@@ -400,8 +405,44 @@ export interface PaymentTransaction {
   redirectUrl: string;
   expiresAt: string;
   createdAt: string;
+  /** OTA-054: gateway reference from the verified IPN, else null. */
+  gatewayTransactionId: string | null;
+  /** OTA-054: when the verified IPN result was recorded, else null. */
+  resultAt: string | null;
   /** True when an existing OPEN transaction was returned as-is. */
   reused: boolean;
+}
+
+/**
+ * OTA-054 (#55): fake-gateway IPN (server-to-server payment
+ * notification), POST /api/v1/payment-gateway/ipn. Exists only when
+ * PAYMENT_GATEWAY_MODE=fake (never production); otherwise 404. No
+ * session/CSRF — `signature` is HMAC-SHA256 (hex) over the canonical
+ * string "v1\nmerchantId\npaymentTransactionId\ngatewayTransactionId\n
+ * amountVnd\ncurrency\nstatus" keyed by PAYMENT_GATEWAY_SECRET; see
+ * docs/payment-ipn.md. amountVnd/currency must match the server-side
+ * transaction snapshot exactly or the callback is rejected unchanged.
+ */
+export type PaymentIpnStatus = "PAID" | "FAILED";
+export interface PaymentIpnRequest {
+  merchantId: string;
+  /** Our PaymentTransaction.paymentTransactionId (reconciliation code). */
+  paymentTransactionId: string;
+  /** The gateway's own transaction reference. */
+  gatewayTransactionId: string;
+  amountVnd: number;
+  currency: string;
+  status: PaymentIpnStatus;
+  /** HMAC-SHA256 hex over the canonical string (see above). */
+  signature: string;
+}
+/** IPN acknowledgement. duplicate=true: this exact callback was
+ *  already applied — no second event, no second effect. */
+export interface PaymentIpnResponse {
+  received: true;
+  paymentTransactionId: string;
+  status: PaymentIpnStatus;
+  duplicate: boolean;
 }
 
 export interface OrderLookupOrderView {

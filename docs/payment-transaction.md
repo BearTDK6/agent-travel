@@ -99,10 +99,12 @@ tồn tại trước). Xem `docs/restore-drill.md`.
 
 ## Chưa làm / giới hạn
 
-- Chưa có IPN/webhook, truy vấn trạng thái, hoàn tiền, xuất vé —
-  OTA-054/055/056, cần sandbox cổng/đại lý thật + quyết định PO
-  (OTA-051). Trạng thái giao dịch hiện chỉ `OPEN`/`EXPIRED`; trạng thái
-  đã trả tiền chỉ thêm khi có IPN kiểm chứng được.
+- IPN/webhook của cổng giả đã có ở OTA-054 (`docs/payment-ipn.md`:
+  chữ ký HMAC, `OPEN → PAID/FAILED` đúng một lần, lặp idempotent);
+  bật fake từ OTA-054 bắt buộc kèm `PAYMENT_GATEWAY_MERCHANT_ID` +
+  `PAYMENT_GATEWAY_SECRET` (fail-fast nếu thiếu). Truy vấn trạng
+  thái/hoàn tiền (OTA-055) và xuất vé (OTA-056) chưa làm, cần sandbox
+  cổng/đại lý thật + quyết định PO (OTA-051).
 - Chưa có FE cho luồng này và cờ thanh toán vẫn tắt — khách thật không
   thấy nút thanh toán.
 - Số tiền thu theo tổng đã đồng ý (`totalPriceVnd`); chênh giá sau giữ
