@@ -29,8 +29,20 @@
  * Destination/OTP decryption mirrors apps/api/src/pii.ts (enc:v1:
  * AES-256-GCM, PII_ENCRYPTION_KEY) — the worker owns no api code, the
  * same reason hold.ts mirrors roundToThousand. Keep the two in sync.
+ *
+ * OTA-057 (#58): TICKET_ISSUED rows are queued by the API store in
+ * the TICKETED transaction (dedupe per ticket version = ticketing
+ * attempt id); this worker only sends them. The signed itinerary
+ * link is minted HERE, at send time, and never stored — the outbox
+ * payload/dedupe key carry no token, and the fake sender logs only
+ * kind + masked destination, so the raw link exists solely in the
+ * message handed to the sender seam. At send time the order must
+ * still be TICKETED on the same ticket version, else SKIPPED.
+ * Token minting mirrors apps/api/src/itinerary.ts — keep in sync
+ * (secret resolution, TTL, token format) or every emailed link
+ * fails verification on the API (generic 404, fail closed).
  */
-import { createDecipheriv, randomUUID } from "node:crypto";
+import { createDecipheriv, createHmac, randomUUID } from "node:crypto";
 import type { Db, DbClient } from "./hold.js";
 
 export type NotificationKind =
@@ -43,7 +55,10 @@ export type NotificationKind =
   /** OTA-043: provider moved the departure — payment stopped. */
   | "SCHEDULE_CHANGED"
   /** OTA-044: confirmed total after hold != accepted — payment stopped. */
-  | "PRICE_MISMATCH";
+  | "PRICE_MISMATCH"
+  /** OTA-057: ticket issued — itinerary link email, queued by the
+   *  API in the TICKETED transaction, one row per ticket version. */
+  | "TICKET_ISSUED";
 
 /** Reminder goes out this long before hold_until. */
 export const REMINDER_LEAD_MS = 30 * 60 * 1000;
@@ -63,6 +78,13 @@ export interface NotificationPayload {
   departureAt: string | null;
   totalPriceVnd: number;
   holdUntil: string | null;
+  /** OTA-057 (TICKET_ISSUED only): ticket version = verified
+   *  ticketing attempt id. The send-time guard compares it with
+   *  the order's current TICKETED attempt and binds it into the
+   *  signed link minted at send time. Never a token. */
+  attemptId?: string;
+  /** OTA-057 (TICKET_ISSUED only): masked documents, ***last4. */
+  documentsMasked?: string[];
 }
 
 export interface OutboundMessage {
@@ -142,6 +164,103 @@ export function decryptField(value: string): string {
   return Buffer.concat([decipher.update(raw.subarray(28)), decipher.final()]).toString("utf8");
 }
 
+/* ---- OTA-057 itinerary link minting, mirrored from
+ * apps/api/src/itinerary.ts — keep secret resolution, TTL bounds
+ * and the token format in sync with the API verifier. ---- */
+
+const ITINERARY_DEV_PLACEHOLDER = "dev-only-not-a-real-secret-change-me";
+export const ITINERARY_LINK_DEFAULT_TTL_HOURS = 72;
+export const ITINERARY_LINK_MAX_TTL_HOURS = 720;
+
+function itineraryLinkSecret(env: NodeJS.ProcessEnv): string {
+  const secret =
+    env.ITINERARY_LINK_SECRET?.trim() || env.SESSION_SECRET?.trim();
+  if (secret) return secret;
+  if (env.NODE_ENV === "production") {
+    throw new Error(
+      "ITINERARY_LINK_SECRET (or SESSION_SECRET) is required when " +
+        "NODE_ENV=production (refusing to sign itinerary links with " +
+        "the public dev placeholder, see OTA-057)",
+    );
+  }
+  return ITINERARY_DEV_PLACEHOLDER;
+}
+
+function itineraryLinkTtlMs(env: NodeJS.ProcessEnv): number {
+  const raw = env.ITINERARY_LINK_TTL_HOURS?.trim();
+  if (!raw) return ITINERARY_LINK_DEFAULT_TTL_HOURS * 3600_000;
+  const hours = Number(raw);
+  if (
+    !Number.isInteger(hours) ||
+    hours < 1 ||
+    hours > ITINERARY_LINK_MAX_TTL_HOURS
+  ) {
+    throw new Error(
+      `ITINERARY_LINK_TTL_HOURS must be an integer 1..${ITINERARY_LINK_MAX_TTL_HOURS} ` +
+        `(got "${raw}")`,
+    );
+  }
+  return hours * 3600_000;
+}
+
+function itineraryLinkBaseUrl(env: NodeJS.ProcessEnv): string | null {
+  const raw = env.ITINERARY_LINK_BASE_URL?.trim();
+  if (!raw) return null;
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new Error("ITINERARY_LINK_BASE_URL must be a valid http(s) URL");
+  }
+  if (url.protocol !== "https:" && url.protocol !== "http:") {
+    throw new Error("ITINERARY_LINK_BASE_URL must be a valid http(s) URL");
+  }
+  return raw.replace(/\/+$/, "");
+}
+
+/** Fail fast at worker startup (called from main) so a production
+ *  worker without a signing secret never mints placeholder links. */
+export function assertItineraryLinkConfigured(
+  env: NodeJS.ProcessEnv = process.env,
+): void {
+  itineraryLinkSecret(env);
+  itineraryLinkTtlMs(env);
+  itineraryLinkBaseUrl(env);
+}
+
+export interface MintedItineraryLink {
+  /** Full URL when ITINERARY_LINK_BASE_URL is set, else the path. */
+  link: string;
+  expiresAt: string;
+}
+
+/**
+ * Mint the signed itinerary link for one ticket version at send
+ * time. The raw token is returned only to the caller building the
+ * outbound message — never logged, never written back to the
+ * outbox. Each send attempt mints a fresh expiry; the dedupe key
+ * still guarantees one queued row per version.
+ */
+export function mintItineraryLink(
+  orderId: string,
+  attemptId: string,
+  now: Date = new Date(),
+  env: NodeJS.ProcessEnv = process.env,
+): MintedItineraryLink {
+  const expiresAt = new Date(now.getTime() + itineraryLinkTtlMs(env));
+  const expSeconds = Math.floor(expiresAt.getTime() / 1000);
+  const sig = createHmac("sha256", itineraryLinkSecret(env))
+    .update(`itinerary:v1:${orderId}:${attemptId}:${expSeconds}`)
+    .digest("base64url");
+  const token = `v1.${orderId}.${attemptId}.${expSeconds}.${sig}`;
+  const path = `/api/v1/itinerary/${token}`;
+  const base = itineraryLinkBaseUrl(env);
+  return {
+    link: base ? `${base}${path}` : path,
+    expiresAt: new Date(expSeconds * 1000).toISOString(),
+  };
+}
+
 /* ---- templates (masked data only) ---- */
 
 function formatVnd(vnd: number): string {
@@ -164,6 +283,10 @@ export function renderNotification(
   kind: NotificationKind,
   payload: NotificationPayload,
   brand: BrandWording,
+  /** OTA-057: required for TICKET_ISSUED — the link minted at send
+   *  time. Rendering a ticket email without it fails closed
+   *  instead of sending a link-less (or worse, stale-link) mail. */
+  itinerary?: MintedItineraryLink,
 ): { subject: string; body: string } {
   const route = payload.route ? ` ${payload.route}` : "";
   const depart = payload.departureAt ? `, khởi hành ${formatWhen(payload.departureAt)}` : "";
@@ -248,6 +371,28 @@ export function renderNotification(
           sign,
         ].join("\n"),
       };
+    case "TICKET_ISSUED": {
+      if (!itinerary) {
+        throw new Error(
+          "TICKET_ISSUED notification requires an itinerary link minted at send time",
+        );
+      }
+      const documents = payload.documentsMasked?.length
+        ? `Chứng từ vé (che một phần): ${payload.documentsMasked.join(", ")}.`
+        : "";
+      return {
+        subject: `[${brand.brandName}] Vé điện tử đơn ${payload.maskedOrderCode}`,
+        body: [
+          `Vé cho đơn ${payload.maskedOrderCode}${route}${depart} đã được xuất.`,
+          ...(documents ? [documents] : []),
+          `Xem hành trình tại: ${itinerary.link}`,
+          `Đường dẫn có hiệu lực đến ${formatWhen(itinerary.expiresAt)} và là đường dẫn cá nhân — vui lòng không chia sẻ cho người khác.`,
+          total,
+          support,
+          sign,
+        ].join("\n"),
+      };
+    }
   }
 }
 
@@ -290,12 +435,14 @@ const INSERT_NOTIFICATION_SQL = `
  * inside the transaction that changed the order. Returns true when a
  * new row was queued; false when the event was already queued
  * (dedupe), the order has no contact email, or a reminder would
- * already be past the hold deadline.
+ * already be past the hold deadline. TICKET_ISSUED is excluded:
+ * the API store queues it in the TICKETED transaction with a
+ * per-ticket-version dedupe key (OTA-057); the worker only sends.
  */
 export async function enqueueNotification(
   client: DbClient,
   orderId: string,
-  kind: NotificationKind,
+  kind: Exclude<NotificationKind, "TICKET_ISSUED">,
   now: Date = new Date(),
 ): Promise<boolean> {
   const { rows } = await client.query<OrderNotifyRow>(SELECT_ORDER_FOR_NOTIFY_SQL, [orderId]);
@@ -391,13 +538,22 @@ interface NotificationRow {
   schedule_changed_at: string | Date | null;
   /** OTA-044: post-hold price mismatch flag (send-time guard). */
   price_mismatch_at: string | Date | null;
+  /** OTA-057: current ticket version (latest TICKETED attempt), or
+   *  null when the order has none — TICKET_ISSUED send-time guard. */
+  current_ticket_attempt_id: string | null;
 }
 
 const CLAIM_NOTIFICATION_SQL = `
   SELECT n.id, n.order_id, n.kind, n.channel, n.destination_encrypted,
-         n.payload, n.attempts, o.status AS order_status, o.hold_until, o.schedule_changed_at, o.price_mismatch_at
+         n.payload, n.attempts, o.status AS order_status, o.hold_until, o.schedule_changed_at, o.price_mismatch_at,
+         t.id AS current_ticket_attempt_id
   FROM notification_outbox n
   JOIN orders o ON o.id = n.order_id
+  LEFT JOIN LATERAL (
+    SELECT id FROM ticketing_attempts
+    WHERE order_id = o.id AND status = 'TICKETED'
+    ORDER BY created_at DESC, id DESC LIMIT 1
+  ) t ON true
   WHERE n.status = 'PENDING'
     AND n.scheduled_for <= $1::timestamptz
     AND (n.next_attempt_at IS NULL OR n.next_attempt_at <= $1::timestamptz)
@@ -418,6 +574,13 @@ export function skipReason(
   now: Date,
   scheduleChangedAt: Date | null = null,
   priceMismatchAt: Date | null = null,
+  /** OTA-057 (TICKET_ISSUED): version the row was queued for vs the
+   *  order's current TICKETED attempt. Both must be present and
+   *  equal — a superseded version's email is never sent. */
+  ticket?: {
+    payloadAttemptId: string | null;
+    currentAttemptId: string | null;
+  },
 ): string | null {
   switch (kind) {
     case "ORDER_HELD":
@@ -444,6 +607,18 @@ export function skipReason(
       return orderStatus === "REJECTED" ? null : `order is ${orderStatus}, not REJECTED`;
     case "ORDER_EXPIRED":
       return orderStatus === "EXPIRED" ? null : `order is ${orderStatus}, not EXPIRED`;
+    case "TICKET_ISSUED":
+      // TC-38: paid-but-unticketed (or no-longer-ticketed) orders
+      // never get a ticket email, and neither does a superseded
+      // ticket version.
+      if (orderStatus !== "TICKETED") {
+        return `order is ${orderStatus}, not TICKETED`;
+      }
+      if (!ticket?.payloadAttemptId || !ticket.currentAttemptId ||
+          ticket.payloadAttemptId !== ticket.currentAttemptId) {
+        return "ticket version superseded";
+      }
+      return null;
   }
 }
 
@@ -469,6 +644,7 @@ export async function processNotificationOnce(
   db: Db,
   sender: NotificationSender,
   now: Date = new Date(),
+  env: NodeJS.ProcessEnv = process.env,
 ): Promise<NotifyOutcome> {
   const client = await db.connect();
   try {
@@ -482,7 +658,11 @@ export async function processNotificationOnce(
     const holdUntil = row.hold_until ? new Date(row.hold_until) : null;
     const reason = skipReason(row.kind, row.order_status, holdUntil, now,
       row.schedule_changed_at ? new Date(row.schedule_changed_at) : null,
-      row.price_mismatch_at ? new Date(row.price_mismatch_at) : null);
+      row.price_mismatch_at ? new Date(row.price_mismatch_at) : null,
+      {
+        payloadAttemptId: row.payload?.attemptId ?? null,
+        currentAttemptId: row.current_ticket_attempt_id ?? null,
+      });
     if (reason) {
       await client.query(
         `UPDATE notification_outbox
@@ -504,7 +684,20 @@ export async function processNotificationOnce(
     const attempts = row.attempts + 1;
     try {
       const brand = await readBrand(client);
-      const { subject, body } = renderNotification(row.kind, row.payload, brand);
+      // OTA-057: mint the signed itinerary link only now, for the
+      // verified current ticket version (guard above). It goes
+      // into the outbound message and nowhere else — not the
+      // outbox row, not the log. A mint failure (e.g. secret
+      // removed in production) is a send failure: retry/backoff
+      // on the outbox row, order untouched.
+      const itinerary = row.kind === "TICKET_ISSUED"
+        ? mintItineraryLink(
+            row.order_id, row.payload.attemptId as string, now, env,
+          )
+        : undefined;
+      const { subject, body } = renderNotification(
+        row.kind, row.payload, brand, itinerary,
+      );
       await sender.send({
         kind: row.kind,
         channel: row.channel,

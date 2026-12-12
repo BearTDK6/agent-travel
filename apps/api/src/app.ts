@@ -99,6 +99,11 @@ import {
   rateLimitConfigFromEnv,
   type RateLimitConfig,
 } from "./rate-limit.js";
+import {
+  assertItineraryLinkConfigured,
+  verifyItineraryToken,
+} from "./itinerary.js";
+import type { ItineraryRecord } from "./store.js";
 
 const QUOTE_TTL_MS = 15 * 60_000;
 /** OTA-018: search-cache lifetime. A search older than this is stale:
@@ -338,6 +343,61 @@ function lookupOrderView(o: OrderRecord): OrderLookupOrderView {
   };
 }
 
+/**
+ * OTA-057 (#58): what a signed itinerary link may see — the ticket
+ * itself, minimised like the support view (masked passenger names,
+ * masked PNR, documents ***last4, no DOB, no contact, no full
+ * document number — the full number was never stored, OTA-056).
+ * Brand/support wording comes from SystemConfig, never hard-coded.
+ * The return leg's route is the outbound route reversed; its
+ * flight number/arrival are not on the order snapshot, so they
+ * are null rather than fabricated from the outbound offer.
+ */
+function itineraryView(
+  record: ItineraryRecord,
+  brand: { brandName: string; supportChannelLabel: string },
+  linkExpiresAt: string,
+) {
+  const o = record.order;
+  return {
+    orderCodeMasked:
+      o.orderCode.length <= 5
+        ? "***"
+        : `${o.orderCode.slice(0, 3)}•••${o.orderCode.slice(-2)}`,
+    status: o.status,
+    brandName: brand.brandName,
+    supportChannelLabel: brand.supportChannelLabel,
+    totalPriceVnd: o.totalPriceVnd,
+    currency: "VND",
+    linkExpiresAt,
+    passengers: o.passengers.map((p) => ({
+      type: p.type,
+      nameMasked: maskPassengerName(p.firstName, p.lastName),
+    })),
+    legs: o.legs.map((leg) => ({
+      direction: leg.direction,
+      origin: leg.direction === "return" ? o.offer.destination : o.offer.origin,
+      destination:
+        leg.direction === "return" ? o.offer.origin : o.offer.destination,
+      departureAt: leg.departureAt,
+      arrivalAt: leg.direction === "outbound" ? o.offer.arrivalAt : null,
+      airlineCode: leg.direction === "outbound" ? o.offer.airlineCode : null,
+      airlineName: leg.direction === "outbound" ? o.offer.airlineName : null,
+      flightNumber: leg.direction === "outbound" ? o.offer.flightNumber : null,
+      cabinClass: o.offer.cabinClass,
+      passengerCount: leg.passengerCount,
+      pnrMasked: maskPnr(leg.pnr),
+      documents: record.documents
+        .filter((d) => d.direction === leg.direction)
+        .map((d) => ({
+          passengerIndex: d.passengerIndex,
+          documentMasked: d.documentMasked,
+          status: d.status,
+        })),
+    })),
+  };
+}
+
 /** OTA-042: every order status support may filter by (contracts). */
 const ORDER_STATUSES: OrderStatus[] = [
   "DRAFT", "PENDING", "HELD", "UNKNOWN", "REJECTED", "SUPPORT_REVIEW", "EXPIRED", "PARTIAL",
@@ -429,6 +489,10 @@ export function createApp(
     options.ticketingProvider ?? new FakeTicketingProvider();
   // #110: production without SESSION_SECRET must not start.
   assertSessionSecretConfigured();
+  // OTA-057: production without an itinerary-link secret (or with
+  // a malformed link TTL/base URL) must not start either — the
+  // worker asserts the same before minting links at send time.
+  assertItineraryLinkConfigured();
   // OTA-049: per-IP abuse limits (search quota, OTP bombing/guessing).
   const rateLimit: RateLimitConfig = { ...rateLimitConfigFromEnv(), ...options.rateLimit };
   const searchLimiter = new FixedWindowRateLimiter(rateLimit.searchPerMin, 60_000);
@@ -1156,6 +1220,48 @@ export function createApp(
       );
     }
     res.json(lookupOrderView(order));
+  }));
+
+  // OTA-057 (#58): itinerary behind the signed delivery link
+  // (docs/itinerary-delivery.md). The token IS the authorisation —
+  // no guest session, no OTP — so it is bound to one order + one
+  // ticket version + an expiry and verified timing-safe. A bad
+  // signature, a superseded version, a non-TICKETED order and an
+  // unknown order all answer one generic 404 (nothing to
+  // enumerate); only a correctly signed but expired link gets a
+  // distinct 410, since its holder already proved possession.
+  // no-store/no-referrer: the URL carries a bearer capability and
+  // must not sit in caches or leak via Referer. The access log
+  // records the route pattern, never the token (observability.ts
+  // also collapses the segment defensively).
+  app.get("/api/v1/itinerary/:token", wrap(async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("Referrer-Policy", "no-referrer");
+    const claims = verifyItineraryToken(String(req.params.token));
+    if (!claims) {
+      return fail(
+        res, 404, "NOT_FOUND",
+        "Hành trình không tồn tại hoặc đường dẫn không hợp lệ.",
+      );
+    }
+    if (new Date(claims.expiresAt).getTime() <= Date.now()) {
+      return fail(
+        res, 410, "ITINERARY_LINK_EXPIRED",
+        "Đường dẫn hành trình đã hết hạn. Vui lòng tra cứu đơn bằng OTP hoặc liên hệ hỗ trợ để nhận đường dẫn mới.",
+        "CONTACT_SUPPORT", false,
+      );
+    }
+    const record = await store.getTicketedItinerary(
+      claims.orderId, claims.attemptId,
+    );
+    if (!record) {
+      return fail(
+        res, 404, "NOT_FOUND",
+        "Hành trình không tồn tại hoặc đường dẫn không hợp lệ.",
+      );
+    }
+    const config = await store.getSystemConfig();
+    res.json(itineraryView(record, config, claims.expiresAt));
   }));
 
   // OTA-042 (#43): support console backend (docs/support-console.md).

@@ -73,6 +73,11 @@ export function traceIdOf(res: Response): string {
 /** Route label with ids collapsed so stats stay low-cardinality. */
 export function normalizeRoute(method: string, path: string): string {
   const collapsed = path
+    // OTA-057: the itinerary link token is a bearer capability —
+    // collapse the whole segment first so no part of it (the
+    // dotted token survives the generic rules below) can reach
+    // stats or the access log, even on an unmatched route.
+    .replace(/\/itinerary\/[^/]+/g, "/itinerary/:token")
     .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, ":id")
     .replace(/\/[A-Za-z0-9_-]{20,}/g, "/:id");
   return `${method} ${collapsed}`;

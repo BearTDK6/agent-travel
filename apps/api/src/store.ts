@@ -583,6 +583,95 @@ export interface TicketingTransitionInput {
   attemptId: string;
   nowIso: string;
 }
+
+/**
+ * OTA-057 (#58): the ticketed itinerary behind a signed delivery
+ * link (docs/itinerary-delivery.md). attemptId is the ticket
+ * VERSION — the verified TICKETED attempt. getTicketedItinerary
+ * returns a record only while the order is still TICKETED and the
+ * presented attempt is still the current (latest TICKETED)
+ * version, so a link minted for a superseded version, or for an
+ * order that left TICKETED, reads as not-found. Documents are
+ * masked only; the full numbers were never stored (OTA-056).
+ */
+export interface ItineraryRecord {
+  order: OrderRecord;
+  attemptId: string;
+  documents: TicketDocument[];
+}
+
+/**
+ * OTA-057: payload of the TICKET_ISSUED notification queued in the
+ * SAME unit of work that moves the order to TICKETED (the OTA-041
+ * outbox pattern). Masked facts only, exactly like the worker's
+ * NotificationPayload, plus the ticket version (attemptId) the
+ * worker re-checks at send time and binds into the signed link it
+ * mints then. The raw link token is NEVER in here — it does not
+ * exist until send time, so the outbox/backup holds no usable
+ * link. No PNR, contact, passenger name or full document number.
+ */
+export interface TicketIssuedNotificationPayload {
+  maskedOrderCode: string;
+  route: string;
+  departureAt: string | null;
+  totalPriceVnd: number;
+  holdUntil: null;
+  attemptId: string;
+  documentsMasked: string[];
+}
+
+/** One queued TICKET_ISSUED row (notification_outbox mirror). The
+ *  destination is deliberately not exposed here. */
+export interface QueuedTicketNotification {
+  notificationId: string;
+  orderId: string;
+  kind: "TICKET_ISSUED";
+  dedupeKey: string;
+  channel: "email";
+  payload: TicketIssuedNotificationPayload;
+  status: "PENDING";
+  scheduledFor: string;
+}
+
+/**
+ * OTA-057 dedupe: one notification row per ticket VERSION, ever.
+ * Reconcile/replay/worker-restart re-running the TICKETED
+ * transition hits the same key and queues nothing twice; a future
+ * re-issue (new attempt) is a new version and gets its own row.
+ */
+export function ticketIssuedDedupeKey(
+  orderId: string, attemptId: string,
+): string {
+  return `order:${orderId}:TICKET_ISSUED:${attemptId}`;
+}
+
+/** OTA123456 -> OTA•••56 (mirrors maskOrderCode in worker notify.ts). */
+function maskOrderCodeForNotification(orderCode: string): string {
+  if (orderCode.length <= 5) return "***";
+  return `${orderCode.slice(0, 3)}•••${orderCode.slice(-2)}`;
+}
+
+function ticketIssuedPayload(input: {
+  orderCode: string;
+  origin: string | null;
+  destination: string | null;
+  departureAt: string | null;
+  totalPriceVnd: number;
+  attemptId: string;
+  documentsMasked: string[];
+}): TicketIssuedNotificationPayload {
+  return {
+    maskedOrderCode: maskOrderCodeForNotification(input.orderCode),
+    route: input.origin && input.destination
+      ? `${input.origin} → ${input.destination}`
+      : "",
+    departureAt: input.departureAt,
+    totalPriceVnd: input.totalPriceVnd,
+    holdUntil: null,
+    attemptId: input.attemptId,
+    documentsMasked: [...input.documentsMasked],
+  };
+}
 export interface CompleteTicketingInput extends TicketingTransitionInput {
   documents: ProviderTicketDocument[];
   source: "ISSUE" | "RECONCILE";
@@ -1094,7 +1183,11 @@ export interface Store {
    *  unit of work). A partial/duplicate/extra set leaves the
    *  attempt UNKNOWN with DOCUMENT_VERIFICATION_FAILED — the order
    *  is never marked ticketed on an unverified set. Completing an
-   *  already-TICKETED attempt is a duplicate no-op. */
+   *  already-TICKETED attempt is a duplicate no-op. OTA-057: the
+   *  TICKETED transition also queues the TICKET_ISSUED notification
+   *  in the same unit of work (dedupe per ticket version, so the
+   *  duplicate path queues nothing twice); a PAID-but-unticketed
+   *  order never gets a ticket email. */
   completeTicketing(
     input: CompleteTicketingInput,
   ): Promise<TicketingAttemptRecord>;
@@ -1111,6 +1204,17 @@ export interface Store {
   markTicketingFailed(
     input: TicketingTransitionInput & { reason: string },
   ): Promise<TicketingAttemptRecord>;
+  /** OTA-057: itinerary for a verified delivery-link token. Returns
+   *  the order + masked documents only while the order is TICKETED
+   *  and `attemptId` is still its current ticket version (latest
+   *  TICKETED attempt) with verified documents on file; null for a
+   *  superseded version, a non-TICKETED order or an unknown order —
+   *  the API answers all of them with one generic 404. Token
+   *  signature/expiry are checked by the API before this call; the
+   *  raw token never reaches the store. */
+  getTicketedItinerary(
+    orderId: string, attemptId: string,
+  ): Promise<ItineraryRecord | null>;
   close(): Promise<void>;
 }
 
@@ -1168,6 +1272,13 @@ export class InMemoryStore implements Store {
   private ticketingAttempts: (TicketingAttemptRecord & {
     idempotencyKey: string;
     verifiedDocuments: VerifiedTicketDocument[];
+  })[] = [];
+  /** OTA-057: mirror of notification_outbox TICKET_ISSUED rows
+   *  (dedupe_key unique). The worker never drains this store, so
+   *  rows stay PENDING here — API tests assert queueing/dedupe and
+   *  payload hygiene; sending is the worker's tested path. */
+  private ticketNotifications: (QueuedTicketNotification & {
+    destination: string;
   })[] = [];
 
   private recordEvent(orderId: string, type: OrderEventType, payload: Record<string, unknown>): void {
@@ -1835,11 +1946,61 @@ export class InMemoryStore implements Store {
     if (!attempt) throw errNotFound("Lượt xuất vé");
     return attempt;
   }
+  /** OTA-057: queue the ticket email for one ticket version,
+   *  exactly once (dedupe key). No contact email -> no row, like
+   *  the worker's enqueueNotification. The payload carries masked
+   *  facts + the version only; the signed link is minted by the
+   *  worker at send time and never stored. */
+  private enqueueTicketIssuedNotification(
+    order: OrderRecord,
+    attemptId: string,
+    documentsMasked: string[],
+    nowIso: string,
+  ): void {
+    const dedupeKey = ticketIssuedDedupeKey(order.orderId, attemptId);
+    if (this.ticketNotifications.some((n) => n.dedupeKey === dedupeKey)) {
+      return;
+    }
+    const destination = order.contact.email?.trim() ?? "";
+    if (!destination) return;
+    this.ticketNotifications.push({
+      notificationId: randomUUID(),
+      orderId: order.orderId,
+      kind: "TICKET_ISSUED",
+      dedupeKey,
+      channel: "email",
+      payload: ticketIssuedPayload({
+        orderCode: order.orderCode,
+        origin: order.offer.origin ?? null,
+        destination: order.offer.destination ?? null,
+        departureAt: order.offer.departureAt ?? null,
+        totalPriceVnd: order.totalPriceVnd,
+        attemptId,
+        documentsMasked,
+      }),
+      status: "PENDING",
+      scheduledFor: nowIso,
+      destination,
+    });
+  }
   async completeTicketing(
     input: CompleteTicketingInput,
   ): Promise<TicketingAttemptRecord> {
     const attempt = this.ticketingAttemptOrThrow(input);
     if (attempt.status === "TICKETED") {
+      // OTA-057: replay/reconcile of the same version queues
+      // nothing twice (dedupe), and backfills the row for an order
+      // ticketed before OTA-057 shipped — but only while the order
+      // is still TICKETED.
+      const order = this.orders.get(input.orderId);
+      if (order?.status === "TICKETED") {
+        this.enqueueTicketIssuedNotification(
+          order, attempt.attemptId,
+          publicTicketDocuments(attempt.verifiedDocuments)
+            .map((d) => d.documentMasked),
+          input.nowIso,
+        );
+      }
       return this.publicTicketingAttempt(attempt);
     }
     const order = this.orders.get(input.orderId) as OrderRecord;
@@ -1894,7 +2055,29 @@ export class InMemoryStore implements Store {
       passengerCount: attempt.expectedPassengerCount,
       directions: attempt.expectedDirections,
     });
+    // OTA-057: ticket email queued in the same unit of work as the
+    // TICKETED transition — never for a PAID-but-unticketed order,
+    // never twice for one ticket version (dedupe key).
+    this.enqueueTicketIssuedNotification(
+      order, attempt.attemptId,
+      publicTicketDocuments(verified).map((d) => d.documentMasked),
+      input.nowIso,
+    );
     return this.publicTicketingAttempt(attempt);
+  }
+  async getTicketedItinerary(
+    orderId: string, attemptId: string,
+  ): Promise<ItineraryRecord | null> {
+    const order = this.orders.get(orderId);
+    if (!order || order.status !== "TICKETED") return null;
+    // Current version = latest TICKETED attempt for the order.
+    const current = this.ticketingAttempts
+      .filter((a) => a.orderId === orderId && a.status === "TICKETED")
+      .at(-1);
+    if (!current || current.attemptId !== attemptId) return null;
+    const documents = publicTicketDocuments(current.verifiedDocuments);
+    if (documents.length === 0) return null;
+    return { order, attemptId: current.attemptId, documents };
   }
   async markTicketingUnknown(
     input: TicketingTransitionInput & { reason: string },
@@ -1931,6 +2114,16 @@ export class InMemoryStore implements Store {
       });
     }
     return this.publicTicketingAttempt(attempt);
+  }
+  /** OTA-057 test helper: queued TICKET_ISSUED rows for one order
+   *  (copies, destination withheld like the public shape). */
+  ticketNotificationsFor(orderId: string): QueuedTicketNotification[] {
+    return this.ticketNotifications
+      .filter((n) => n.orderId === orderId)
+      .map(({ destination, ...row }) => {
+        void destination;
+        return { ...row, payload: { ...row.payload } };
+      });
   }
   /** OTA-056 test helper: stored attempts for one order (copies). */
   ticketingAttemptsFor(orderId: string): TicketingAttemptRecord[] {
@@ -3424,11 +3617,75 @@ export class PgStore implements Store {
       },
     );
   }
+  /**
+   * OTA-057: queue the TICKET_ISSUED notification inside the
+   * caller's transaction (the OTA-041 outbox pattern: same commit
+   * as the TICKETED transition, dedupe_key UNIQUE per ticket
+   * version so reconcile/replay/restart can never queue it twice).
+   * destination_encrypted copies the already-encrypted contact
+   * email (enc:v1:) and is cleared by the worker after
+   * send/skip/fail; no contact email -> no row. The payload holds
+   * masked facts + the version only — the signed itinerary link is
+   * minted by the worker at send time and never stored.
+   */
+  private async enqueueTicketIssuedNotification(
+    client: PoolClient,
+    orderId: string,
+    attemptId: string,
+    documentsMasked: string[],
+    nowIso: string,
+  ): Promise<void> {
+    const { rows } = await client.query(
+      `SELECT order_code, contact, offer, total_price_vnd
+       FROM orders WHERE id = $1`,
+      [orderId],
+    );
+    if (!rows[0]) return;
+    const row = rows[0] as Row;
+    const contact = row.contact as { email?: string } | null;
+    const destinationEncrypted = contact?.email ?? "";
+    if (!destinationEncrypted) return;
+    const offer = row.offer as {
+      origin?: string; destination?: string; departureAt?: string;
+    } | null;
+    const payload = ticketIssuedPayload({
+      orderCode: String(row.order_code),
+      origin: offer?.origin ?? null,
+      destination: offer?.destination ?? null,
+      departureAt: offer?.departureAt ?? null,
+      totalPriceVnd: Number(row.total_price_vnd),
+      attemptId,
+      documentsMasked,
+    });
+    await client.query(
+      `INSERT INTO notification_outbox
+         (id, order_id, kind, dedupe_key, channel,
+          destination_encrypted, payload, scheduled_for)
+       VALUES ($1, $2, 'TICKET_ISSUED', $3, 'email', $4, $5::jsonb,
+               $6::timestamptz)
+       ON CONFLICT (dedupe_key) DO NOTHING`,
+      [randomUUID(), orderId, ticketIssuedDedupeKey(orderId, attemptId),
+       destinationEncrypted, JSON.stringify(payload), nowIso],
+    );
+  }
   async completeTicketing(
     input: CompleteTicketingInput,
   ): Promise<TicketingAttemptRecord> {
     return this.withTicketingAttempt(input, async (client, orderStatus, attempt) => {
-      if (attempt.status === "TICKETED") return attempt;
+      if (attempt.status === "TICKETED") {
+        // OTA-057: replay/reconcile of the same version queues
+        // nothing twice (dedupe), and backfills the row for an
+        // order ticketed before OTA-057 shipped — but only while
+        // the order is still TICKETED.
+        if (orderStatus === "TICKETED") {
+          await this.enqueueTicketIssuedNotification(
+            client, input.orderId, attempt.attemptId,
+            attempt.documents.map((d) => d.documentMasked),
+            input.nowIso,
+          );
+        }
+        return attempt;
+      }
       const verified = verifyTicketDocuments(attempt, input.documents);
       // One document number must never ticket two attempts/orders
       // (the hash unique index is the backstop, this keeps the
@@ -3528,6 +3785,16 @@ export class PgStore implements Store {
           directions: attempt.expectedDirections,
         })],
       );
+      // OTA-057: ticket email queued in the SAME transaction as
+      // the TICKETED transition — a committed ticketed order never
+      // lacks its notification, a rollback leaves no orphan row,
+      // and the dedupe key (per ticket version) stops a second
+      // row on reconcile/replay.
+      await this.enqueueTicketIssuedNotification(
+        client, input.orderId, attempt.attemptId,
+        publicTicketDocuments(verified).map((d) => d.documentMasked),
+        input.nowIso,
+      );
       const done = mapTicketingAttempt(updated.rows[0] as Row);
       done.documents = publicTicketDocuments(verified);
       return done;
@@ -3590,6 +3857,43 @@ export class PgStore implements Store {
       );
       return mapTicketingAttempt(updated.rows[0] as Row);
     });
+  }
+  async getTicketedItinerary(
+    orderId: string, attemptId: string,
+  ): Promise<ItineraryRecord | null> {
+    // One read transaction so status + current version + documents
+    // are judged on one snapshot. The token (already verified by
+    // the API) is the authorisation — no session scoping here,
+    // like the OTA-040 grant read.
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const order = await this.fetchOrder(client, orderId, null);
+      if (!order || order.status !== "TICKETED") {
+        await client.query("ROLLBACK");
+        return null;
+      }
+      const { rows } = await client.query(
+        `SELECT id FROM ticketing_attempts
+         WHERE order_id = $1 AND status = 'TICKETED'
+         ORDER BY created_at DESC, id DESC LIMIT 1`,
+        [orderId],
+      );
+      const currentAttemptId = rows[0] ? String((rows[0] as Row).id) : null;
+      if (!currentAttemptId || currentAttemptId !== attemptId) {
+        await client.query("ROLLBACK");
+        return null;
+      }
+      const documents = await this.ticketDocumentsFor(client, attemptId);
+      await client.query("COMMIT");
+      if (documents.length === 0) return null;
+      return { order, attemptId: currentAttemptId, documents };
+    } catch (e) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw e;
+    } finally {
+      client.release();
+    }
   }
   async close(): Promise<void> {
     await this.pool.end();

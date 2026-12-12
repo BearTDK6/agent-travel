@@ -1,11 +1,13 @@
-import { createCipheriv, randomBytes } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { createCipheriv, createHmac, randomBytes } from "node:crypto";
+import { describe, expect, it, vi } from "vitest";
 import type { Db } from "../src/hold.js";
 import {
+  assertItineraryLinkConfigured,
   FakeNotificationSender,
   MAX_SEND_ATTEMPTS,
   maskDestination,
   maskOrderCode,
+  mintItineraryLink,
   processNotificationOnce,
   processOtpOnce,
   renderNotification,
@@ -280,5 +282,176 @@ describe("processOtpOnce (OTA-040 queue)", () => {
     expect(sender.sent).toHaveLength(1);
     expect(sender.sent[0].body).toContain("654321");
     expect(calls.some((c) => c.text.includes("status = 'SENT'") && c.text.includes("otp_encrypted = ''"))).toBe(true);
+  });
+});
+
+describe("TICKET_ISSUED itinerary delivery (OTA-057, TC-38)", () => {
+  const orderId = "11111111-1111-4111-8111-111111111111";
+  const attemptId = "22222222-2222-4222-8222-222222222222";
+  const otherAttemptId = "33333333-3333-4333-8333-333333333333";
+  const linkEnv = {
+    ITINERARY_LINK_SECRET: "fake-itinerary-secret-057-worker",
+    ITINERARY_LINK_BASE_URL: "https://example.com/",
+    ITINERARY_LINK_TTL_HOURS: "72",
+  } as NodeJS.ProcessEnv;
+  const ticketPayload = {
+    ...payload,
+    holdUntil: null,
+    attemptId,
+    documentsMasked: ["***0123", "***0456"],
+  };
+  const ticketRow = (overrides: Record<string, unknown> = {}) =>
+    notificationRow({
+      order_id: orderId,
+      kind: "TICKET_ISSUED",
+      payload: ticketPayload,
+      order_status: "TICKETED",
+      current_ticket_attempt_id: attemptId,
+      ...overrides,
+    });
+
+  it("send-time guard: only TICKETED on the same ticket version sends", () => {
+    const now = new Date("2026-12-12T10:00:00Z");
+    const same = { payloadAttemptId: attemptId, currentAttemptId: attemptId };
+    expect(skipReason("TICKET_ISSUED", "TICKETED", null, now, null, null, same))
+      .toBeNull();
+    // Paid but not ticketed (still HELD) never gets a ticket email.
+    expect(skipReason("TICKET_ISSUED", "HELD", null, now, null, null, same))
+      .toMatch(/not TICKETED/);
+    expect(skipReason("TICKET_ISSUED", "EXPIRED", null, now, null, null, same))
+      .toMatch(/not TICKETED/);
+    // Superseded version / missing version facts fail closed.
+    expect(skipReason("TICKET_ISSUED", "TICKETED", null, now, null, null,
+      { payloadAttemptId: attemptId, currentAttemptId: otherAttemptId }))
+      .toMatch(/superseded/);
+    expect(skipReason("TICKET_ISSUED", "TICKETED", null, now, null, null,
+      { payloadAttemptId: null, currentAttemptId: attemptId }))
+      .toMatch(/superseded/);
+    expect(skipReason("TICKET_ISSUED", "TICKETED", null, now))
+      .toMatch(/superseded/);
+  });
+
+  it("template carries the send-time link + masked documents only, and requires the link", () => {
+    const minted = mintItineraryLink(
+      orderId, attemptId, new Date("2026-12-12T10:00:00Z"), linkEnv);
+    expect(minted.link).toMatch(
+      /^https:\/\/example\.com\/api\/v1\/itinerary\/v1\./);
+    expect(minted.expiresAt).toBe("2026-12-15T10:00:00.000Z");
+    const { subject, body } = renderNotification(
+      "TICKET_ISSUED", ticketPayload, brand, minted);
+    expect(subject).toContain("OTA•••56");
+    expect(body).toContain(minted.link);
+    expect(body).toContain("***0123");
+    expect(body).toContain("Hỗ trợ Muse");
+    expect(body).not.toContain("@");
+    expect(body).not.toMatch(/PNR|mã đặt chỗ [A-Z0-9]{6}|\d{13}/);
+    // No link minted -> fail closed, never a link-less ticket mail.
+    expect(() => renderNotification("TICKET_ISSUED", ticketPayload, brand))
+      .toThrow(/itinerary link/);
+  });
+
+  it("minted token matches the API verifier's HMAC format; config fails closed in production", () => {
+    const now = new Date("2026-12-12T10:00:00Z");
+    const { link } = mintItineraryLink(orderId, attemptId, now, linkEnv);
+    const token = link.split("/").at(-1) as string;
+    const [version, oid, aid, exp, sig] = token.split(".");
+    expect(version).toBe("v1");
+    expect(oid).toBe(orderId);
+    expect(aid).toBe(attemptId);
+    const expected = createHmac("sha256", linkEnv.ITINERARY_LINK_SECRET as string)
+      .update(`itinerary:v1:${orderId}:${attemptId}:${exp}`)
+      .digest("base64url");
+    expect(sig).toBe(expected);
+    expect(() => assertItineraryLinkConfigured(
+      { NODE_ENV: "production" } as NodeJS.ProcessEnv))
+      .toThrow(/ITINERARY_LINK_SECRET/);
+    expect(() => mintItineraryLink(orderId, attemptId, now,
+      { NODE_ENV: "production" } as NodeJS.ProcessEnv))
+      .toThrow(/ITINERARY_LINK_SECRET/);
+    expect(() => assertItineraryLinkConfigured(
+      { ITINERARY_LINK_TTL_HOURS: "0" } as NodeJS.ProcessEnv))
+      .toThrow(/ITINERARY_LINK_TTL_HOURS/);
+  });
+
+  it("sends once with a fresh link; token stays out of log and outbox writes", async () => {
+    const sender = new FakeNotificationSender();
+    const { db, calls } = mockDb((text) => {
+      if (text.includes("FROM notification_outbox")) {
+        return { rows: [ticketRow()], rowCount: 1 };
+      }
+      if (text.includes('"SystemConfig"')) {
+        return { rows: [{ config: { brandName: "Muse Travel", supportChannelLabel: "Hỗ trợ Muse" } }], rowCount: 1 };
+      }
+      return { rows: [], rowCount: 1 };
+    });
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    try {
+      const outcome = await processNotificationOnce(
+        db, sender, new Date(), linkEnv);
+      expect(outcome).toMatchObject({ action: "sent", kind: "TICKET_ISSUED" });
+    } finally {
+      const logged = logSpy.mock.calls.map((c) => c.join(" ")).join("\n");
+      logSpy.mockRestore();
+      expect(sender.sent).toHaveLength(1);
+      const linkMatch = sender.sent[0].body.match(
+        /https:\/\/example\.com\/api\/v1\/itinerary\/(v1\.\S+)/);
+      expect(linkMatch).not.toBeNull();
+      const token = linkMatch![1];
+      // Fake sender logs kind + masked destination only.
+      expect(logged).not.toContain(token);
+      expect(logged).toContain("k***@example.com");
+      // No outbox write (or any query param) carries the raw token.
+      expect(JSON.stringify(calls.map((c) => c.params ?? [])))
+        .not.toContain(token);
+      expect(sender.sent[0].body).not.toMatch(/\d{13}/);
+      const update = calls.find((c) => c.text.includes("status = 'SENT'"));
+      expect(update?.text).toContain("destination_encrypted = ''");
+      expect(calls.some((c) => /UPDATE orders/.test(c.text))).toBe(false);
+    }
+  });
+
+  it("skips when the order left TICKETED or the version was superseded", async () => {
+    for (const overrides of [
+      { order_status: "HELD" },
+      { current_ticket_attempt_id: otherAttemptId },
+      { current_ticket_attempt_id: null },
+    ]) {
+      const sender = new FakeNotificationSender();
+      const { db, calls } = mockDb((text) => {
+        if (text.includes("FROM notification_outbox")) {
+          return { rows: [ticketRow(overrides)], rowCount: 1 };
+        }
+        return { rows: [], rowCount: 1 };
+      });
+      const outcome = await processNotificationOnce(
+        db, sender, new Date(), linkEnv);
+      expect(outcome.action).toBe("skipped");
+      expect(sender.sent).toHaveLength(0);
+      const update = calls.find((c) => c.text.includes("status = 'SKIPPED'"));
+      expect(update?.text).toContain("destination_encrypted = ''");
+      expect(calls.some((c) => /UPDATE orders/.test(c.text))).toBe(false);
+    }
+  });
+
+  it("send failure retries on the outbox only; the ticketed order is untouched", async () => {
+    const failing: NotificationSender = {
+      send: async () => {
+        throw new Error("provider down");
+      },
+    };
+    const { db, calls } = mockDb((text) => {
+      if (text.includes("FROM notification_outbox")) {
+        return { rows: [ticketRow()], rowCount: 1 };
+      }
+      if (text.includes('"SystemConfig"')) return { rows: [], rowCount: 0 };
+      return { rows: [], rowCount: 1 };
+    });
+    const outcome = await processNotificationOnce(
+      db, failing, new Date(), linkEnv);
+    expect(outcome).toMatchObject({ action: "retry", kind: "TICKET_ISSUED" });
+    const update = calls.find(
+      (c) => c.text.includes("UPDATE notification_outbox") && c.params?.[1] === "PENDING");
+    expect(update?.params?.[2]).toBe(1); // attempts
+    expect(calls.some((c) => /UPDATE orders/.test(c.text))).toBe(false);
   });
 });

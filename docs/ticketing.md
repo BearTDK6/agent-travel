@@ -133,9 +133,12 @@ bình thường.
   thái an toàn.
 - Chưa có FE cho nhân viên ở hai endpoint này (dùng API trực
   tiếp); bàn hỗ trợ khách vẫn không có nút xuất vé (OTA-047).
-- Gửi/cho khách truy cập vé là OTA-057; đổi/hủy/void vé sau xuất
-  thuộc các OTA sau. Chưa có rate-limit riêng (đã có xác thực
-  nhân viên + phạm vi phụ trách + audit).
+- Gửi/cho khách truy cập vé đã làm ở OTA-057
+  (docs/itinerary-delivery.md): chuyển `TICKETED` xếp hàng
+  `TICKET_ISSUED` cùng transaction, dedupe theo attempt (phiên
+  bản vé), link hành trình ký HMAC sinh lúc gửi. Đổi/hủy/void vé
+  sau xuất thuộc các OTA sau. Chưa có rate-limit riêng (đã có
+  xác thực nhân viên + phạm vi phụ trách + audit).
 
 Test: `apps/api/test/ticketing.test.ts` (xuất thành công 2 khách
 × 2 chặng + chặn người khởi tạo thứ hai/replay/reconcile trùng,

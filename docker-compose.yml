@@ -69,6 +69,12 @@ services:
       REDIS_URL: redis://redis:6379
       MONGO_URL: mongodb://mongo:27017/ota_dev
       SESSION_SECRET: ${SESSION_SECRET:-demo-local-only-change-me}
+      # OTA-057: itinerary-link signing secret; unset -> falls back to
+      # SESSION_SECRET above. Worker must resolve the SAME secret or
+      # emailed links fail verification. Set a real one (same value
+      # for api+worker) before any non-demo deployment.
+      ITINERARY_LINK_SECRET: ${ITINERARY_LINK_SECRET:-}
+      ITINERARY_LINK_BASE_URL: ${ITINERARY_LINK_BASE_URL:-}
       # OTA-028: base64 32 bytes; unset -> dev-only fallback key + warning.
       PII_ENCRYPTION_KEY: ${PII_ENCRYPTION_KEY:-}
       # OTA-049: guests reach the API only through the web nginx (API
@@ -104,6 +110,12 @@ services:
       # until a real email/SMS provider is connected.
       PII_ENCRYPTION_KEY: ${PII_ENCRYPTION_KEY:-}
       NOTIFY_MODE: ${NOTIFY_MODE:-fake}
+      # OTA-057: worker mints the signed itinerary link at send time;
+      # it must resolve the same secret as the api (dedicated secret
+      # wins, else SESSION_SECRET — same demo default as api).
+      SESSION_SECRET: ${SESSION_SECRET:-demo-local-only-change-me}
+      ITINERARY_LINK_SECRET: ${ITINERARY_LINK_SECRET:-}
+      ITINERARY_LINK_BASE_URL: ${ITINERARY_LINK_BASE_URL:-}
       DATABASE_URL: postgres://${POSTGRES_USER:-ota}:${POSTGRES_PASSWORD:-ota}@postgres:5432/${POSTGRES_DB:-ota_dev}
       REDIS_URL: redis://redis:6379
       MONGO_URL: mongodb://mongo:27017/ota_dev

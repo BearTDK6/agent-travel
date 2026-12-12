@@ -11,6 +11,7 @@ import { hostname } from "node:os";
 import { Pool } from "pg";
 import { processOnce, type Db } from "./hold.js";
 import {
+  assertItineraryLinkConfigured,
   enqueueDueReminders,
   processNotificationOnce,
   processOtpOnce,
@@ -125,6 +126,10 @@ export async function runWorker(
 }
 
 async function main(): Promise<void> {
+  // OTA-057: fail fast when production has no itinerary-link
+  // signing secret (or a malformed TTL/base URL) instead of
+  // minting customer links with the dev placeholder at send time.
+  assertItineraryLinkConfigured();
   const connectionString = process.env.DATABASE_URL;
   if (!connectionString) {
     console.error("[worker] DATABASE_URL is not set; cannot poll hold_commands");

@@ -293,6 +293,15 @@ CREATE INDEX IF NOT EXISTS orders_pnr_idx ON orders(upper(pnr));
 -- cannot leak what it never receives. scheduled_for is the reminder
 -- time for HOLD_EXPIRY_REMINDER; next_attempt_at is the send-retry
 -- backoff. A send failure never touches the order row.
+-- OTA-057 (#58): kind TICKET_ISSUED reuses this table unchanged (kind
+-- is TEXT, no new column): queued by the API store in the TICKETED
+-- transaction with dedupe_key order:{id}:TICKET_ISSUED:{attemptId}
+-- (one row per ticket version) and payload attemptId +
+-- documentsMasked. The signed itinerary link is minted by the worker
+-- at send time and never stored here. Because no DDL changes, a
+-- restore drill (OTA-052) quarantines PENDING TICKET_ISSUED rows with
+-- the same generic UPDATE as every other kind, and pre-OTA-057
+-- backups drill unchanged (docs/itinerary-delivery.md).
 CREATE TABLE IF NOT EXISTS notification_outbox (
   id UUID PRIMARY KEY,
   order_id UUID NOT NULL REFERENCES orders(id),

@@ -15,6 +15,7 @@ kiện, mẫu email ẩn dữ liệu. Chưa có nhà cung cấp email/SMS thật
 | `HOLD_EXPIRY_REMINDER` | Cùng lúc HELD, hẹn `hold_until − 30 phút`; sweep bổ sung cho đơn HELD lọt vào cửa sổ nhắc mà chưa có lịch | Đơn còn `HELD` **và** chưa qua `hold_until` |
 | `ORDER_REJECTED` | Hãng từ chối (trực tiếp hoặc qua đối soát) | Đơn còn `REJECTED` |
 | `ORDER_EXPIRED` | Sweep hết hạn khóa thanh toán/hạn giữ | Đơn còn `EXPIRED` |
+| `TICKET_ISSUED` (OTA-057) | API xếp hàng cùng transaction chuyển `TICKETED`, dedupe theo attempt (phiên bản vé) | Đơn còn `TICKETED` đúng phiên bản; link hành trình ký HMAC sinh lúc gửi, không lưu trữ (docs/itinerary-delivery.md) |
 | OTP tra cứu (OTA-040) | `order_lookup_otp_outbox` khi khách yêu cầu OTP | Chưa hết hạn 5 phút |
 
 Xếp hàng **cùng transaction** với thay đổi trạng thái đơn (như
@@ -52,6 +53,10 @@ là khóa chống gửi trùng khi đối soát chạy lại hoặc worker resta
   hạn; log chỉ có id/kind/status/attempts.
 - Worker cần `PII_ENCRYPTION_KEY` **giống API** để giải mã địa chỉ/OTP
   (compose đã truyền; chưa đặt thì cả hai cùng dùng khóa fallback demo).
+- OTA-057: worker còn cần secret ký link hành trình **giống API**
+  (`ITINERARY_LINK_SECRET`, chưa đặt thì `SESSION_SECRET`; compose
+  đã truyền cả hai cho cả hai service). Production thiếu cả hai →
+  worker/API fail-fast lúc khởi động.
 - Hàng `FAILED`/`SKIPPED` giữ lại làm dấu vết kiểm toán kèm `last_error`;
   muốn gửi lại thủ công thì đặt lại `status='PENDING'`, `attempts=0`,
   `next_attempt_at=NULL` (địa chỉ đã bị xoá ở `FAILED`/`SKIPPED` nên
