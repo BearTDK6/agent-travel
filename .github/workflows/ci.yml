@@ -81,3 +81,85 @@ jobs:
       - uses: actions/checkout@v4
       - run: docker compose config --quiet
       - run: docker compose build api worker web
+
+  e2e:
+    # OTA-012: Playwright drives the real demo flow (search -> pick a
+    # non-first fare package -> hold -> HELD -> reload) on desktop +
+    # mobile against an isolated fake API + web preview that
+    # playwright.config.ts starts itself. Catches wrong-fare-code
+    # selection bugs that unit/API tests cannot see.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      PROVIDER_MODE: fake
+      # Throwaway CI-only database (service container below). Book
+      # queues a hold command and the worker drains it to HELD, so
+      # e2e needs real Postgres — the in-memory store stays PENDING.
+      E2E_DATABASE_URL: postgres://ota_e2e:ota_e2e@localhost:5432/ota_e2e
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: ota_e2e
+          POSTGRES_PASSWORD: ota_e2e
+          POSTGRES_DB: ota_e2e
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ota_e2e -d ota_e2e"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+
+      # Same pnpm/node setup as the ci job (see comments there).
+      - name: Install pnpm (version from packageManager)
+        uses: pnpm/action-setup@v4
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+
+      - name: Install dependencies (frozen lockfile)
+        run: pnpm install --frozen-lockfile
+
+      # The e2e servers run from dist (API) and the production web
+      # build (vite preview), and the spec imports the OTA-011
+      # fixtures from the contracts dist — build everything first.
+      - name: Build @ota/contracts
+        run: pnpm --filter @ota/contracts build
+
+      - name: Build
+        run: pnpm build
+
+      - name: Install Playwright Chromium
+        run: pnpm exec playwright install --with-deps chromium
+
+      # The redactor guards the failure artefacts below; prove it on
+      # a synthetic trace before trusting it with a real one.
+      - name: Test trace redactor (synthetic zip)
+        run: python3 scripts/test_redact_trace.py
+
+      - name: Run e2e (desktop + mobile)
+        run: pnpm test:e2e
+
+      # Traces record session cookie / CSRF header values. Redact
+      # before upload, and only upload when redaction succeeded —
+      # an unredacted trace must never become an artefact.
+      - name: Redact traces
+        id: redact
+        if: failure()
+        run: python3 scripts/redact-trace.py test-results
+
+      - name: Upload redacted test results
+        if: failure() && steps.redact.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-test-results
+          path: test-results
+          retention-days: 7
+          if-no-files-found: ignore
