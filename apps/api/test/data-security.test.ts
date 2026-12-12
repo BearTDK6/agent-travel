@@ -107,6 +107,45 @@ describe("log redaction hardening (OTA-068)", () => {
       .not.toContain("fake-pass");
     expect(redactText("plain message, no PII")).toBe("plain message, no PII");
   });
+
+  it("QA #129: compound keys beyond the first pass stay redacted", () => {
+    const out = redactForLog({
+      secretKey: "fake-secret-key",
+      accessKey: "fake-access-key",
+      encryptionKey: "fake-encryption-key",
+      passwordHash: "fake-hash",
+      verificationCode: "654321",
+      cvvCode: "987",
+      pinCode: "1357",
+      passengerName: "Fake Passenger",
+      customerName: "Fake Customer",
+      holderName: "Fake Holder",
+      dobValue: "1990-01-01",
+      birthDateValue: "1990-01-01",
+      authHeader: "fake-raw-token",
+      sessionCookie: "fake-cookie",
+      refreshTokenValue: "fake-refresh",
+      privateKeyPem: "fake-pem",
+      brandName: "Muse Travel",
+      fileName: "report.pdf",
+    }) as any;
+    for (const k of [
+      "secretKey", "accessKey", "encryptionKey", "passwordHash",
+      "verificationCode", "cvvCode", "pinCode", "passengerName",
+      "customerName", "holderName", "dobValue", "birthDateValue",
+      "authHeader", "sessionCookie", "refreshTokenValue", "privateKeyPem",
+    ]) {
+      expect(out[k], k).toBe(REDACTED);
+    }
+    expect(out.brandName).toBe("Muse Travel");
+    expect(out.fileName).toBe("report.pdf");
+    // Labelled codes without a separator, and pin/secretKey labels.
+    expect(redactText("OTP 654321 sent")).not.toContain("654321");
+    expect(redactText("verification code 654321")).not.toContain("654321");
+    expect(redactText("pin=1357")).not.toContain("1357");
+    expect(redactText("secretKey=fake-secret-key")).not.toContain("fake-secret-key");
+    expect(redactText("OTP sent to customer")).toBe("OTP sent to customer");
+  });
 });
 
 describe("lookup OTP/grant TTL + in-memory deletion (OTA-068)", () => {

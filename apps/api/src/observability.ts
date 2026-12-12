@@ -48,18 +48,31 @@ const SENSITIVE_KEYS = new Set([
  * suffix or contains an identity/contact fragment. `name` stays
  * exact-only so `brandName`/`fileName` remain loggable.
  */
-const SENSITIVE_SUFFIXES = ["token", "secret", "password", "apikey", "privatekey"];
+const SENSITIVE_SUFFIXES = ["token", "secret", "password", "apikey", "privatekey", "key"];
 const SENSITIVE_FRAGMENTS = [
   "email", "phone", "passport", "dateofbirth", "cardnumber",
+  // QA #129: compound keys the first pass missed — secretKey is
+  // caught by the "key" suffix; these catch the value anywhere in
+  // the name (passwordHash, refreshTokenValue, sessionCookie,
+  // privateKeyPem, verificationCode, birthDateValue, mobileNumber).
+  "password", "secret", "token", "cookie", "credential",
+  "authorization", "privatekey", "verification", "passcode",
+  "birthdate", "mobile", "telephone",
 ];
+/** `*Name` keys are personal (passengerName, holderName) except
+ *  these operational labels that stay loggable. */
+const LOGGABLE_NAME_KEYS = new Set(["brandname", "filename"]);
 function isSensitiveKey(key: string): boolean {
   const normalized = key.toLowerCase().replace(/[^a-z0-9]/g, "");
   if (SENSITIVE_KEYS.has(normalized)) return true;
   if (SENSITIVE_SUFFIXES.some((s) => normalized.endsWith(s))) return true;
   if (SENSITIVE_FRAGMENTS.some((s) => normalized.includes(s))) return true;
-  // otp/pnr as a whole word part: otpCode, codeOtp, pnrValue...
-  return normalized.startsWith("otp") || normalized.endsWith("otp") ||
-    normalized.startsWith("pnr") || normalized.endsWith("pnr");
+  if (normalized.endsWith("name") && !LOGGABLE_NAME_KEYS.has(normalized)) return true;
+  // Short codes as a whole word part: otpCode, pinCode, cvvCode,
+  // dobValue, authHeader, codeOtp, pnrValue...
+  return ["otp", "pnr", "pin", "cvv", "dob", "auth"].some(
+    (p) => normalized.startsWith(p) || normalized.endsWith(p),
+  );
 }
 
 /**
@@ -95,9 +108,13 @@ export function redactText(text: string): string {
     .replace(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g, REDACTED)
     .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, `Bearer ${REDACTED}`)
     .replace(
-      /\b(otp|pnr|token|secret|password|api[-_ ]?key|authorization|cookie|grant|signature)\b\s*[:=]\s*[^\s,;]+/gi,
+      /\b(otp|pnr|pin|cvv|token|secret|password|api[-_ ]?key|secret[-_ ]?key|access[-_ ]?key|private[-_ ]?key|authorization|cookie|grant|signature|verification[-_ ]?code|passcode)\b\s*[:=]\s*[^\s,;]+/gi,
       `$1=${REDACTED}`,
     )
+    // QA #129: labelled codes without a separator ("OTP 654321",
+    // "verification code 654321") — digits only, so "OTP sent"
+    // stays readable.
+    .replace(/\b(otp|pin|verification code|passcode)\s+\d{4,8}\b/gi, `$1=${REDACTED}`)
     .replace(/enc:v1:[A-Za-z0-9+/=]+/g, REDACTED)
     .replace(/\/itinerary\/[^\s/]+/g, `/itinerary/${REDACTED}`)
     .replace(/\bv1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.\d+\.[A-Za-z0-9_-]+/g, REDACTED)

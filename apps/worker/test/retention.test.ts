@@ -116,6 +116,21 @@ describe("worker error-log scrubbing (OTA-068)", () => {
     expect(safeErrorMessage("not an error")).toBe("unknown error");
     expect(safeErrorMessage(new Error("plain failure"))).toBe("plain failure");
   });
+
+  it("QA #129: card/phone separators, secretKey/pin/grant labels, OTP without separator, enc:v1:", () => {
+    const raw =
+      "card 4111 1111 1111 1111 phone +84 901 234 567 secretKey=fake-key " +
+      "pin=1357 grant=fake-grant OTP 654321 stored enc:v1:Zm9vYmFy";
+    for (const out of [scrubStoredError(raw), safeErrorMessage(new Error(raw))]) {
+      expect(out).not.toContain("4111");
+      expect(out).not.toContain("901");
+      expect(out).not.toContain("fake-key");
+      expect(out).not.toContain("1357");
+      expect(out).not.toContain("fake-grant");
+      expect(out).not.toContain("654321");
+      expect(out).not.toContain("Zm9v");
+    }
+  });
 });
 
 describe("worker PII key handling (OTA-068)", () => {

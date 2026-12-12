@@ -74,12 +74,26 @@ issue #69).
    hợp đồng vận hành hiện tại.
 5. **Support note là plaintext** do nhân viên nhập — có thể chứa
    PII nếu nhân viên dán vào; chưa có quét/che tự động hay xóa.
-6. **Chưa kiểm chứng trên PostgreSQL thật:** purge được test bằng
-   mock Db (SQL + thứ tự + rollback) và logic TTL bằng
-   InMemoryStore; Docker/PostgreSQL không chạy được trên VM của
-   agent nên chưa chạy purge trên DB thật, chưa đo hiệu năng purge
-   trên bảng lớn (chưa có index riêng cho cột hết hạn của
-   challenge/grant — quy mô demo nhỏ, xem lại khi dữ liệu lớn).
+6. **Hiệu năng purge trên bảng lớn chưa đo** (chưa có index riêng
+   cho cột hết hạn của challenge/grant — quy mô demo nhỏ, xem lại
+   khi dữ liệu lớn). Purge đã chạy trên PostgreSQL thật ở QA #129
+   (seed hết hạn/còn hạn, xóa đúng 7 nhóm, không đụng
+   orders/support/audit/order_events, chạy lại idempotent).
 7. Backup chứa toàn bộ PII đã mã hoá + khóa nằm ngoài backup;
    khôi phục/xóa backup theo `scripts/backup-db.sh` (giữ
    `BACKUP_KEEP` bản) — chưa diễn tập xóa backup trong lượt này.
+
+## Bổ sung QA độc lập #129 (2026-12-12)
+
+QA đối kháng tìm thêm khe hở redact và đã vá trong lượt QA:
+`redactForLog` lọt `secretKey`/`accessKey`/`encryptionKey`/
+`passwordHash`/`verificationCode`/`cvvCode`/`pinCode`/
+`passengerName` (và các khóa `*Name` cá nhân khác, trừ
+`brandName`/`fileName`)/`dobValue`/`authHeader`/`sessionCookie`/
+`refreshTokenValue`/`privateKeyPem`; `redactText` lọt
+`OTP 654321` không dấu phân cách, `pin=…`, `secretKey=…`; scrub
+phía worker (`scrubStoredError`/`safeErrorMessage`) yếu hơn API —
+lọt thẻ/SĐT có dấu phân cách và `enc:v1:` ở log lỗi. Đã mở rộng
+mảnh/hậu tố nhạy cảm + nhãn text, worker dùng chung một hàm scrub,
+kèm test hồi quy ở `data-security.test.ts` + `retention.test.ts`.
+Các mục "cần quyết định" 1–5, 7 ở trên vẫn còn đúng.

@@ -16,6 +16,7 @@ import {
   enqueueDueReminders,
   processNotificationOnce,
   processOtpOnce,
+  scrubStoredError,
   senderFromEnv,
   type NotificationSender,
 } from "./notify.js";
@@ -39,15 +40,10 @@ export function workerStatus(): { status: string; providerMode: string } {
  */
 export function safeErrorMessage(err: unknown): string {
   const message = err instanceof Error ? err.message : "unknown error";
-  return message
-    .replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s]+/gi, "[REDACTED-URL]")
-    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [REDACTED]")
-    .replace(
-      /\b(otp|pnr|token|secret|password|api[-_ ]?key)\b\s*[:=]\s*[^\s,;]+/gi,
-      "$1=[REDACTED]",
-    )
-    .replace(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g, "[REDACTED]")
-    .replace(/\b\d{9,}\b/g, "[REDACTED]");
+  // QA #129: one scrub implementation for log + stored errors —
+  // the previous inline copy missed card/phone separators and
+  // enc:v1: blobs that scrubStoredError already handled.
+  return scrubStoredError(message);
 }
 
 /** Exponential backoff for DB errors: 1s, 2s, 4s, ... capped at 30s. */

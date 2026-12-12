@@ -58,11 +58,17 @@ export function scrubStoredError(message: string): string {
     .replace(/\bv1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.\d+\.[A-Za-z0-9_-]+/g, "[REDACTED]")
     .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [REDACTED]")
     .replace(
-      /\b(otp|pnr|token|secret|password|api[-_ ]?key)\b\s*[:=]\s*[^\s,;]+/gi,
+      /\b(otp|pnr|pin|cvv|token|secret|password|api[-_ ]?key|secret[-_ ]?key|access[-_ ]?key|private[-_ ]?key|authorization|cookie|grant|signature|verification[-_ ]?code|passcode)\b\s*[:=]\s*[^\s,;]+/gi,
       "$1=[REDACTED]",
     )
+    // QA #129: labelled codes without a separator ("OTP 654321").
+    .replace(/\b(otp|pin|verification code|passcode)\s+\d{4,8}\b/gi, "$1=[REDACTED]")
     .replace(/enc:v1:[A-Za-z0-9+/=]+/g, "[REDACTED]")
     .replace(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g, "[REDACTED]")
+    // Card-like / VN phone with separators (mirrors API redactText;
+    // QA #129 found the worker copy missing these).
+    .replace(/\b(?:\d[ -]?){12,18}\d\b/g, "[REDACTED]")
+    .replace(/(?:\+84|0)(?:[ .-]?\d){8,10}\b/g, "[REDACTED]")
     .replace(/\b\d{9,}\b/g, "[REDACTED]");
 }
 
