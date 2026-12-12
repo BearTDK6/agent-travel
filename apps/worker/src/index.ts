@@ -24,12 +24,15 @@ import {
   purgeExpiredEphemeralData,
   RETENTION_INTERVAL_MS,
 } from "./retention.js";
+import { resolveProviderMode } from "./provider-mode.js";
 
 export const POLL_INTERVAL_MS = 1_000;
 export const MAX_BACKOFF_MS = 30_000;
 
 export function workerStatus(): { status: string; providerMode: string } {
-  return { status: "polling", providerMode: process.env.PROVIDER_MODE ?? "fake" };
+  // OTA-006: report the resolved mode, never the raw env label — an
+  // unsupported PROVIDER_MODE must not masquerade as a real source.
+  return { status: "polling", providerMode: resolveProviderMode() };
 }
 
 /**
@@ -165,6 +168,10 @@ export async function runWorker(
 }
 
 async function main(): Promise<void> {
+  // OTA-006: only the FakeFlightProvider exists; production+fake
+  // without the explicit demo opt-in (or an unsupported
+  // PROVIDER_MODE) fails fast before polling hold commands.
+  resolveProviderMode();
   // OTA-057: fail fast when production has no itinerary-link
   // signing secret (or a malformed TTL/base URL) instead of
   // minting customer links with the dev placeholder at send time.

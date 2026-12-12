@@ -54,6 +54,12 @@ services:
       NODE_ENV: production
       API_PORT: 3001
       PROVIDER_MODE: ${PROVIDER_MODE:-fake}
+      # OTA-006: compose is the internal DEMO (NODE_ENV=production +
+      # FakeFlightProvider). Production refuses fake unless this
+      # explicit demo opt-in is set — never set it on a real
+      # deployment; without a real provider the safe state is
+      # refusing to start. See docs/fake-flight-provider.md.
+      ALLOW_FAKE_FLIGHT_PROVIDER_DEMO: "true"
       DATABASE_URL: postgres://${POSTGRES_USER:-ota}:${POSTGRES_PASSWORD:-ota}@postgres:5432/${POSTGRES_DB:-ota_dev}
       MONGO_URL: mongodb://mongo:27017/ota_dev
       SESSION_SECRET: ${SESSION_SECRET:-demo-local-only-change-me}
@@ -97,6 +103,12 @@ services:
     environment:
       NODE_ENV: production
       PROVIDER_MODE: ${PROVIDER_MODE:-fake}
+      # OTA-006: compose is the internal DEMO (NODE_ENV=production +
+      # FakeFlightProvider). Production refuses fake unless this
+      # explicit demo opt-in is set — never set it on a real
+      # deployment; without a real provider the safe state is
+      # refusing to start. See docs/fake-flight-provider.md.
+      ALLOW_FAKE_FLIGHT_PROVIDER_DEMO: "true"
       # OTA-041: worker decrypts notification destinations / OTPs with
       # the same key the api encrypted them with; sender stays fake
       # until a real email/SMS provider is connected.

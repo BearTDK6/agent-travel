@@ -246,7 +246,8 @@ describe("accept-new-payments + previous-secret config (OTA-064)", () => {
   describe("createApp startup guards from env", () => {
     const KEYS = ["NODE_ENV", "PAYMENT_GATEWAY_MODE", "SESSION_SECRET",
       "PAYMENT_GATEWAY_MERCHANT_ID", "PAYMENT_GATEWAY_SECRET",
-      "PAYMENT_GATEWAY_SECRET_PREVIOUS", "PAYMENT_GATEWAY_ACCEPT_NEW_PAYMENTS"];
+      "PAYMENT_GATEWAY_SECRET_PREVIOUS", "PAYMENT_GATEWAY_ACCEPT_NEW_PAYMENTS",
+      "ALLOW_FAKE_FLIGHT_PROVIDER_DEMO"];
     const saved = { ...process.env };
     afterEach(() => {
       for (const k of KEYS) {
@@ -270,6 +271,7 @@ describe("accept-new-payments + previous-secret config (OTA-064)", () => {
 
     it("fake + production still refused, acceptance flag or not", () => {
       process.env.NODE_ENV = "production";
+      process.env.ALLOW_FAKE_FLIGHT_PROVIDER_DEMO = "true"; // OTA-006 demo opt-in
       process.env.PAYMENT_GATEWAY_MODE = "fake";
       process.env.PAYMENT_GATEWAY_ACCEPT_NEW_PAYMENTS = "false";
       process.env.SESSION_SECRET = "fake-session-secret-064-test";

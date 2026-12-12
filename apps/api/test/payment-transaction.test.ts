@@ -140,7 +140,8 @@ describe("resolvePaymentGatewayMode (OTA-053)", () => {
 describe("createApp startup guard (OTA-053)", () => {
   const saved = { ...process.env };
   afterEach(() => {
-    for (const k of ["NODE_ENV", "PAYMENT_GATEWAY_MODE", "SESSION_SECRET", "PII_ENCRYPTION_KEY"]) {
+    for (const k of ["NODE_ENV", "PAYMENT_GATEWAY_MODE", "SESSION_SECRET", "PII_ENCRYPTION_KEY",
+      "ALLOW_FAKE_FLIGHT_PROVIDER_DEMO"]) {
       if (saved[k] === undefined) delete process.env[k];
       else process.env[k] = saved[k];
     }
@@ -148,6 +149,7 @@ describe("createApp startup guard (OTA-053)", () => {
 
   it("production + PAYMENT_GATEWAY_MODE=fake fails fast at createApp", () => {
     process.env.NODE_ENV = "production";
+    process.env.ALLOW_FAKE_FLIGHT_PROVIDER_DEMO = "true"; // OTA-006 demo opt-in
     process.env.PAYMENT_GATEWAY_MODE = "fake";
     process.env.SESSION_SECRET = "test-only-session-secret";
     expect(() => createApp(new InMemoryStore({ ...DEFAULT_SYSTEM_CONFIG, featureFlags: { hold: true, payment: true, ticketing: true } }))).toThrow(/refused/);
@@ -157,6 +159,7 @@ describe("createApp startup guard (OTA-053)", () => {
 
   it("production without fake mode starts normally", () => {
     process.env.NODE_ENV = "production";
+    process.env.ALLOW_FAKE_FLIGHT_PROVIDER_DEMO = "true"; // OTA-006 demo opt-in
     delete process.env.PAYMENT_GATEWAY_MODE;
     process.env.SESSION_SECRET = "test-only-session-secret";
     process.env.PII_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString("base64"); // OTA-068

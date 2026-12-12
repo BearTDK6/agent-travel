@@ -166,7 +166,8 @@ describe("IPN config + signature helpers (OTA-054)", () => {
     const saved = { ...process.env };
     afterEach(() => {
       for (const k of ["NODE_ENV", "PAYMENT_GATEWAY_MODE", "SESSION_SECRET",
-        "PAYMENT_GATEWAY_MERCHANT_ID", "PAYMENT_GATEWAY_SECRET"]) {
+        "PAYMENT_GATEWAY_MERCHANT_ID", "PAYMENT_GATEWAY_SECRET",
+        "ALLOW_FAKE_FLIGHT_PROVIDER_DEMO"]) {
         if (saved[k] === undefined) delete process.env[k];
         else process.env[k] = saved[k];
       }
@@ -187,6 +188,7 @@ describe("IPN config + signature helpers (OTA-054)", () => {
       process.env.PAYMENT_GATEWAY_SECRET = SECRET;
       expect(() => createApp(new InMemoryStore({ ...DEFAULT_SYSTEM_CONFIG, featureFlags: { hold: true, payment: true, ticketing: true } }))).not.toThrow();
       process.env.NODE_ENV = "production";
+    process.env.ALLOW_FAKE_FLIGHT_PROVIDER_DEMO = "true"; // OTA-006 demo opt-in
       process.env.SESSION_SECRET = "test-only-session-secret";
       expect(() => createApp(new InMemoryStore({ ...DEFAULT_SYSTEM_CONFIG, featureFlags: { hold: true, payment: true, ticketing: true } }))).toThrow(/refused/);
     });

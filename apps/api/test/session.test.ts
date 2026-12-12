@@ -116,8 +116,10 @@ describe("#110 session cookie over HTTP", () => {
     const prevNodeEnv = process.env.NODE_ENV;
     const prevSecret = process.env.SESSION_SECRET;
     const prevPiiKey = process.env.PII_ENCRYPTION_KEY;
+    const prevDemo = process.env.ALLOW_FAKE_FLIGHT_PROVIDER_DEMO;
     try {
       process.env.NODE_ENV = "production";
+      process.env.ALLOW_FAKE_FLIGHT_PROVIDER_DEMO = "true"; // OTA-006 demo opt-in
       delete process.env.SESSION_SECRET;
       expect(() => createApp(new InMemoryStore())).toThrow(/SESSION_SECRET/);
       process.env.SESSION_SECRET = "test-only-secret";
@@ -128,6 +130,8 @@ describe("#110 session cookie over HTTP", () => {
       else process.env.NODE_ENV = prevNodeEnv;
       if (prevPiiKey === undefined) delete process.env.PII_ENCRYPTION_KEY;
       else process.env.PII_ENCRYPTION_KEY = prevPiiKey;
+      if (prevDemo === undefined) delete process.env.ALLOW_FAKE_FLIGHT_PROVIDER_DEMO;
+      else process.env.ALLOW_FAKE_FLIGHT_PROVIDER_DEMO = prevDemo;
       if (prevSecret === undefined) delete process.env.SESSION_SECRET;
       else process.env.SESSION_SECRET = prevSecret;
     }

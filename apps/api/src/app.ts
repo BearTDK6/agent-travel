@@ -117,6 +117,7 @@ import {
 } from "./analytics.js";
 import type { ItineraryRecord } from "./store.js";
 import { fakeProviderLatencyMsFromEnv } from "./perf.js";
+import { resolveProviderMode } from "./provider-mode.js";
 
 const QUOTE_TTL_MS = 15 * 60_000;
 /** OTA-018: search-cache lifetime. A search older than this is stale:
@@ -638,6 +639,10 @@ export function createApp(
     analyticsRateLimitPerMin?: number;
   } = {},
 ): Express {
+  // OTA-006: only the FakeFlightProvider exists; an unsupported
+  // PROVIDER_MODE or production+fake without the explicit demo
+  // opt-in fails fast at startup, before serving anything.
+  const providerMode = resolveProviderMode();
   // OTA-053: fake payment gateway is opt-in only and refused in
   // production — fail fast at startup, before serving anything.
   const paymentGatewayMode = resolvePaymentGatewayMode(options.paymentGatewayMode);
@@ -784,7 +789,7 @@ export function createApp(
     res.setHeader("Cache-Control", "no-store");
     res.json({
       status: "ok",
-      providerMode: process.env.PROVIDER_MODE ?? "fake",
+      providerMode,
       // OTA-020: provider-sample sink counters (recorded / dropped-quota /
       // write-errors). No sample content, no customer data here.
       samples: sampleSink.metrics(),
@@ -941,7 +946,7 @@ export function createApp(
     // dead MongoDB cannot fail or delay the search response.
     void sampleSink.record(buildSearchSample({
       searchId,
-      provider: process.env.PROVIDER_MODE ?? "fake",
+      provider: providerMode,
       providerRef,
       scenario,
       origin,
