@@ -61,3 +61,21 @@ export interface Order {
   passengers?: PassengerInput[]; contact?: ContactInput;
   offer?: Offer | null; scenario?: string; nextStep?: string; actions?: string[];
 }
+
+/** OTA-046: order-lookup wire types (mirror @ota/contracts OTA-040). */
+export interface LookupChallenge { challengeId: string; expiresAt: string; message: string }
+export interface LookupGrant { grant: string; expiresAt: string; scope: "ORDER_READ"; orderCode: string }
+export interface LookupOrderView {
+  orderCode: string; status: string;
+  totalPriceVnd: number; serviceFeeVnd: number;
+  bookedTotalPriceVnd: number | null;
+  holdUntil: string | null; payBy: string | null; pnr: string | null;
+  passengers: { type: PassengerType; firstName: string; lastName: string }[];
+  contactMasked: string;
+  offer: Offer; createdAt: string;
+  legs: { direction: string; status: string; passengerCount: number;
+    departureAt: string | null; previousDepartureAt: string | null;
+    scheduleChanged: boolean }[];
+  paymentBlocked: boolean; scheduleChanged: boolean; priceMismatch: boolean;
+  nextStep: string; actions: string[];
+}

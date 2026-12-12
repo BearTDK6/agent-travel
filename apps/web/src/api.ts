@@ -1,5 +1,6 @@
 import type {
-  Airport, CabinClass, ContactInput, Offer, Order, PassengerCounts, PassengerInput, Quote, Scenario, SearchResult,
+  Airport, CabinClass, ContactInput, LookupChallenge, LookupGrant, LookupOrderView,
+  Offer, Order, PassengerCounts, PassengerInput, Quote, Scenario, SearchResult,
 } from "./types.js";
 
 export class ApiError extends Error {
@@ -115,6 +116,21 @@ export const api = {
     }),
   getOrder: (orderId: string) =>
     request<Order>(`/api/v1/orders/${encodeURIComponent(orderId)}`),
+  // OTA-046: cross-device lookup over OTA-040. The challenge response
+  // is intentionally identical for match/no-match; the grant is a
+  // short-lived read-only token the caller keeps in memory only.
+  lookupChallenge: (body: { code: string; contact: string }) =>
+    request<LookupChallenge>("/api/v1/order-lookup/challenges", {
+      method: "POST", body: JSON.stringify(body),
+    }),
+  lookupVerify: (body: { challengeId: string; otp: string }) =>
+    request<LookupGrant>("/api/v1/order-lookup/verify", {
+      method: "POST", body: JSON.stringify(body),
+    }),
+  lookupOrder: (grant: string) =>
+    request<LookupOrderView>("/api/v1/order-lookup/order", {
+      headers: { "x-lookup-grant": grant },
+    }),
 };
 
 /** POST tạo search (202) rồi poll GET tới khi có offers / trạng thái kết thúc. */

@@ -1,25 +1,29 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DEFAULT_SYSTEM_CONFIG, type SystemConfig } from "@ota/contracts";
 import { fetchSystemConfig } from "./systemConfig.js";
-import { api, newIdempotencyKey, searchFlights } from "./api.js";
+import { ApiError, api, newIdempotencyKey, searchFlights } from "./api.js";
 import {
   PASSENGER_LABEL, dateInputValue, dayOffset, formatDateTimeVi, formatDateVi,
   formatDuration, formatTime, formatVnd,
 } from "./format.js";
 import {
-  CABIN_LABELS, CABIN_OPTIONS, TIME_BUCKETS,
-  comparePackages, displayName, filterAndSortOffers, firstErrorField, passengerReviewRows,
+  CABIN_LABELS, CABIN_OPTIONS, LOOKUP_GRANT_EXPIRED_MESSAGE, LOOKUP_MAX_SENDS,
+  LOOKUP_SENT_MESSAGE, TIME_BUCKETS,
+  canResendLookupOtp, comparePackages, displayName, filterAndSortOffers, firstErrorField,
+  formatCountdown, isCompleteLookupOtp, lookupErrorMessage, lookupResendCooldownSeconds,
+  maskLookupContactInput, normalizeLookupOtpInput, passengerReviewRows, secondsUntil,
+  validateLookupRequest,
   orderPollDelayMs, orderTrackingView, passengerTypeList, quoteVersionKey, resultsEmptyState,
   reviewConsentValid, totalPassengers,
   validatePassengerForm, validateSearchCriteria,
   type FieldErrors, type SortMode, type TimeBucket,
 } from "./logic.js";
 import type {
-  Airport, CabinClass, FarePackage, Offer, Order, PassengerCounts, PassengerInput,
-  PassengerType, Quote, Scenario, SearchResult,
+  Airport, CabinClass, FarePackage, LookupOrderView, Offer, Order, PassengerCounts,
+  PassengerInput, PassengerType, Quote, Scenario, SearchResult,
 } from "./types.js";
 
-type Screen = "search" | "results" | "checkout" | "order";
+type Screen = "search" | "results" | "checkout" | "order" | "lookup";
 
 const FALLBACK_AIRPORTS: Airport[] = [
   { code: "HAN", name: "Sân bay Nội Bài", city: "Hà Nội" },
@@ -44,10 +48,15 @@ function orderIdFromHash(): string | null {
   const m = window.location.hash.match(/^#\/don-hang\/(.+)$/);
   return m ? decodeURIComponent(m[1]) : null;
 }
+// OTA-046: the lookup hash carries no code/grant — both stay in memory,
+// so a shared/refreshed link can never reopen someone else's order.
+function isLookupHash(): boolean {
+  return window.location.hash === "#/tra-cuu";
+}
 
 export default function App() {
   const [config, setConfig] = useState<SystemConfig>(DEFAULT_SYSTEM_CONFIG);
-  const [screen, setScreen] = useState<Screen>(() => (orderIdFromHash() ? "order" : "search"));
+  const [screen, setScreen] = useState<Screen>(() => (orderIdFromHash() ? "order" : isLookupHash() ? "lookup" : "search"));
   const [sessionError, setSessionError] = useState<string | null>(null);
   const [origin, setOrigin] = useState<Airport>(FALLBACK_AIRPORTS[0]);
   const [destination, setDestination] = useState<Airport>(FALLBACK_AIRPORTS[1]);
@@ -86,6 +95,7 @@ export default function App() {
     const onHash = () => {
       const id = orderIdFromHash();
       if (id) { setOrderId(id); setScreen("order"); }
+      else if (isLookupHash()) setScreen("lookup");
     };
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
@@ -94,6 +104,11 @@ export default function App() {
   const goOrder = useCallback((id: string) => {
     window.location.hash = `/don-hang/${encodeURIComponent(id)}`;
     setOrderId(id); setScreen("order"); window.scrollTo({ top: 0 });
+  }, []);
+
+  const goLookup = useCallback(() => {
+    window.location.hash = "/tra-cuu";
+    setScreen("lookup"); window.scrollTo({ top: 0 });
   }, []);
 
   const resetToSearch = useCallback(() => {
@@ -146,7 +161,7 @@ export default function App() {
     } finally { setQuoteBusy(null); }
   }
 
-  const stepIdx = screen === "search" ? 0 : screen === "results" ? 1 : screen === "checkout" ? 2 : 3;
+  const stepIdx = screen === "search" ? 0 : screen === "results" ? 1 : screen === "checkout" ? 2 : screen === "order" ? 3 : -1;
   const styleVars = { "--primary": config.primaryColor, "--accent": config.accentColor } as React.CSSProperties;
 
   return (
@@ -159,6 +174,7 @@ export default function App() {
             <span><strong>{config.brandName}</strong><small>{config.brandTagline}</small></span>
           </button>
           <span className="support-label">{config.supportChannelLabel}</span>
+          <button type="button" className="btn ghost" onClick={goLookup}>Tra cứu đơn</button>
         </div>
       </header>
       <main className="container">
@@ -170,7 +186,10 @@ export default function App() {
             </li>
           ))}
         </ol>
-        {sessionError && screen !== "order" && <p className="alert warn">{sessionError}</p>}
+        {sessionError && screen !== "order" && screen !== "lookup" && <p className="alert warn">{sessionError}</p>}
+        {screen === "lookup" && (
+          <LookupScreen config={config} onNewBooking={resetToSearch} />
+        )}
         {screen === "search" && (
           <SearchScreen config={config} origin={origin} destination={destination}
             setOrigin={setOrigin} setDestination={setDestination}
@@ -1223,6 +1242,273 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
         <button type="button" className="btn ghost" onClick={p.onNewBooking}>Đặt chuyến khác</button>
       </div>
       <p className="muted">Bạn có thể tải lại trang này — đơn vẫn hiển thị đúng nhờ mã đơn trên đường dẫn, và việc tải lại không gửi thêm yêu cầu giữ chỗ nào.</p>
+    </section>
+  );
+}
+
+/* ---------------- Tra cứu đơn khác thiết bị (OTA-046) ----------------
+ * Flow over the OTA-040 API: code + contact -> OTP -> read-only order.
+ * The challenge reply and every OTP failure use one generic message,
+ * so this screen never confirms an order exists. Grant + OTP are kept
+ * in memory only; when the grant expires (clock or 401) the order is
+ * cleared from the screen and the traveller starts again. There are
+ * deliberately no payment/book actions here — actions stays []. */
+function LookupScreen(p: { config: SystemConfig; onNewBooking: () => void }) {
+  const [step, setStep] = useState<"request" | "otp" | "order">("request");
+  const [code, setCode] = useState("");
+  const [contact, setContact] = useState("");
+  const [fieldErrors, setFieldErrors] = useState<{ code?: string; contact?: string }>({});
+  const [otp, setOtp] = useState("");
+  const [challengeId, setChallengeId] = useState<string | null>(null);
+  const [challengeExpiresAt, setChallengeExpiresAt] = useState<string | null>(null);
+  const [sends, setSends] = useState(0);
+  const [resendAtMs, setResendAtMs] = useState(0);
+  const [grant, setGrant] = useState<string | null>(null);
+  const [grantExpiresAt, setGrantExpiresAt] = useState<string | null>(null);
+  const [order, setOrder] = useState<LookupOrderView | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (step === "request") return;
+    const t = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(t);
+  }, [step]);
+
+  const expireGrant = useCallback(() => {
+    setGrant(null); setGrantExpiresAt(null); setOrder(null);
+    setOtp(""); setChallengeId(null); setChallengeExpiresAt(null);
+    setSends(0); setStep("request");
+    setError(null); setNotice(LOOKUP_GRANT_EXPIRED_MESSAGE);
+  }, []);
+
+  // Grant clock ran out while viewing: drop the order immediately.
+  useEffect(() => {
+    if (step === "order" && grantExpiresAt && secondsUntil(grantExpiresAt, nowMs) <= 0)
+      expireGrant();
+  }, [step, grantExpiresAt, nowMs, expireGrant]);
+
+  async function requestOtp(isResend: boolean) {
+    if (busy) return;
+    if (!isResend) {
+      const errors = validateLookupRequest(code, contact);
+      setFieldErrors(errors);
+      if (errors.code || errors.contact) return;
+    }
+    setBusy(true); setError(null);
+    try {
+      const ch = await api.lookupChallenge({ code: code.trim(), contact: contact.trim() });
+      const nextSends = isResend ? sends + 1 : 1;
+      setChallengeId(ch.challengeId);
+      setChallengeExpiresAt(ch.expiresAt);
+      setSends(nextSends);
+      setResendAtMs(Date.now() + lookupResendCooldownSeconds(nextSends) * 1000);
+      setOtp("");
+      setNotice(LOOKUP_SENT_MESSAGE);
+      setStep("otp");
+      setNowMs(Date.now());
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Chưa gửi được mã OTP. Vui lòng thử lại.");
+    } finally { setBusy(false); }
+  }
+
+  async function verifyOtp() {
+    if (busy || !challengeId) return;
+    if (!isCompleteLookupOtp(otp)) {
+      setError("Vui lòng nhập đủ 6 số của mã OTP.");
+      return;
+    }
+    setBusy(true); setError(null);
+    try {
+      const g = await api.lookupVerify({ challengeId, otp });
+      const view = await api.lookupOrder(g.grant);
+      // Only the granted order is ever shown; the OTP is spent.
+      setGrant(g.grant); setGrantExpiresAt(g.expiresAt);
+      setOrder(view); setOtp(""); setNotice(null);
+      setStep("order"); setNowMs(Date.now());
+    } catch (e) {
+      setOtp("");
+      if (e instanceof ApiError && e.code === "LOOKUP_GRANT_INVALID") expireGrant();
+      else setError(e instanceof ApiError
+        ? lookupErrorMessage(e.status, e.code, e.message)
+        : "Chưa xác minh được mã OTP. Vui lòng thử lại.");
+    } finally { setBusy(false); }
+  }
+
+  async function reloadOrder() {
+    if (busy || !grant) return;
+    setBusy(true); setError(null);
+    try {
+      setOrder(await api.lookupOrder(grant));
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 401) expireGrant();
+      else setError(e instanceof Error ? e.message : "Không tải lại được đơn. Vui lòng thử lại.");
+    } finally { setBusy(false); }
+  }
+
+  function startOver() {
+    setStep("request"); setCode(""); setContact(""); setOtp("");
+    setChallengeId(null); setChallengeExpiresAt(null); setSends(0);
+    setGrant(null); setGrantExpiresAt(null); setOrder(null);
+    setFieldErrors({}); setError(null); setNotice(null);
+  }
+
+  const cooldownLeft = Math.max(0, Math.ceil((resendAtMs - nowMs) / 1000));
+  const otpSecondsLeft = challengeExpiresAt ? secondsUntil(challengeExpiresAt, nowMs) : 0;
+  const grantSecondsLeft = grantExpiresAt ? secondsUntil(grantExpiresAt, nowMs) : 0;
+
+  if (step === "order" && order) {
+    return (
+      <section className="card order">
+        <div aria-live="polite">
+          <div className="status-banner info">
+            <h2>Đơn {order.orderCode} — {order.status}</h2>
+            <p>Bạn đang xem đơn ở chế độ chỉ đọc. Quyền xem còn{" "}
+              <strong>{formatCountdown(grantSecondsLeft)}</strong>; hết quyền, màn hình sẽ
+              tự đóng và cần nhập lại mã OTP.</p>
+            {order.nextStep && <p>{order.nextStep}</p>}
+          </div>
+        </div>
+        {(order.paymentBlocked || order.scheduleChanged || order.priceMismatch) && (
+          <p className="alert warn" role="alert">
+            Đơn đang cần bộ phận hỗ trợ kiểm tra
+            {order.scheduleChanged ? " (giờ bay đã thay đổi)" : ""}
+            {order.priceMismatch ? " (giá hãng xác nhận có chênh lệch)" : ""}
+            {" "}— vui lòng chưa thanh toán và liên hệ {p.config.supportChannelLabel}
+            {p.config.supportPhone ? ` · ${p.config.supportPhone}` : ""}
+            {p.config.supportEmail ? ` · ${p.config.supportEmail}` : ""}.
+          </p>
+        )}
+        {error && <p className="alert error" role="alert">{error}</p>}
+        <dl className="order-facts">
+          <div><dt>Mã đơn</dt><dd>{order.orderCode}</dd></div>
+          <div><dt>Trạng thái</dt><dd>{order.status}</dd></div>
+          {order.pnr && <div><dt>Mã đặt chỗ (PNR)</dt><dd>{order.pnr}</dd></div>}
+          <div><dt>Tổng tiền</dt><dd>{formatVnd(order.totalPriceVnd)}</dd></div>
+          {p.config.serviceFeeDisplay === "separate" && order.serviceFeeVnd > 0 && (
+            <div><dt>Trong đó phí dịch vụ</dt><dd>{formatVnd(order.serviceFeeVnd)}</dd></div>
+          )}
+          {typeof order.bookedTotalPriceVnd === "number" &&
+            order.bookedTotalPriceVnd !== order.totalPriceVnd && (
+            <div><dt>Tổng tiền hãng xác nhận</dt><dd>{formatVnd(order.bookedTotalPriceVnd)}</dd></div>
+          )}
+          {(order.holdUntil || order.payBy) && (
+            <div><dt>Hạn giữ / thanh toán</dt>
+              <dd>{formatDateTimeVi((order.holdUntil ?? order.payBy) as string)}</dd></div>
+          )}
+          <div><dt>Liên hệ</dt><dd>{order.contactMasked}</dd></div>
+        </dl>
+        <h3>Hành trình</h3>
+        <OfferSummary offer={order.offer} />
+        {order.legs.length > 1 && (
+          <ul>
+            {order.legs.map((leg) => (
+              <li key={leg.direction}>
+                {leg.direction === "return" ? "Chiều về" : "Chiều đi"}: {leg.status}
+                {" · "}{leg.passengerCount} khách
+                {leg.departureAt ? ` · khởi hành ${formatDateTimeVi(leg.departureAt)}` : ""}
+                {leg.scheduleChanged && leg.previousDepartureAt
+                  ? ` (giờ cũ ${formatDateTimeVi(leg.previousDepartureAt)})` : ""}
+              </li>
+            ))}
+          </ul>
+        )}
+        {order.passengers.length > 0 && (
+          <>
+            <h3>Hành khách</h3>
+            <ul>
+              {order.passengers.map((x, i) => (
+                <li key={i}>{x.lastName} {x.firstName} — {PASSENGER_LABEL[x.type] ?? x.type}</li>
+              ))}
+            </ul>
+          </>
+        )}
+        <div className="modal-actions">
+          <button type="button" className="btn primary" disabled={busy} onClick={reloadOrder}>
+            {busy ? "Đang tải…" : "Tải lại trạng thái"}
+          </button>
+          <button type="button" className="btn ghost" onClick={startOver}>Tra cứu đơn khác</button>
+          <button type="button" className="btn ghost" onClick={p.onNewBooking}>Đặt chuyến mới</button>
+        </div>
+        <p className="muted">Tra cứu chỉ để xem đơn — thanh toán/giữ chỗ vẫn thực hiện trên
+          thiết bị đã đặt vé hoặc qua {p.config.supportChannelLabel}.</p>
+      </section>
+    );
+  }
+
+  return (
+    <section className="card">
+      <h2>Tra cứu đơn hàng</h2>
+      <p className="muted">Đổi thiết bị hoặc mất phiên đặt vé? Nhập mã đơn (hoặc mã đặt chỗ
+        PNR) cùng email/số điện thoại đã dùng khi đặt, chúng tôi sẽ gửi mã OTP để xác minh.</p>
+      {notice && <p className="alert warn" role="status">{notice}</p>}
+      {error && <p className="alert error" role="alert">{error}</p>}
+      {step === "request" && (
+        <form onSubmit={(e) => { e.preventDefault(); void requestOtp(false); }} noValidate>
+          <div className="field">
+            <label htmlFor="lookup-code">Mã đơn hoặc mã đặt chỗ (PNR)</label>
+            <input id="lookup-code" value={code} autoComplete="off"
+              aria-invalid={!!fieldErrors.code}
+              aria-describedby={fieldErrors.code ? "lookup-code-error" : undefined}
+              onChange={(e) => setCode(e.target.value.toUpperCase())} />
+            {fieldErrors.code && (
+              <p className="field-error" id="lookup-code-error" role="alert">{fieldErrors.code}</p>
+            )}
+          </div>
+          <div className="field">
+            <label htmlFor="lookup-contact">Email hoặc số điện thoại liên hệ</label>
+            <input id="lookup-contact" value={contact} autoComplete="email"
+              aria-invalid={!!fieldErrors.contact}
+              aria-describedby={fieldErrors.contact ? "lookup-contact-error" : undefined}
+              onChange={(e) => setContact(e.target.value)} />
+            {fieldErrors.contact && (
+              <p className="field-error" id="lookup-contact-error" role="alert">{fieldErrors.contact}</p>
+            )}
+          </div>
+          <div className="modal-actions">
+            <button type="submit" className="btn primary" disabled={busy}>
+              {busy ? "Đang gửi…" : "Gửi mã OTP"}
+            </button>
+            <button type="button" className="btn ghost" onClick={p.onNewBooking}>Đặt chuyến mới</button>
+          </div>
+        </form>
+      )}
+      {step === "otp" && (
+        <form onSubmit={(e) => { e.preventDefault(); void verifyOtp(); }} noValidate>
+          <p>Mã OTP (nếu thông tin khớp) được gửi tới{" "}
+            <strong>{maskLookupContactInput(contact)}</strong>.
+            {otpSecondsLeft > 0
+              ? <> Mã còn hiệu lực <strong>{formatCountdown(otpSecondsLeft)}</strong>.</>
+              : <> Mã đã hết hiệu lực — vui lòng gửi lại mã mới.</>}
+          </p>
+          <div className="field">
+            <label htmlFor="lookup-otp">Mã OTP 6 số</label>
+            <input id="lookup-otp" value={otp} inputMode="numeric" autoComplete="one-time-code"
+              onChange={(e) => setOtp(normalizeLookupOtpInput(e.target.value))} />
+          </div>
+          <div className="modal-actions">
+            <button type="submit" className="btn primary" disabled={busy || !isCompleteLookupOtp(otp)}>
+              {busy ? "Đang xác minh…" : "Xem đơn hàng"}
+            </button>
+            <button type="button" className="btn ghost"
+              disabled={busy || !canResendLookupOtp(sends, cooldownLeft)}
+              onClick={() => void requestOtp(true)}>
+              {sends >= LOOKUP_MAX_SENDS
+                ? "Đã đạt giới hạn gửi mã, thử lại sau 15 phút"
+                : cooldownLeft > 0
+                  ? `Gửi lại mã sau ${cooldownLeft} giây`
+                  : "Gửi lại mã OTP"}
+            </button>
+            <button type="button" className="btn ghost" onClick={startOver}>
+              Nhập mã đơn khác
+            </button>
+          </div>
+          <p className="muted">Gửi lại sẽ làm mã OTP cũ mất hiệu lực. Không chia sẻ mã OTP
+            với bất kỳ ai, kể cả nhân viên hỗ trợ.</p>
+        </form>
+      )}
     </section>
   );
 }

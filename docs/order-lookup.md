@@ -45,3 +45,23 @@ Chưa có nhà cung cấp email/SMS thật. Mặc định OTP vào hàng đợi
 kênh thật, cắm `OtpSender` vào `createApp` hoặc để worker đọc hàng đợi —
 hợp đồng API không đổi. Demo fake vì vậy chưa tự gửi được OTP ra ngoài;
 kiểm thử dùng sender bắt OTP trong bộ nhớ + probe đọc hàng đợi đã mã hoá.
+
+## Giao diện tra cứu (OTA-046)
+
+Màn hình `#/tra-cuu` (nút "Tra cứu đơn" ở header): nhập mã đơn/PNR +
+email/SĐT → nhập OTP 6 số → xem đơn chỉ đọc (trạng thái, hành trình,
+tổng tiền, hạn giữ, khách không ngày sinh, liên hệ đã che, cảnh báo
+PARTIAL/đổi giờ/chênh giá nếu có). Không có nút thanh toán/giữ chỗ
+trong luồng này.
+
+- Thông báo "đã gửi" và lỗi OTP dùng **một câu chung** cho mọi trường
+  hợp (khớp/không khớp/sai OTP/hết hạn/quá số lần thử) — giao diện
+  không xác nhận đơn có tồn tại hay không.
+- Gửi lại OTP: chờ 30 giây lần đầu, 60 giây lần sau, tối đa 3 lần gửi
+  trong một lượt tra cứu (khớp giới hạn server 3/15 phút); gửi lại làm
+  OTP cũ mất hiệu lực. Hết hạn OTP thì màn hình báo hết hiệu lực và
+  cho gửi lại theo cùng giới hạn.
+- Quyền xem (grant) + OTP chỉ giữ trong bộ nhớ trang, không lưu
+  localStorage, không nằm trên URL. Hết 15 phút hoặc API trả
+  `401 LOOKUP_GRANT_INVALID` thì đơn bị xoá khỏi màn hình, quay về
+  bước nhập mã với thông báo hết quyền.

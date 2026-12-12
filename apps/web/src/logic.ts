@@ -407,3 +407,93 @@ export function orderTrackingView(order: {
 export function orderPollDelayMs(attempt: number): number {
   return Math.min(1500 * 2 ** Math.max(0, attempt), 15_000);
 }
+
+/** OTA-046: cross-device order lookup (FE over the OTA-040 API).
+ *  Anti-enumeration is a UI rule too: the sent/failed copy is identical
+ *  whether the code+contact matched an order or not, so the screen can
+ *  never confirm that an order exists. The grant and OTP live only in
+ *  component memory — never localStorage, never the URL hash. */
+export const LOOKUP_SENT_MESSAGE =
+  "Nếu mã và thông tin liên hệ khớp với một đơn, mã OTP sẽ được gửi tới liên hệ đó. Vui lòng kiểm tra và nhập mã trong 5 phút.";
+export const LOOKUP_OTP_ERROR_MESSAGE =
+  "Mã OTP chưa đúng hoặc đã hết hạn. Vui lòng kiểm tra lại, hoặc gửi lại mã mới.";
+export const LOOKUP_GRANT_EXPIRED_MESSAGE =
+  "Quyền xem đơn đã hết hạn. Vui lòng nhập lại mã đơn và mã OTP để xem tiếp.";
+/** Sends per lookup flow, mirroring the server's 3-per-15-minutes cap
+ *  for one code+contact (OTA-040); the server stays authoritative. */
+export const LOOKUP_MAX_SENDS = 3;
+
+export interface LookupFieldErrors { code?: string; contact?: string }
+
+/** Shape-only validation (same plausibility rules as the API): it must
+ *  not hint whether a well-formed code/contact actually matches. */
+export function validateLookupRequest(code: string, contact: string): LookupFieldErrors {
+  const errors: LookupFieldErrors = {};
+  const normalizedCode = code.replace(/[\s-]/g, "").toUpperCase();
+  if (!normalizedCode) errors.code = "Vui lòng nhập mã đơn hoặc mã đặt chỗ (PNR).";
+  else if (!/^[A-Z0-9]{4,20}$/.test(normalizedCode))
+    errors.code = "Mã đơn/PNR gồm 4–20 ký tự chữ và số.";
+  const trimmed = contact.trim();
+  if (!trimmed) errors.contact = "Vui lòng nhập email hoặc số điện thoại đã dùng khi đặt vé.";
+  else if (trimmed.includes("@")) {
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed.toLowerCase()))
+      errors.contact = "Email chưa đúng định dạng.";
+  } else {
+    let digits = trimmed.replace(/\D/g, "");
+    if (digits.startsWith("84") && digits.length >= 11) digits = `0${digits.slice(2)}`;
+    if (digits.length < 9 || digits.length > 11)
+      errors.contact = "Số điện thoại chưa đúng định dạng.";
+  }
+  return errors;
+}
+
+/** OTP input keeps digits only, at most the 6 the API issues. */
+export function normalizeLookupOtpInput(raw: string): string {
+  return raw.replace(/\D/g, "").slice(0, 6);
+}
+export function isCompleteLookupOtp(otp: string): boolean {
+  return /^\d{6}$/.test(otp);
+}
+
+/** Resend cooldown after `sends` sends so far: 30s, then 60s, capped.
+ *  Together with LOOKUP_MAX_SENDS this bounds resends in the UI; the
+ *  server limit applies regardless of what the client does. */
+export function lookupResendCooldownSeconds(sends: number): number {
+  if (sends <= 1) return 30;
+  return 60;
+}
+export function canResendLookupOtp(sends: number, cooldownSecondsLeft: number): boolean {
+  return sends < LOOKUP_MAX_SENDS && cooldownSecondsLeft <= 0;
+}
+
+/** Whole seconds until an ISO instant, never negative; NaN-safe. */
+export function secondsUntil(iso: string, nowMs: number): number {
+  const at = new Date(iso).getTime();
+  if (Number.isNaN(at)) return 0;
+  return Math.max(0, Math.ceil((at - nowMs) / 1000));
+}
+export function formatCountdown(totalSeconds: number): string {
+  const s = Math.max(0, Math.floor(totalSeconds));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+
+/** Map a lookup API failure to copy that leaks nothing: every verify
+ *  failure (wrong/expired/used/too many attempts/decoy) reads the
+ *  same, and an invalid grant always reads as "expired". */
+export function lookupErrorMessage(
+  status: number, code: string | undefined, fallback: string,
+): string {
+  if (status === 401 && code === "LOOKUP_FAILED") return LOOKUP_OTP_ERROR_MESSAGE;
+  if (status === 401 && code === "LOOKUP_GRANT_INVALID") return LOOKUP_GRANT_EXPIRED_MESSAGE;
+  return fallback;
+}
+
+/** Recognisable-but-masked echo of the contact the traveller typed,
+ *  for the OTP step ("gửi tới a***@example.com / ***4567"). */
+export function maskLookupContactInput(contact: string): string {
+  const trimmed = contact.trim();
+  const at = trimmed.indexOf("@");
+  if (at > 0) return `${trimmed[0]}***${trimmed.slice(at)}`;
+  const digits = trimmed.replace(/\D/g, "");
+  return digits.length >= 4 ? `***${digits.slice(-4)}` : "***";
+}
