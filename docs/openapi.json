@@ -3,7 +3,7 @@
   "info": {
     "title": "OTA vé máy bay nội địa — API lõi (demo S0)",
     "version": "0.1.0",
-    "description": "OpenAPI lõi cho luồng đặt vé demo S0 (OTA-003, #4): phiên khách -> cấu hình hệ thống -> danh mục sân bay/hãng -> tìm chuyến -> báo giá -> tạo đơn -> giữ chỗ -> đọc đơn.\n\nPhạm vi: chỉ các endpoint lõi trên. API còn có nhóm thanh toán, tra cứu đơn bằng OTP, hỗ trợ (support), analytics, observability và health/ready — chưa nằm trong spec này, xem `apps/api/src/app.ts` và các tài liệu `docs/*.md` tương ứng.\n\nQuy ước chung:\n- Phiên khách: cookie httpOnly `ota_session` (ký, SameSite=Lax, 30 ngày) cấp bởi `GET /api/v1/session`. Mọi đối tượng (search/quote/order) gắn với phiên sở hữu; sai phiên trả 404 NOT_FOUND như không tồn tại, không rò rỉ sự tồn tại.\n- Mọi POST cần header `x-csrf-token` khớp phiên (403 CSRF_FAILED nếu thiếu/sai). Tạo đơn và giữ chỗ cần thêm header `Idempotency-Key` chống trùng.\n- Lỗi luôn là JSON `{ code, message, traceId, action, retryable }` (schema ApiError); `message` là tiếng Việt cho người dùng, `action` là gợi ý thao tác tiếp theo cho client, `traceId` trùng header `x-trace-id` để hỗ trợ tra cứu. JSON hỏng -> 400 VALIDATION_ERROR; body quá 100 KB -> 413 PAYLOAD_TOO_LARGE; lỗi nội bộ -> 500 INTERNAL_ERROR (retryable).\n- Tiền là VND số nguyên do máy chủ tính; client không quyết giá/hạn giữ. Thương hiệu, phí hiển thị, kênh hỗ trợ và cờ tính năng đọc từ `GET /api/v1/system-config` (bảng SystemConfig trong DB), không hard-code ở client.\n- Thời gian là ISO 8601; giờ bay kèm offset +07:00. Ngày bay `departureDate` dạng YYYY-MM-DD theo giờ Việt Nam.\n- Trạng thái search/quote/order và ý nghĩa từng giá trị: xem `docs/state-dictionary.md`. Kiểu TypeScript dùng chung FE/BE nằm ở `packages/contracts`; spec này là bản mô tả máy đọc được của cùng hợp đồng (kiểm chứng tự động ở `apps/api/test/openapi-contract.test.ts`).\n- Dữ liệu hiện tại là nhà cung cấp giả (FakeFlightProvider) cho demo: chưa đặt vé thật, chưa thu tiền, chưa xuất vé thật."
+    "description": "OpenAPI lõi cho luồng đặt vé demo S0 (OTA-003, #4): phiên khách -> cấu hình hệ thống -> danh mục sân bay/hãng -> tìm chuyến -> báo giá -> tạo đơn -> giữ chỗ -> đọc đơn.\n\nPhạm vi: chỉ các endpoint lõi trên. API còn có nhóm thanh toán, tra cứu đơn bằng OTP, hỗ trợ (support), analytics, observability và health/ready — chưa nằm trong spec này, xem `apps/api/src/app.ts` và các tài liệu `docs/*.md` tương ứng.\n\nQuy ước chung:\n- Phiên khách: cookie httpOnly `ota_session` (ký, SameSite=Lax, 30 ngày) cấp bởi `GET /api/v1/session`. Mọi đối tượng (search/quote/order) gắn với phiên sở hữu; sai phiên trả 404 NOT_FOUND như không tồn tại, không rò rỉ sự tồn tại.\n- Mọi POST cần header `x-csrf-token` khớp phiên (403 CSRF_FAILED nếu thiếu/sai). Tạo đơn và giữ chỗ cần thêm header `Idempotency-Key` chống trùng.\n- Lỗi luôn là JSON `{ code, message, traceId, action, retryable }` (schema ApiError); `message` là tiếng Việt cho người dùng, `action` là gợi ý thao tác tiếp theo cho client, `traceId` trùng header `x-trace-id` để hỗ trợ tra cứu. JSON hỏng -> 400 VALIDATION_ERROR; body quá 100 KB -> 413 PAYLOAD_TOO_LARGE; lỗi nội bộ -> 500 INTERNAL_ERROR (retryable).\n- Trường lạ trong request bị máy chủ bỏ qua (đặc biệt giá client tự gửi khi tạo đơn không có hiệu lực, OTA-028); trường đã khai báo sai kiểu bị từ chối 400, không ép kiểu ngầm.\n- Tiền là VND số nguyên do máy chủ tính; client không quyết giá/hạn giữ. Thương hiệu, phí hiển thị, kênh hỗ trợ và cờ tính năng đọc từ `GET /api/v1/system-config` (bảng SystemConfig trong DB), không hard-code ở client.\n- Thời gian là ISO 8601; giờ bay kèm offset +07:00. Ngày bay `departureDate` dạng YYYY-MM-DD theo giờ Việt Nam.\n- Trạng thái search/quote/order và ý nghĩa từng giá trị: xem `docs/state-dictionary.md`. Kiểu TypeScript dùng chung FE/BE nằm ở `packages/contracts`; spec này là bản mô tả máy đọc được của cùng hợp đồng (kiểm chứng tự động ở `apps/api/test/openapi-contract.test.ts`).\n- Dữ liệu hiện tại là nhà cung cấp giả (FakeFlightProvider) cho demo: chưa đặt vé thật, chưa thu tiền, chưa xuất vé thật."
   },
   "servers": [
     {
@@ -397,6 +397,16 @@
                 }
               }
             }
+          },
+          "413": {
+            "description": "Body quá 100 KB (PAYLOAD_TOO_LARGE).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
           }
         }
       }
@@ -441,6 +451,16 @@
               }
             }
           },
+          "400": {
+            "description": "JSON hỏng (VALIDATION_ERROR) — body không phải JSON hợp lệ.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "403": {
             "description": "Thiếu/sai mã CSRF hoặc chưa có phiên (CSRF_FAILED).",
             "content": {
@@ -463,6 +483,16 @@
           },
           "410": {
             "description": "Báo giá đã hết hạn 15 phút (QUOTE_EXPIRED, action REQUOTE).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Body quá 100 KB (PAYLOAD_TOO_LARGE).",
             "content": {
               "application/json": {
                 "schema": {
@@ -573,6 +603,16 @@
               }
             }
           },
+          "413": {
+            "description": "Body quá 100 KB (PAYLOAD_TOO_LARGE).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "422": {
             "description": "TERMS_NOT_ACCEPTED (chưa chấp thuận điều khoản), TOTAL_MISMATCH (tổng client thấy đã lệch, action REQUOTE) hoặc PRICE_NOT_ACCEPTED (báo giá PRICE_CHANGED chưa accept, action ACCEPT_PRICE).",
             "content": {
@@ -643,8 +683,7 @@
                 "type": "object",
                 "description": "Body rỗng.",
                 "properties": {},
-                "required": [],
-                "additionalProperties": false
+                "required": []
               }
             }
           }
@@ -692,6 +731,16 @@
           },
           "409": {
             "description": "IDEMPOTENCY_CONFLICT: cùng khóa đã dùng với nội dung/đơn khác.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Body quá 100 KB (PAYLOAD_TOO_LARGE).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1453,8 +1502,7 @@
             },
             "required": [
               "adults"
-            ],
-            "additionalProperties": false
+            ]
           },
           "scenario": {
             "$ref": "#/components/schemas/Scenario"
@@ -1472,8 +1520,7 @@
           "destination",
           "departureDate",
           "passengers"
-        ],
-        "additionalProperties": false
+        ]
       },
       "FlightSearchCreated": {
         "type": "object",
@@ -1584,8 +1631,7 @@
           "searchId",
           "offerId",
           "packageId"
-        ],
-        "additionalProperties": false
+        ]
       },
       "FlightQuote": {
         "type": "object",
@@ -1670,8 +1716,7 @@
           "firstName",
           "lastName",
           "dateOfBirth"
-        ],
-        "additionalProperties": false
+        ]
       },
       "OrderContact": {
         "type": "object",
@@ -1694,8 +1739,7 @@
           "name",
           "email",
           "phone"
-        ],
-        "additionalProperties": false
+        ]
       },
       "CreateOrderRequest": {
         "type": "object",
@@ -1733,8 +1777,7 @@
           "passengers",
           "contact",
           "acceptedTerms"
-        ],
-        "additionalProperties": false
+        ]
       },
       "OrderLegStatus": {
         "type": "string",

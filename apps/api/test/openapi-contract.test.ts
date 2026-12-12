@@ -79,6 +79,10 @@ describe("openapi spec structure", () => {
       if (method === "post") {
         const params = (op.parameters ?? []).map((p: any) => p.name);
         expect(params, `${method} ${path}`).toContain("x-csrf-token");
+        // QA #139: malformed JSON (400) and the 100 KB body cap (413)
+        // apply to every POST in app.ts, so every POST documents them.
+        expect(codes, `${method} ${path}`).toContain("400");
+        expect(codes, `${method} ${path}`).toContain("413");
       }
     }
     // Idempotency-Key is mandatory where the handler enforces it.
@@ -166,6 +170,12 @@ describe("openapi spec structure", () => {
     for (const action of actions) {
       expect(stateDictionary, action).toContain(`\`${action}\``);
     }
+    // QA #139: the shared TS type must carry csrfToken like the spec
+    // Session schema and the real GET /session response do.
+    expect(contractsSource).toMatch(
+      /export interface SessionResponse \{[^}]*csrfToken: string/,
+    );
+    expect(spec.components.schemas.Session.required).toContain("csrfToken");
   });
 });
 
@@ -250,6 +260,11 @@ describe("malformed requests to core endpoints (OTA-003 acceptance)", () => {
       ["more than 9 passengers", { ...valid, passengers: { adults: 9, children: 1 } }],
       ["unknown scenario", { ...valid, scenario: "explode" }],
       ["unknown cabin class", { ...valid, cabinClass: "SUITE" }],
+      // QA #139: wrong JSON types are structural errors, not coercions.
+      ["adults as string", { ...valid, passengers: { adults: "1" } }],
+      ["children as string", { ...valid, passengers: { adults: 1, children: "0" } }],
+      ["scenario null", { ...valid, scenario: null }],
+      ["directOnly as string", { ...valid, directOnly: "yes" }],
     ];
     for (const [name, body] of cases) {
       const res = await client.call("POST", "/api/v1/flight-searches", body);

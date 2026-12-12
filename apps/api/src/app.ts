@@ -865,6 +865,14 @@ export function createApp(
     if (!validDateString(body.departureDate)) return badRequest(res, "Ngày bay phải có dạng YYYY-MM-DD.");
     if (body.departureDate < todayInVietnam()) return badRequest(res, "Ngày bay không được ở quá khứ.");
     const p = isRecord(body.passengers) ? body.passengers : {};
+    // OTA-003 QA #139: declared fields with the wrong JSON type are a
+    // structural 400, never silently coerced ("1" adults, null scenario,
+    // "yes" directOnly used to slip through as valid searches).
+    if ([p.adults, p.children, p.infants].some(
+      (v) => v !== undefined && typeof v !== "number",
+    )) {
+      return badRequest(res, "Số hành khách phải là số nguyên.");
+    }
     const passengers: PassengerCounts = {
       adults: Number(p.adults),
       children: Number(p.children ?? 0),
@@ -879,6 +887,9 @@ export function createApp(
     ) {
       return badRequest(res, "Số hành khách không hợp lệ (tối đa 9, em bé không nhiều hơn người lớn).");
     }
+    if (body.scenario !== undefined && typeof body.scenario !== "string") {
+      return badRequest(res, "Kịch bản demo không hợp lệ.");
+    }
     const scenario = (typeof body.scenario === "string" ? body.scenario : "success") as Scenario;
     if (!SCENARIOS.includes(scenario)) return badRequest(res, "Kịch bản demo không hợp lệ.");
     // OTA-021: cabin + direct-only criteria from the search form. Both
@@ -887,6 +898,9 @@ export function createApp(
     const cabinClass = body.cabinClass === undefined ? undefined : body.cabinClass as CabinClass;
     if (cabinClass !== undefined && !CABIN_CLASSES.includes(cabinClass)) {
       return badRequest(res, "Hạng ghế không hợp lệ.");
+    }
+    if (body.directOnly !== undefined && typeof body.directOnly !== "boolean") {
+      return badRequest(res, "directOnly phải là true/false.");
     }
     const directOnly = body.directOnly === true;
 

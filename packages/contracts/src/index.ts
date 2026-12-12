@@ -82,7 +82,7 @@ export interface ApiError {
   action: string;
   retryable: boolean;
 }
-export interface SessionResponse { sessionId: string; serverTime: string }
+export interface SessionResponse { sessionId: string; csrfToken: string; serverTime: string }
 export interface Airport {
   code: string; // IATA, uppercase
   name: string; // Vietnamese name with diacritics
