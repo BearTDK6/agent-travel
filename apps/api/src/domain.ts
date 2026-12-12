@@ -287,7 +287,7 @@ export function orderPresentation(
   // the difference with the customer first (TC-12/TC-24).
   if (status === "HELD" && opts.priceMismatch) {
     return {
-      nextStep: "Tổng tiền hãng xác nhận khác với tổng tiền bạn đã đồng ý. Vui lòng chưa thanh toán và không đặt lại — bộ phận hỗ trợ đang kiểm tra chênh lệch và sẽ liên hệ với bạn.",
+      nextStep: "Tổng tiền hãng xác nhận khác với tổng tiền bạn đã đồng ý. Vui lòng chưa thanh toán và không đặt lại — bộ phận hỗ trợ đang kiểm tra chênh lệch và sẽ liên hệ với bạn. Đơn này chưa có vé.",
       actions: ["CONTACT_SUPPORT"],
     };
   }
@@ -295,7 +295,7 @@ export function orderPresentation(
   // the customer accepts the new time — support owns the conversation.
   if (status === "HELD" && opts.scheduleChanged) {
     return {
-      nextStep: "Hãng đã thay đổi giờ khởi hành của chuyến bay. Vui lòng chưa thanh toán — bộ phận hỗ trợ sẽ liên hệ để xác nhận giờ bay mới với bạn.",
+      nextStep: "Hãng đã thay đổi giờ khởi hành của chuyến bay. Vui lòng chưa thanh toán — bộ phận hỗ trợ sẽ liên hệ để xác nhận giờ bay mới với bạn. Đơn này chưa có vé.",
       actions: ["CONTACT_SUPPORT"],
     };
   }
@@ -303,7 +303,7 @@ export function orderPresentation(
     case "DRAFT":
       return { nextStep: "Đơn đã được lưu, chưa gửi yêu cầu giữ chỗ, chưa thu tiền và chưa có vé. Vui lòng xác nhận giữ chỗ để tiếp tục.", actions: ["BOOK"] };
     case "PENDING":
-      return { nextStep: "Đang xử lý giữ chỗ, vui lòng chờ trong giây lát và không đặt lại.", actions: ["WAIT"] };
+      return { nextStep: "Đang xử lý giữ chỗ — chưa thu tiền và chưa có vé. Vui lòng chờ trong giây lát và không đặt lại.", actions: ["WAIT"] };
     case "HELD":
       return { nextStep: "Đã giữ chỗ thành công — chưa thu tiền và chưa có vé. Vui lòng thanh toán trước hạn giữ chỗ để hãng xuất vé.", actions: [] };
     case "UNKNOWN":
@@ -315,7 +315,7 @@ export function orderPresentation(
       // attempt limit. The support channel itself comes from
       // SystemConfig (FE renders it) — never hard-code it here.
       return {
-        nextStep: "Chưa xác minh được trạng thái giữ chỗ với hãng sau nhiều lần kiểm tra. Bộ phận hỗ trợ đang xử lý đơn này, vui lòng không đặt lại và liên hệ kênh hỗ trợ để được kiểm tra.",
+        nextStep: "Chưa xác minh được trạng thái giữ chỗ với hãng sau nhiều lần kiểm tra. Bộ phận hỗ trợ đang xử lý đơn này, vui lòng không đặt lại và liên hệ kênh hỗ trợ để được kiểm tra. Đơn này chưa có vé và chưa thanh toán.",
         actions: ["CONTACT_SUPPORT"],
       };
     case "PARTIAL":
@@ -323,7 +323,7 @@ export function orderPresentation(
       // blocked (payBy null) — support re-books/refunds, the customer
       // must not pay for a half trip or place a second booking.
       return {
-        nextStep: "Chỉ một chiều của chuyến đi được giữ chỗ, chiều còn lại hãng chưa giữ được. Vui lòng chưa thanh toán và không đặt lại — bộ phận hỗ trợ đang xử lý đơn này và sẽ liên hệ với bạn.",
+        nextStep: "Chỉ một chiều của chuyến đi được giữ chỗ, chiều còn lại hãng chưa giữ được. Vui lòng chưa thanh toán và không đặt lại — bộ phận hỗ trợ đang xử lý đơn này và sẽ liên hệ với bạn. Đơn này chưa có vé.",
         actions: ["CONTACT_SUPPORT"],
       };
     case "TICKETED":
