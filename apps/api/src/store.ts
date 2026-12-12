@@ -2139,6 +2139,19 @@ export class PgStore implements Store {
       return { outcome, transaction: applied };
     } catch (e) {
       await client.query("ROLLBACK").catch(() => undefined);
+      // QA #114: two different transactions can race the same gateway
+      // reference past the EXISTS check above (different row locks);
+      // the partial unique index then rejects the loser's UPDATE with
+      // 23505. That is the same "reference already recorded elsewhere"
+      // case the sequential path rejects, so answer REJECTED (generic
+      // 400, nothing written) instead of surfacing a 500.
+      const pgErr = e as { code?: string; constraint?: string };
+      if (
+        pgErr.code === "23505" &&
+        pgErr.constraint === "payment_transactions_gateway_ref_idx"
+      ) {
+        return { outcome: "REJECTED", transaction: null };
+      }
       throw e;
     } finally {
       client.release();
