@@ -1,5 +1,6 @@
 import { DEFAULT_SYSTEM_CONFIG, type SystemConfig } from "@ota/contracts";
 import { normalizeSystemConfig } from "./logic.js";
+import { API_TIMEOUT_MS } from "./api.js";
 
 /** Brand/operations config comes from the API (DB SystemConfig); fall back
  *  to the Muse seed defaults so the page never breaks if the API is down.
@@ -13,17 +14,26 @@ import { normalizeSystemConfig } from "./logic.js";
 export async function fetchSystemConfig(
   fetchFn: typeof fetch = fetch,
 ): Promise<SystemConfig> {
-  let res: Response;
+  // QA #144: same 30s timeout as every API call (OTA-008) — a hung
+  // config read must not strand the session/config retry path. The
+  // timer covers the body read too.
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), API_TIMEOUT_MS);
   try {
-    res = await fetchFn("/api/v1/system-config");
-  } catch {
-    return DEFAULT_SYSTEM_CONFIG;
-  }
-  if (!res.ok) return DEFAULT_SYSTEM_CONFIG;
-  try {
-    return normalizeSystemConfig(await res.json());
-  } catch {
-    // 200 but unreadable JSON: treat as a broken payload, flags off.
-    return normalizeSystemConfig(null);
+    let res: Response;
+    try {
+      res = await fetchFn("/api/v1/system-config", { signal: controller.signal });
+    } catch {
+      return DEFAULT_SYSTEM_CONFIG;
+    }
+    if (!res.ok) return DEFAULT_SYSTEM_CONFIG;
+    try {
+      return normalizeSystemConfig(await res.json());
+    } catch {
+      // 200 but unreadable JSON: treat as a broken payload, flags off.
+      return normalizeSystemConfig(null);
+    }
+  } finally {
+    clearTimeout(timer);
   }
 }

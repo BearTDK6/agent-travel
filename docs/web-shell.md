@@ -31,9 +31,13 @@ Hash lạ không bao giờ giữ nguyên màn hình cũ; query trên
   không phải chuỗi từ máy chủ bị thay bằng thông báo chung theo status.
 - Phản hồi 2xx rỗng/không phải JSON là `BAD_RESPONSE` (502), không
   trả `null` cho caller dereference.
-- Mỗi request timeout 30 giây (`API_TIMEOUT_MS`): abort phía client
-  không hủy được phía máy chủ nên lỗi `TIMEOUT` nói rõ kết quả chưa
-  rõ, phải kiểm tra trạng thái đơn trước khi thử lại thao tác ghi.
+- Mỗi request timeout 30 giây (`API_TIMEOUT_MS`), tính cả lúc đọc
+  body (QA #144 — headers về mà body treo vẫn là `TIMEOUT`, không
+  treo vô hạn, không lộ `AbortError` thô); đọc cấu hình
+  `GET /api/v1/system-config` cũng cùng giới hạn này. Abort phía
+  client không hủy được phía máy chủ nên lỗi `TIMEOUT` nói rõ kết
+  quả chưa rõ, phải kiểm tra trạng thái đơn trước khi thử lại thao
+  tác ghi.
 - CSRF: refresh + thử lại đúng một lần chỉ khi 403 `CSRF_FAILED`
   (OTA-007), không thử lại lỗi nghiệp vụ.
 

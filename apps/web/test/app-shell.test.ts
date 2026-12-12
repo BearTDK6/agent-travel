@@ -1,9 +1,10 @@
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { parseHashRoute } from "../src/logic.js";
 import {
-  ApiError, api, apiErrorFromResponse, requireJsonData,
+  API_TIMEOUT_MS, ApiError, api, apiErrorFromResponse, requireJsonData,
 } from "../src/api.js";
+import { fetchSystemConfig } from "../src/systemConfig.js";
 
 /** OTA-008: React shell + API client conventions. Route parsing and the
  *  error convention are unit tested; boundary/retry wiring is a source
@@ -64,6 +65,50 @@ describe("API error convention (OTA-008)", () => {
       await expect(api.getOrder("ord-1")).rejects.toMatchObject({ code: "BAD_RESPONSE" });
     } finally {
       globalThis.fetch = realFetch;
+    }
+  });
+
+  it("QA #144: a body that stalls after headers still times out", async () => {
+    vi.useFakeTimers();
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (_url: unknown, init: { signal: AbortSignal }) => ({
+      ok: true, status: 200,
+      text: () => new Promise((_resolve, reject) => {
+        init.signal.addEventListener("abort", () => {
+          const e = new Error("aborted"); e.name = "AbortError"; reject(e);
+        });
+      }),
+    })) as unknown as typeof fetch;
+    try {
+      const assertion = expect(api.getOrder("ord-1"))
+        .rejects.toMatchObject({ status: 0, code: "TIMEOUT" });
+      await vi.advanceTimersByTimeAsync(API_TIMEOUT_MS);
+      await assertion;
+    } finally {
+      globalThis.fetch = realFetch;
+      vi.useRealTimers();
+    }
+  });
+
+  it("QA #144: system-config read is timeout-bounded like the API", async () => {
+    vi.useFakeTimers();
+    let signal: AbortSignal | undefined;
+    const hanging = ((_url: unknown, init: { signal: AbortSignal }) => {
+      signal = init.signal;
+      return new Promise((_resolve, reject) => {
+        init.signal.addEventListener("abort", () => {
+          const e = new Error("aborted"); e.name = "AbortError"; reject(e);
+        });
+      });
+    }) as unknown as typeof fetch;
+    try {
+      const pending = fetchSystemConfig(hanging);
+      await vi.advanceTimersByTimeAsync(API_TIMEOUT_MS);
+      const config = await pending;
+      expect(signal?.aborted).toBe(true);
+      expect(config.brandName).toBe("Muse Travel");
+    } finally {
+      vi.useRealTimers();
     }
   });
 

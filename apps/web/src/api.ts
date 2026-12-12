@@ -41,11 +41,20 @@ export function requireJsonData<T>(_status: number, data: unknown): T {
  *  that invites a blind duplicate retry. */
 export const API_TIMEOUT_MS = 30_000;
 
-async function fetchWithTimeout(path: string, init: RequestInit): Promise<Response> {
+/** QA #144: the timeout covers reading the body too, not just the
+ *  headers — a response that stalls mid-body must surface as TIMEOUT,
+ *  never hang behind a spinner or leak a raw AbortError. */
+async function fetchJsonWithTimeout(
+  path: string, init: RequestInit,
+): Promise<{ status: number; ok: boolean; data: unknown }> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), API_TIMEOUT_MS);
   try {
-    return await fetch(path, { ...init, signal: controller.signal });
+    const res = await fetch(path, { ...init, signal: controller.signal });
+    const text = await res.text();
+    let data: unknown = null;
+    try { data = text ? JSON.parse(text) : null; } catch { /* giữ null */ }
+    return { status: res.status, ok: res.ok, data };
   } catch (e) {
     if (e instanceof Error && e.name === "AbortError") {
       throw new ApiError(0,
@@ -85,8 +94,8 @@ export function serverNowMs(): number {
 function refreshCsrfToken(): Promise<string | null> {
   csrfRefresh ??= (async () => {
     try {
-      const res = await fetchWithTimeout("/api/v1/session", { credentials: "include" });
-      const data = (await res.json().catch(() => null)) as { csrfToken?: string } | null;
+      const { data } = await fetchJsonWithTimeout("/api/v1/session", { credentials: "include" }) as
+        { data: { csrfToken?: string } | null };
       csrfToken = typeof data?.csrfToken === "string" ? data.csrfToken : null;
       noteServerTime(data);
     } catch {
@@ -103,7 +112,7 @@ async function request<T>(path: string, init?: RequestInit, csrfRetried = false)
   const method = (init?.method ?? "GET").toUpperCase();
   const isPost = method === "POST" && path.startsWith("/api/v1/");
   if (isPost && !csrfToken) await refreshCsrfToken();
-  const res = await fetchWithTimeout(path, {
+  const res = await fetchJsonWithTimeout(path, {
     credentials: "include",
     ...init,
     headers: {
@@ -112,9 +121,7 @@ async function request<T>(path: string, init?: RequestInit, csrfRetried = false)
       ...((init?.headers ?? {}) as Record<string, string>),
     },
   });
-  const text = await res.text();
-  let data: unknown = null;
-  try { data = text ? JSON.parse(text) : null; } catch { /* giữ null */ }
+  const { data } = res;
   if (!res.ok) {
     const rawCode = (data as { code?: unknown } | null)?.code;
     const code = typeof rawCode === "string" ? rawCode : undefined;
@@ -241,7 +248,7 @@ export async function searchFlights(body: Parameters<typeof api.createSearch>[0]
 async function supportRequest<T>(
   token: string, path: string, init?: RequestInit,
 ): Promise<T> {
-  const res = await fetchWithTimeout(path, {
+  const res = await fetchJsonWithTimeout(path, {
       ...init,
       headers: {
         "Content-Type": "application/json",
@@ -249,11 +256,8 @@ async function supportRequest<T>(
         ...((init?.headers ?? {}) as Record<string, string>),
       },
   });
-  const text = await res.text();
-  let data: unknown = null;
-  try { data = text ? JSON.parse(text) : null; } catch { /* giữ null */ }
-  if (!res.ok) throw apiErrorFromResponse(res.status, data);
-  return requireJsonData<T>(res.status, data);
+  if (!res.ok) throw apiErrorFromResponse(res.status, res.data);
+  return requireJsonData<T>(res.status, res.data);
 }
 
 const supportOrderPath = (orderId: string) =>
