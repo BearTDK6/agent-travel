@@ -24,6 +24,12 @@
  * docs/payment-ipn.md. Still fake only: no real gateway is connected,
  * no money moves, and a verified IPN records the result on the
  * transaction only (ticketing is OTA-056).
+ *
+ * OTA-055 (#56) reuses the same canonical-v1 signed payload for the
+ * staff reconciliation query result (lost-IPN path) — see
+ * docs/payment-reconciliation.md. The browser return URL is never
+ * trusted: only a signature-verified result (IPN or query) may record
+ * PAID/FAILED/LATE_PAID.
  */
 
 import { createHmac, timingSafeEqual } from "node:crypto";

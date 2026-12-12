@@ -17,6 +17,8 @@ import type {
   OrderPassenger,
   OrderStatus,
   PassengerCounts,
+  PaymentRefund,
+  PaymentRefundReason,
   PaymentTransactionStatus,
   PriceBreakdownLine,
   Scenario,
@@ -242,7 +244,16 @@ export type OrderEventType =
    *  duplicate/conflicting/rejected callbacks add no event. Recording
    *  the result never tickets the order (OTA-056). */
   | "PAYMENT_TRANSACTION_PAID"
-  | "PAYMENT_TRANSACTION_FAILED";
+  | "PAYMENT_TRANSACTION_FAILED"
+  /** OTA-055: a verified PAID arrived after the transaction expired
+   *  (late IPN or staff gateway query). The transaction becomes
+   *  LATE_PAID and an unassigned support case opens in the same unit
+   *  of work; the order status is untouched and nothing is ticketed. */
+  | "PAYMENT_LATE_PAID"
+  /** OTA-055: staff recorded a refund (evidence-backed, cumulative
+   *  total capped at the paid amount). Recording only — no money
+   *  moves through this API. */
+  | "PAYMENT_REFUND_RECORDED";
 export interface OrderEvent {
   seq: number;
   orderId: string;
@@ -349,6 +360,8 @@ export interface SupportCase {
 }
 export type SupportAuditAction =
   | "SEARCH" | "VIEW" | "CLAIM" | "REASSIGN" | "RELEASE" | "NOTE" | "SYNC"
+  /** OTA-055: staff payment reconciliation / refund recording. */
+  | "PAYMENT_RECONCILIATION" | "PAYMENT_REFUND"
   | "DENIED" | "AUTH_DENIED";
 export interface SupportAuditEntry {
   orderId: string | null;
@@ -414,10 +427,18 @@ export interface CreatePaymentTransactionResult {
  * OTA-054 (#55): one signature-verified IPN result to apply. The API
  * layer has already checked the merchant id and the HMAC signature;
  * the store re-checks everything that depends on stored state (the
- * transaction exists, amount/currency match the server snapshot, it
- * is still OPEN and unexpired) under the row lock, so concurrent or
+ * transaction exists, amount/currency match the server snapshot, its
+ * state allows the result) under the row lock, so concurrent or
  * repeated callbacks cannot double-apply.
+ *
+ * OTA-055 (#56): the same verified-result shape also arrives via a
+ * staff-run gateway query when the IPN was lost (source QUERY), and a
+ * verified PAID for an expired transaction is recorded as LATE_PAID
+ * (+ unassigned support case) instead of being rejected, so money
+ * that really was paid never loses its trail. A late FAILED on an
+ * expired transaction is still REJECTED with no write.
  */
+export type PaymentResultSource = "IPN" | "QUERY";
 export interface ApplyPaymentIpnInput {
   paymentTransactionId: string;
   gatewayTransactionId: string;
@@ -425,16 +446,20 @@ export interface ApplyPaymentIpnInput {
   currency: string;
   status: "PAID" | "FAILED";
   nowIso: string;
+  /** OTA-055: IPN callback (default) or staff gateway query. */
+  source?: PaymentResultSource;
 }
 export type ApplyPaymentIpnOutcome =
-  /** First valid callback: OPEN -> PAID/FAILED + one event. */
+  /** First valid result: OPEN -> PAID/FAILED, or expired + PAID ->
+   *  LATE_PAID; exactly one event either way. */
   | "APPLIED"
-  /** Exact repeat of the applied callback: no write, no event. */
+  /** Exact repeat of the applied result: no write, no event. */
   | "DUPLICATE"
   /** Terminal transaction, different result/reference: never flips. */
   | "CONFLICT"
-  /** Unknown / amount or currency mismatch / expired / EXPIRED /
-   *  gateway reference already used elsewhere: no write at all. */
+  /** Unknown / amount or currency mismatch / late FAILED on an
+   *  expired transaction / gateway reference already used elsewhere:
+   *  no write at all. */
   | "REJECTED";
 export interface ApplyPaymentIpnResult {
   outcome: ApplyPaymentIpnOutcome;
@@ -442,6 +467,65 @@ export interface ApplyPaymentIpnResult {
    *  (the API answers every REJECTED the same generic way either way). */
   transaction: PaymentTransactionRecord | null;
 }
+
+/**
+ * OTA-055 (#56): staff reconciliation of one order's transaction with
+ * a signed gateway-query result (the lost-IPN path). Scoped like every
+ * support write: the order must exist (404) and the caller must be the
+ * case assignee or a support_lead (403). A transaction that does not
+ * belong to this order is REJECTED generically, exactly like an
+ * unknown one — existence is never revealed across orders.
+ */
+export interface ReconcilePaymentTransactionInput extends ApplyPaymentIpnInput {
+  orderId: string;
+  staffId: string;
+  role: SupportRole;
+  source: "QUERY";
+}
+
+/**
+ * OTA-055 (#56): one evidence-backed refund recording. Only a
+ * PAID/LATE_PAID transaction of this order may be refunded, the
+ * cumulative recorded total may not exceed the paid amount (422), and
+ * reaching 100% moves the transaction to REFUNDED. The
+ * Idempotency-Key makes staff retries safe: same key + same payload
+ * returns the original record, same key + different payload is a
+ * 409. Recording only — no money moves (no real gateway, OTA-051).
+ */
+export interface RecordPaymentRefundInput {
+  orderId: string;
+  staffId: string;
+  role: SupportRole;
+  paymentTransactionId: string;
+  amountVnd: number;
+  reason: PaymentRefundReason;
+  evidenceRef: string;
+  idempotencyKey: string;
+  nowIso: string;
+}
+export interface RecordPaymentRefundResult {
+  refund: PaymentRefund;
+  /** True when the Idempotency-Key replayed an earlier recording. */
+  duplicate: boolean;
+  transactionStatus: PaymentTransactionStatus;
+  /** Cumulative recorded refund total for the transaction, VND. */
+  refundedTotalVnd: number;
+}
+
+/** Refund against a transaction that is not PAID/LATE_PAID. */
+export const errPaymentRefundNotAllowed = () =>
+  new StoreError(
+    422, "PAYMENT_REFUND_NOT_ALLOWED",
+    "Chỉ ghi nhận hoàn cho giao dịch đã thanh toán (PAID/LATE_PAID).",
+    "NONE", false,
+  );
+/** Cumulative refunds would exceed the amount actually paid. */
+export const errPaymentRefundExceeds = () =>
+  new StoreError(
+    422, "PAYMENT_REFUND_EXCEEDS_PAID",
+    "Tổng số tiền hoàn vượt quá số tiền đã thanh toán của giao dịch.",
+    "NONE", false,
+  );
 
 /** Order is not HELD yet (or no longer) — nothing payable exists. */
 export const errPaymentOrderNotHeld = () =>
@@ -513,43 +597,64 @@ function paymentTransactionExpiresAt(input: {
 }
 
 /**
- * OTA-054 IPN decision, shared verbatim by both stores. Order matters:
- * amount/currency are checked against the server snapshot first (a
- * callback for the wrong amount is rejected even as a "repeat"), then
- * terminal states answer DUPLICATE only for the exact applied callback
- * (same result + same gateway reference — a repeat arriving after the
- * original expiry is still a duplicate, not an error) and CONFLICT for
- * anything else, so a late FAILED can never flip a PAID transaction
- * (or vice versa). Only a still-OPEN, unexpired transaction whose
- * gateway reference is not already recorded on another transaction
- * may be APPLIED. Every non-APPLIED outcome writes nothing — in
- * particular an OPEN-but-expired transaction is left for the OTA-053
- * sweep to mark EXPIRED, never mutated by a rejected callback.
+ * OTA-054/055 verified-result decision, shared verbatim by both
+ * stores and both sources (IPN callback, staff gateway query). Order
+ * matters: amount/currency are checked against the server snapshot
+ * first (a result for the wrong amount is rejected even as a
+ * "repeat"), then terminal states answer DUPLICATE only for the exact
+ * applied result (same outcome + same gateway reference — a repeat
+ * arriving after the original expiry, or after a full refund moved
+ * the transaction to REFUNDED, is still a duplicate, not an error)
+ * and CONFLICT for anything else, so a late FAILED can never flip a
+ * PAID/LATE_PAID transaction (or vice versa).
+ *
+ * A still-OPEN, unexpired transaction applies as PAID/FAILED. An
+ * expired one (EXPIRED, or OPEN past expiresAt) with a verified PAID
+ * applies as LATE_PAID — the money really was paid, so it is recorded
+ * and handed to support instead of rejected; a late FAILED there is
+ * REJECTED and writes nothing (the OTA-053 sweep still owns marking
+ * OPEN rows EXPIRED). The gateway reference must not already be
+ * recorded on another transaction. Every non-APPLIED outcome writes
+ * nothing.
  */
-function paymentIpnDecision(
+interface PaymentResultDecision {
+  outcome: ApplyPaymentIpnOutcome;
+  /** Status to store when outcome is APPLIED, else null. */
+  nextStatus: PaymentTransactionStatus | null;
+}
+function paymentResultDecision(
   tx: Pick<PaymentTransactionRecord,
     "amountVnd" | "currency" | "status" | "expiresAt" | "gatewayTransactionId">,
   input: ApplyPaymentIpnInput,
   gatewayReferenceUsedElsewhere: boolean,
-): ApplyPaymentIpnOutcome {
+): PaymentResultDecision {
+  const rejected: PaymentResultDecision = { outcome: "REJECTED", nextStatus: null };
   if (input.amountVnd !== tx.amountVnd || input.currency !== tx.currency) {
-    return "REJECTED";
+    return rejected;
   }
-  if (tx.status === "PAID" || tx.status === "FAILED") {
-    return tx.status === input.status &&
-      tx.gatewayTransactionId === input.gatewayTransactionId
-      ? "DUPLICATE"
-      : "CONFLICT";
+  if (tx.status === "PAID" || tx.status === "FAILED" ||
+      tx.status === "LATE_PAID" || tx.status === "REFUNDED") {
+    // REFUNDED was PAID or LATE_PAID before the refund recording, so
+    // the exact PAID result that paid it still duplicates.
+    const sameResult =
+      tx.gatewayTransactionId === input.gatewayTransactionId &&
+      (tx.status === input.status ||
+        (input.status === "PAID" &&
+          (tx.status === "LATE_PAID" || tx.status === "REFUNDED")));
+    return { outcome: sameResult ? "DUPLICATE" : "CONFLICT", nextStatus: null };
   }
-  if (tx.status !== "OPEN") return "REJECTED"; // EXPIRED
-  if (tx.expiresAt <= input.nowIso) return "REJECTED";
-  if (gatewayReferenceUsedElsewhere) return "REJECTED";
-  return "APPLIED";
+  if (gatewayReferenceUsedElsewhere) return rejected;
+  const expired = tx.status === "EXPIRED" || tx.expiresAt <= input.nowIso;
+  if (!expired) return { outcome: "APPLIED", nextStatus: input.status };
+  if (input.status === "PAID") return { outcome: "APPLIED", nextStatus: "LATE_PAID" };
+  return rejected; // late FAILED on an expired transaction: no write
 }
 
-/** OTA-054 event payload: ids + amount only — no signature, no PII. */
-function paymentIpnEventPayload(
-  tx: PaymentTransactionRecord, input: ApplyPaymentIpnInput,
+/** OTA-054/055 event payload: ids + amount + source — no signature/PII. */
+function paymentResultEventPayload(
+  tx: PaymentTransactionRecord,
+  input: ApplyPaymentIpnInput,
+  nextStatus: PaymentTransactionStatus,
 ): Record<string, unknown> {
   return {
     paymentTransactionId: tx.paymentTransactionId,
@@ -557,8 +662,39 @@ function paymentIpnEventPayload(
     amountVnd: tx.amountVnd,
     currency: tx.currency,
     gateway: tx.gateway,
-    status: input.status,
+    status: nextStatus,
+    source: input.source ?? "IPN",
   };
+}
+
+/** Order-event type for an applied verified result. */
+function paymentResultEventType(
+  nextStatus: PaymentTransactionStatus,
+): OrderEventType {
+  if (nextStatus === "LATE_PAID") return "PAYMENT_LATE_PAID";
+  return nextStatus === "PAID"
+    ? "PAYMENT_TRANSACTION_PAID"
+    : "PAYMENT_TRANSACTION_FAILED";
+}
+
+/** OTA-055: refund record without its idempotency key (never exposed). */
+function publicPaymentRefund(
+  stored: PaymentRefund & { idempotencyKey: string },
+): PaymentRefund {
+  const { idempotencyKey, ...refund } = stored;
+  void idempotencyKey;
+  return refund;
+}
+
+/** OTA-055: does this refund input replay the stored record exactly? */
+function sameRefundPayload(
+  refund: PaymentRefund, input: RecordPaymentRefundInput,
+): boolean {
+  return refund.orderId === input.orderId &&
+    refund.paymentTransactionId === input.paymentTransactionId &&
+    refund.amountVnd === input.amountVnd &&
+    refund.reason === input.reason &&
+    refund.evidenceRef === input.evidenceRef;
 }
 
 export interface Store {
@@ -678,10 +814,31 @@ export interface Store {
    *  exactly one PAYMENT_TRANSACTION_PAID/FAILED order event in the
    *  same unit of work; exact repeats are DUPLICATE (no write),
    *  conflicting results on a terminal transaction are CONFLICT (never
-   *  flips), and unknown/mismatched/expired callbacks are REJECTED
-   *  (no write). The order status is never changed here — ticketing
-   *  after payment is OTA-056. */
+   *  flips), and unknown/mismatched callbacks are REJECTED (no write).
+   *  OTA-055: a verified PAID on an expired transaction becomes
+   *  LATE_PAID + unassigned support case instead of REJECTED; a late
+   *  FAILED there is still REJECTED. The order status is never
+   *  changed here — ticketing after payment is OTA-056. */
   applyPaymentIpn(input: ApplyPaymentIpnInput): Promise<ApplyPaymentIpnResult>;
+  /** OTA-055: staff reconciliation with a signed gateway-query result
+   *  (lost-IPN path), scoped to the case assignee / support_lead.
+   *  Same decision as applyPaymentIpn (source QUERY in the event),
+   *  plus: the transaction must belong to this order or the result is
+   *  REJECTED generically. A verified PAID on an expired transaction
+   *  becomes LATE_PAID and opens an unassigned support case
+   *  (support_escalated_at) in the same unit of work — order status
+   *  untouched, no ticketing. */
+  reconcilePaymentTransaction(
+    input: ReconcilePaymentTransactionInput,
+  ): Promise<ApplyPaymentIpnResult>;
+  /** OTA-055: record an evidence-backed refund against a PAID/
+   *  LATE_PAID transaction of this order (assignee-or-lead scope,
+   *  Idempotency-Key replay/conflict semantics, cumulative cap,
+   *  REFUNDED at 100%, PAYMENT_REFUND_RECORDED event in the same unit
+   *  of work). Recording only — no money moves. */
+  recordPaymentRefund(
+    input: RecordPaymentRefundInput,
+  ): Promise<RecordPaymentRefundResult>;
   close(): Promise<void>;
 }
 
@@ -733,6 +890,8 @@ export class InMemoryStore implements Store {
   private supportAuditEntries: SupportAuditEntry[] = [];
   /** OTA-053: mirror of payment_transactions (one OPEN per order). */
   private paymentTransactions: PaymentTransactionRecord[] = [];
+  /** OTA-055: mirror of payment_refunds (idempotency_key unique). */
+  private paymentRefunds: (PaymentRefund & { idempotencyKey: string })[] = [];
 
   private recordEvent(orderId: string, type: OrderEventType, payload: Record<string, unknown>): void {
     this.events.push({ seq: this.nextSeq++, orderId, type, payload, createdAt: new Date().toISOString() });
@@ -1138,15 +1297,16 @@ export class InMemoryStore implements Store {
     });
     return { transaction: { ...transaction }, reused: false };
   }
-  async applyPaymentIpn(input: ApplyPaymentIpnInput): Promise<ApplyPaymentIpnResult> {
-    // No awaits in this body: find-decide-apply is atomic in-process,
-    // mirroring the Postgres row lock — concurrent duplicate callbacks
-    // still apply exactly once.
-    const tx = this.paymentTransactions.find(
-      (t) => t.paymentTransactionId === input.paymentTransactionId,
-    );
-    if (!tx) return { outcome: "REJECTED", transaction: null };
-    const outcome = paymentIpnDecision(
+  /**
+   * OTA-054/055 shared apply for both sources. No awaits in this body:
+   * find-decide-apply is atomic in-process, mirroring the Postgres
+   * row locks — concurrent duplicate results still apply exactly
+   * once, and a LATE_PAID opens its support case in the same unit.
+   */
+  private applyPaymentResult(
+    tx: PaymentTransactionRecord, input: ApplyPaymentIpnInput,
+  ): ApplyPaymentIpnResult {
+    const { outcome, nextStatus } = paymentResultDecision(
       tx,
       input,
       this.paymentTransactions.some(
@@ -1154,24 +1314,139 @@ export class InMemoryStore implements Store {
           t.gatewayTransactionId === input.gatewayTransactionId,
       ),
     );
-    if (outcome !== "APPLIED") return { outcome, transaction: { ...tx } };
-    tx.status = input.status;
+    if (outcome !== "APPLIED" || nextStatus === null) {
+      return { outcome, transaction: { ...tx } };
+    }
+    tx.status = nextStatus;
     tx.gatewayTransactionId = input.gatewayTransactionId;
     tx.resultAt = input.nowIso;
+    if (nextStatus === "LATE_PAID") {
+      // Hand the order to support unassigned (an existing case keeps
+      // its assignee); the order status itself is never changed and
+      // nothing is ticketed (OTA-056).
+      if (!this.supportCases.has(tx.orderId)) {
+        this.supportCases.set(tx.orderId, {
+          assignee: null, claimedAt: null, updatedAt: input.nowIso,
+        });
+      }
+      const order = this.orders.get(tx.orderId);
+      if (order && order.supportEscalatedAt === null) {
+        order.supportEscalatedAt = input.nowIso;
+      }
+    }
     // OTA-029 pattern: the result event in the same unit of work,
-    // exactly once; the order itself is untouched (OTA-056 tickets).
+    // exactly once.
     this.recordEvent(
       tx.orderId,
-      input.status === "PAID" ? "PAYMENT_TRANSACTION_PAID" : "PAYMENT_TRANSACTION_FAILED",
-      paymentIpnEventPayload(tx, input),
+      paymentResultEventType(nextStatus),
+      paymentResultEventPayload(tx, input, nextStatus),
     );
     return { outcome, transaction: { ...tx } };
+  }
+  async applyPaymentIpn(input: ApplyPaymentIpnInput): Promise<ApplyPaymentIpnResult> {
+    const tx = this.paymentTransactions.find(
+      (t) => t.paymentTransactionId === input.paymentTransactionId,
+    );
+    if (!tx) return { outcome: "REJECTED", transaction: null };
+    return this.applyPaymentResult(tx, input);
+  }
+  async reconcilePaymentTransaction(
+    input: ReconcilePaymentTransactionInput,
+  ): Promise<ApplyPaymentIpnResult> {
+    // Scope first (404 unknown order / 403 not assignee-or-lead, like
+    // every support write); only then the generic result decision, so
+    // a transaction of another order is indistinguishable from an
+    // unknown one. No awaits: atomic in-process, like applyPaymentIpn.
+    this.supportOrderOrThrow(input.orderId);
+    this.checkSupportScope(input.orderId, input.staffId, input.role);
+    const tx = this.paymentTransactions.find(
+      (t) => t.paymentTransactionId === input.paymentTransactionId,
+    );
+    if (!tx || tx.orderId !== input.orderId) {
+      return { outcome: "REJECTED", transaction: null };
+    }
+    return this.applyPaymentResult(tx, input);
+  }
+  async recordPaymentRefund(
+    input: RecordPaymentRefundInput,
+  ): Promise<RecordPaymentRefundResult> {
+    // No awaits in this body: scope-check, idempotency, cumulative
+    // cap and insert are atomic in-process, mirroring the Postgres
+    // order+transaction row locks — concurrent recordings cannot
+    // overshoot the paid amount or double-record one key.
+    this.supportOrderOrThrow(input.orderId);
+    this.checkSupportScope(input.orderId, input.staffId, input.role);
+    const refundedTotalFor = (paymentTransactionId: string): number =>
+      this.paymentRefunds
+        .filter((r) => r.paymentTransactionId === paymentTransactionId)
+        .reduce((sum, r) => sum + r.amountVnd, 0);
+    const existing = this.paymentRefunds.find(
+      (r) => r.idempotencyKey === input.idempotencyKey,
+    );
+    if (existing) {
+      if (!sameRefundPayload(existing, input)) throw errIdempotencyConflict();
+      const tx = this.paymentTransactions.find(
+        (t) => t.paymentTransactionId === existing.paymentTransactionId,
+      );
+      return {
+        refund: publicPaymentRefund(existing),
+        duplicate: true,
+        // The transaction always exists (FK in Postgres).
+        transactionStatus: tx?.status ?? "REFUNDED",
+        refundedTotalVnd: refundedTotalFor(existing.paymentTransactionId),
+      };
+    }
+    const tx = this.paymentTransactions.find(
+      (t) => t.paymentTransactionId === input.paymentTransactionId,
+    );
+    // Unknown and other-order transactions answer the same 404.
+    if (!tx || tx.orderId !== input.orderId) throw errNotFound("Giao dịch thanh toán");
+    if (tx.status !== "PAID" && tx.status !== "LATE_PAID") {
+      throw errPaymentRefundNotAllowed();
+    }
+    const refundedTotalVnd = refundedTotalFor(tx.paymentTransactionId) + input.amountVnd;
+    if (refundedTotalVnd > tx.amountVnd) throw errPaymentRefundExceeds();
+    const refund: PaymentRefund = {
+      refundId: randomUUID(),
+      paymentTransactionId: tx.paymentTransactionId,
+      orderId: tx.orderId,
+      amountVnd: input.amountVnd,
+      currency: "VND",
+      reason: input.reason,
+      evidenceRef: input.evidenceRef,
+      recordedBy: input.staffId,
+      createdAt: input.nowIso,
+    };
+    this.paymentRefunds.push({ ...refund, idempotencyKey: input.idempotencyKey });
+    if (refundedTotalVnd === tx.amountVnd) tx.status = "REFUNDED";
+    // OTA-029 pattern: event in the same unit of work; ids + amount +
+    // reason only, never the evidence reference.
+    this.recordEvent(tx.orderId, "PAYMENT_REFUND_RECORDED", {
+      refundId: refund.refundId,
+      paymentTransactionId: tx.paymentTransactionId,
+      amountVnd: refund.amountVnd,
+      currency: refund.currency,
+      reason: refund.reason,
+      refundedTotalVnd,
+      transactionStatus: tx.status,
+      recordedBy: refund.recordedBy,
+    });
+    return {
+      refund, duplicate: false,
+      transactionStatus: tx.status, refundedTotalVnd,
+    };
   }
   /** OTA-053 test helper: stored transactions for one order (copies). */
   paymentTransactionsFor(orderId: string): PaymentTransactionRecord[] {
     return this.paymentTransactions
       .filter((t) => t.orderId === orderId)
       .map((t) => ({ ...t }));
+  }
+  /** OTA-055 test helper: recorded refunds for one order (copies). */
+  paymentRefundsFor(orderId: string): PaymentRefund[] {
+    return this.paymentRefunds
+      .filter((r) => r.orderId === orderId)
+      .map(publicPaymentRefund);
   }
   async close(): Promise<void> {}
 }
@@ -1253,6 +1528,24 @@ function mapPaymentTransaction(r: Row): PaymentTransactionRecord {
 const PAYMENT_TRANSACTION_COLUMNS =
   "id, order_id, amount_vnd, currency, status, gateway, redirect_url, " +
   "expires_at, created_at, gateway_transaction_id, result_at";
+
+/** OTA-055: one payment_refunds row as the API returns it. */
+function mapPaymentRefund(r: Row): PaymentRefund {
+  return {
+    refundId: String(r.id),
+    paymentTransactionId: String(r.payment_transaction_id),
+    orderId: String(r.order_id),
+    amountVnd: Number(r.amount_vnd),
+    currency: "VND",
+    reason: r.reason as PaymentRefund["reason"],
+    evidenceRef: String(r.evidence_ref),
+    recordedBy: String(r.recorded_by),
+    createdAt: iso(r.created_at) as string,
+  };
+}
+const PAYMENT_REFUND_COLUMNS =
+  "id, payment_transaction_id, order_id, amount_vnd, currency, reason, " +
+  "evidence_ref, recorded_by, created_at";
 
 export class PgStore implements Store {
   constructor(private pool: Pool) {}
@@ -2075,14 +2368,109 @@ export class PgStore implements Store {
       client.release();
     }
   }
+  /**
+   * OTA-054/055 shared apply inside the caller's transaction. The
+   * caller must already hold the order row lock (and, for reconcile,
+   * the support-case lock) and the transaction row lock, in that
+   * order — every payment write path locks order -> transaction, so
+   * a late IPN opening a support case can never deadlock against a
+   * concurrent refund recording. The partial unique index on
+   * gateway_transaction_id (schema.ts) is the backstop against one
+   * gateway reference landing on two transactions.
+   */
+  private async applyPaymentResultPg(
+    client: PoolClient,
+    tx: PaymentTransactionRecord,
+    input: ApplyPaymentIpnInput,
+  ): Promise<ApplyPaymentIpnResult> {
+    const elsewhere = await client.query(
+      `SELECT EXISTS(
+         SELECT 1 FROM payment_transactions
+         WHERE gateway_transaction_id = $1 AND id <> $2
+       ) AS used`,
+      [input.gatewayTransactionId, input.paymentTransactionId],
+    );
+    const { outcome, nextStatus } = paymentResultDecision(
+      tx, input, (elsewhere.rows[0] as Row).used === true,
+    );
+    if (outcome !== "APPLIED" || nextStatus === null) {
+      // DUPLICATE / CONFLICT / REJECTED write nothing at all.
+      return { outcome, transaction: tx };
+    }
+    const updated = await client.query(
+      `UPDATE payment_transactions
+       SET status = $2, gateway_transaction_id = $3,
+           result_at = $4, updated_at = $4
+       WHERE id = $1 AND status = $5
+       RETURNING ${PAYMENT_TRANSACTION_COLUMNS}`,
+      [input.paymentTransactionId, nextStatus,
+       input.gatewayTransactionId, input.nowIso, tx.status],
+    );
+    // The row lock makes this unreachable, but never write the event
+    // (or open the support case) for a transition that did not happen.
+    if (!updated.rows[0]) return { outcome: "REJECTED", transaction: tx };
+    const applied = mapPaymentTransaction(updated.rows[0] as Row);
+    if (nextStatus === "LATE_PAID") {
+      // OTA-055: hand the order to support unassigned in the same
+      // transaction. An existing case keeps its assignee (DO NOTHING)
+      // and an existing escalation stamp is kept; the order status
+      // itself is never changed and nothing is ticketed (OTA-056).
+      await client.query(
+        `INSERT INTO support_cases (order_id, assignee, claimed_at, updated_at)
+         VALUES ($1,NULL,NULL,$2)
+         ON CONFLICT (order_id) DO NOTHING`,
+        [applied.orderId, input.nowIso],
+      );
+      await client.query(
+        `UPDATE orders
+         SET support_escalated_at = COALESCE(support_escalated_at, $2),
+             updated_at = $2
+         WHERE id = $1`,
+        [applied.orderId, input.nowIso],
+      );
+    }
+    // OTA-029 pattern: the result event commits with the transition,
+    // exactly once.
+    await client.query(
+      `INSERT INTO order_events (order_id, type, payload)
+       VALUES ($1,$2,$3::jsonb)`,
+      [applied.orderId, paymentResultEventType(nextStatus),
+       JSON.stringify(paymentResultEventPayload(applied, input, nextStatus))],
+    );
+    return { outcome, transaction: applied };
+  }
+
+  /** QA #114: two different transactions can race the same gateway
+   *  reference past the EXISTS check (different row locks); the
+   *  partial unique index then rejects the loser's UPDATE with 23505.
+   *  That is the same "reference already recorded elsewhere" case the
+   *  sequential path rejects, so answer REJECTED (generic 400, nothing
+   *  written) instead of surfacing a 500. Applies to the late-PAID
+   *  path too (OTA-055). */
+  private static isGatewayRefRace(e: unknown): boolean {
+    const pgErr = e as { code?: string; constraint?: string };
+    return pgErr.code === "23505" &&
+      pgErr.constraint === "payment_transactions_gateway_ref_idx";
+  }
+
   async applyPaymentIpn(input: ApplyPaymentIpnInput): Promise<ApplyPaymentIpnResult> {
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
-      // Lock the transaction row: concurrent duplicate/conflicting
-      // callbacks serialise here, so exactly one of them can apply.
-      // The partial unique index on gateway_transaction_id (schema.ts)
-      // is the backstop against one gateway reference landing twice.
+      // Find the owning order first (order_id never changes), then
+      // lock order -> transaction like every other payment write.
+      const owner = await client.query(
+        `SELECT order_id FROM payment_transactions WHERE id = $1`,
+        [input.paymentTransactionId],
+      );
+      if (!owner.rows[0]) {
+        await client.query("COMMIT");
+        return { outcome: "REJECTED", transaction: null };
+      }
+      await client.query(
+        `SELECT id FROM orders WHERE id = $1 FOR UPDATE`,
+        [(owner.rows[0] as Row).order_id],
+      );
       const locked = await client.query(
         `SELECT ${PAYMENT_TRANSACTION_COLUMNS}
          FROM payment_transactions WHERE id = $1 FOR UPDATE`,
@@ -2092,69 +2480,195 @@ export class PgStore implements Store {
         await client.query("COMMIT");
         return { outcome: "REJECTED", transaction: null };
       }
-      const tx = mapPaymentTransaction(locked.rows[0] as Row);
-      const elsewhere = await client.query(
-        `SELECT EXISTS(
-           SELECT 1 FROM payment_transactions
-           WHERE gateway_transaction_id = $1 AND id <> $2
-         ) AS used`,
-        [input.gatewayTransactionId, input.paymentTransactionId],
-      );
-      const outcome = paymentIpnDecision(
-        tx, input, (elsewhere.rows[0] as Row).used === true,
-      );
-      if (outcome !== "APPLIED") {
-        // DUPLICATE / CONFLICT / REJECTED write nothing at all.
-        await client.query("COMMIT");
-        return { outcome, transaction: tx };
-      }
-      const updated = await client.query(
-        `UPDATE payment_transactions
-         SET status = $2, gateway_transaction_id = $3,
-             result_at = $4, updated_at = $4
-         WHERE id = $1 AND status = 'OPEN'
-         RETURNING ${PAYMENT_TRANSACTION_COLUMNS}`,
-        [input.paymentTransactionId, input.status,
-         input.gatewayTransactionId, input.nowIso],
-      );
-      // The row lock makes this unreachable, but never write the event
-      // for a transition that did not happen.
-      if (!updated.rows[0]) {
-        await client.query("ROLLBACK");
-        return { outcome: "REJECTED", transaction: tx };
-      }
-      const applied = mapPaymentTransaction(updated.rows[0] as Row);
-      // OTA-029 pattern: the result event commits with the transition,
-      // exactly once; the order row is untouched (OTA-056 tickets).
-      await client.query(
-        `INSERT INTO order_events (order_id, type, payload)
-         VALUES ($1,$2,$3::jsonb)`,
-        [applied.orderId,
-         input.status === "PAID"
-           ? "PAYMENT_TRANSACTION_PAID"
-           : "PAYMENT_TRANSACTION_FAILED",
-         JSON.stringify(paymentIpnEventPayload(applied, input))],
+      const result = await this.applyPaymentResultPg(
+        client, mapPaymentTransaction(locked.rows[0] as Row), input,
       );
       await client.query("COMMIT");
-      return { outcome, transaction: applied };
+      return result;
     } catch (e) {
       await client.query("ROLLBACK").catch(() => undefined);
-      // QA #114: two different transactions can race the same gateway
-      // reference past the EXISTS check above (different row locks);
-      // the partial unique index then rejects the loser's UPDATE with
-      // 23505. That is the same "reference already recorded elsewhere"
-      // case the sequential path rejects, so answer REJECTED (generic
-      // 400, nothing written) instead of surfacing a 500.
-      const pgErr = e as { code?: string; constraint?: string };
-      if (
-        pgErr.code === "23505" &&
-        pgErr.constraint === "payment_transactions_gateway_ref_idx"
-      ) {
+      if (PgStore.isGatewayRefRace(e)) {
         return { outcome: "REJECTED", transaction: null };
       }
       throw e;
     } finally {
       client.release();
+    }
+  }
+
+  async reconcilePaymentTransaction(
+    input: ReconcilePaymentTransactionInput,
+  ): Promise<ApplyPaymentIpnResult> {
+    try {
+      // withSupportCaseLock: 404 unknown order, order+case row locks.
+      return await this.withSupportCaseLock(
+        input.orderId, async (client, _order, assignee) => {
+          if (assignee !== input.staffId && input.role !== "support_lead") {
+            throw errSupportForbidden();
+          }
+          const locked = await client.query(
+            `SELECT ${PAYMENT_TRANSACTION_COLUMNS}
+             FROM payment_transactions WHERE id = $1 FOR UPDATE`,
+            [input.paymentTransactionId],
+          );
+          const tx = locked.rows[0]
+            ? mapPaymentTransaction(locked.rows[0] as Row)
+            : null;
+          // Unknown and other-order transactions reject identically.
+          if (!tx || tx.orderId !== input.orderId) {
+            return { outcome: "REJECTED" as const, transaction: null };
+          }
+          return this.applyPaymentResultPg(client, tx, input);
+        },
+      );
+    } catch (e) {
+      if (PgStore.isGatewayRefRace(e)) {
+        return { outcome: "REJECTED", transaction: null };
+      }
+      throw e;
+    }
+  }
+
+  async recordPaymentRefund(
+    input: RecordPaymentRefundInput,
+  ): Promise<RecordPaymentRefundResult> {
+    try {
+      // withSupportCaseLock serialises every refund for this order
+      // (order row lock); the transaction row lock below then makes
+      // the cumulative-cap check exact against concurrent recordings.
+      return await this.withSupportCaseLock(
+        input.orderId, async (client, _order, assignee) => {
+          if (assignee !== input.staffId && input.role !== "support_lead") {
+            throw errSupportForbidden();
+          }
+          const refundedTotalFor = async (
+            paymentTransactionId: string,
+          ): Promise<number> => {
+            const sum = await client.query(
+              `SELECT COALESCE(SUM(amount_vnd), 0) AS total
+               FROM payment_refunds WHERE payment_transaction_id = $1`,
+              [paymentTransactionId],
+            );
+            return Number((sum.rows[0] as Row).total);
+          };
+          // Idempotent replay first: it must succeed even when the
+          // original recording already moved the transaction to
+          // REFUNDED (status/cap checks would otherwise refuse it).
+          const existing = await client.query(
+            `SELECT ${PAYMENT_REFUND_COLUMNS} FROM payment_refunds
+             WHERE idempotency_key = $1`,
+            [input.idempotencyKey],
+          );
+          if (existing.rows[0]) {
+            const refund = mapPaymentRefund(existing.rows[0] as Row);
+            if (!sameRefundPayload(refund, input)) {
+              throw errIdempotencyConflict();
+            }
+            const txRow = await client.query(
+              `SELECT status FROM payment_transactions WHERE id = $1`,
+              [refund.paymentTransactionId],
+            );
+            return {
+              refund,
+              duplicate: true,
+              transactionStatus:
+                (txRow.rows[0] as Row).status as PaymentTransactionStatus,
+              refundedTotalVnd: await refundedTotalFor(refund.paymentTransactionId),
+            };
+          }
+          const locked = await client.query(
+            `SELECT ${PAYMENT_TRANSACTION_COLUMNS}
+             FROM payment_transactions WHERE id = $1 FOR UPDATE`,
+            [input.paymentTransactionId],
+          );
+          const tx = locked.rows[0]
+            ? mapPaymentTransaction(locked.rows[0] as Row)
+            : null;
+          // Unknown and other-order transactions answer the same 404.
+          if (!tx || tx.orderId !== input.orderId) {
+            throw errNotFound("Giao dịch thanh toán");
+          }
+          if (tx.status !== "PAID" && tx.status !== "LATE_PAID") {
+            throw errPaymentRefundNotAllowed();
+          }
+          const refundedTotalVnd =
+            await refundedTotalFor(tx.paymentTransactionId) + input.amountVnd;
+          if (refundedTotalVnd > tx.amountVnd) throw errPaymentRefundExceeds();
+          const inserted = await client.query(
+            `INSERT INTO payment_refunds
+               (id, payment_transaction_id, order_id, amount_vnd, currency,
+                reason, evidence_ref, recorded_by, idempotency_key, created_at)
+             VALUES ($1,$2,$3,$4,'VND',$5,$6,$7,$8,$9)
+             RETURNING ${PAYMENT_REFUND_COLUMNS}`,
+            [randomUUID(), tx.paymentTransactionId, tx.orderId,
+             input.amountVnd, input.reason, input.evidenceRef,
+             input.staffId, input.idempotencyKey, input.nowIso],
+          );
+          const refund = mapPaymentRefund(inserted.rows[0] as Row);
+          let transactionStatus: PaymentTransactionStatus = tx.status;
+          if (refundedTotalVnd === tx.amountVnd) {
+            await client.query(
+              `UPDATE payment_transactions
+               SET status = 'REFUNDED', updated_at = $2 WHERE id = $1`,
+              [tx.paymentTransactionId, input.nowIso],
+            );
+            transactionStatus = "REFUNDED";
+          }
+          // OTA-029 pattern: event commits with the recording; ids +
+          // amount + reason only, never the evidence reference.
+          await client.query(
+            `INSERT INTO order_events (order_id, type, payload)
+             VALUES ($1,'PAYMENT_REFUND_RECORDED',$2::jsonb)`,
+            [tx.orderId, JSON.stringify({
+              refundId: refund.refundId,
+              paymentTransactionId: tx.paymentTransactionId,
+              amountVnd: refund.amountVnd,
+              currency: refund.currency,
+              reason: refund.reason,
+              refundedTotalVnd,
+              transactionStatus,
+              recordedBy: refund.recordedBy,
+            })],
+          );
+          return {
+            refund, duplicate: false, transactionStatus, refundedTotalVnd,
+          };
+        },
+      );
+    } catch (e) {
+      // Same Idempotency-Key raced on a DIFFERENT order (this order's
+      // lock cannot serialise that): the unique index rejected the
+      // insert. Re-read the winner and answer replay/conflict exactly
+      // like the sequential path instead of a 500.
+      const pgErr = e as { code?: string; constraint?: string };
+      if (pgErr.code !== "23505" ||
+          pgErr.constraint !== "payment_refunds_idempotency_key_unique") {
+        throw e;
+      }
+      const existing = await this.pool.query(
+        `SELECT ${PAYMENT_REFUND_COLUMNS} FROM payment_refunds
+         WHERE idempotency_key = $1`,
+        [input.idempotencyKey],
+      );
+      if (!existing.rows[0]) throw e;
+      const refund = mapPaymentRefund(existing.rows[0] as Row);
+      if (!sameRefundPayload(refund, input)) throw errIdempotencyConflict();
+      const txRow = await this.pool.query(
+        `SELECT status FROM payment_transactions WHERE id = $1`,
+        [refund.paymentTransactionId],
+      );
+      const sum = await this.pool.query(
+        `SELECT COALESCE(SUM(amount_vnd), 0) AS total
+         FROM payment_refunds WHERE payment_transaction_id = $1`,
+        [refund.paymentTransactionId],
+      );
+      return {
+        refund,
+        duplicate: true,
+        transactionStatus:
+          (txRow.rows[0] as Row).status as PaymentTransactionStatus,
+        refundedTotalVnd: Number((sum.rows[0] as Row).total),
+      };
     }
   }
   async close(): Promise<void> {

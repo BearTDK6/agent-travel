@@ -102,9 +102,10 @@ tồn tại trước). Xem `docs/restore-drill.md`.
 - IPN/webhook của cổng giả đã có ở OTA-054 (`docs/payment-ipn.md`:
   chữ ký HMAC, `OPEN → PAID/FAILED` đúng một lần, lặp idempotent);
   bật fake từ OTA-054 bắt buộc kèm `PAYMENT_GATEWAY_MERCHANT_ID` +
-  `PAYMENT_GATEWAY_SECRET` (fail-fast nếu thiếu). Truy vấn trạng
-  thái/hoàn tiền (OTA-055) và xuất vé (OTA-056) chưa làm, cần sandbox
-  cổng/đại lý thật + quyết định PO (OTA-051).
+  `PAYMENT_GATEWAY_SECRET` (fail-fast nếu thiếu). Truy vấn khi mất
+  IPN, thanh toán muộn `LATE_PAID` và ghi nhận hoàn đã có ở OTA-055
+  (`docs/payment-reconciliation.md`, vẫn cổng giả); xuất vé (OTA-056)
+  chưa làm, cần sandbox cổng/đại lý thật + quyết định PO (OTA-051).
 - Chưa có FE cho luồng này và cờ thanh toán vẫn tắt — khách thật không
   thấy nút thanh toán.
 - Số tiền thu theo tổng đã đồng ý (`totalPriceVnd`); chênh giá sau giữ

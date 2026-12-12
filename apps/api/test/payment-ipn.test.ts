@@ -372,7 +372,7 @@ describe("fake-gateway IPN (OTA-054)", () => {
     expect(storedTx(second.order.orderId).status).toBe("OPEN");
   });
 
-  it("expired OPEN and EXPIRED transactions reject without mutation", async () => {
+  it("late PAID on EXPIRED / expired-OPEN becomes LATE_PAID (OTA-055), late FAILED rejects", async () => {
     const fresh = await openTransaction(store, ctx);
     // Sweep the live OPEN one by asking the store at a future clock
     // (OTA-053 expiry): old row EXPIRED, replacement OPEN.
@@ -382,14 +382,22 @@ describe("fake-gateway IPN (OTA-054)", () => {
     expect(replaced.reused).toBe(false);
     const rows = store.paymentTransactionsFor(fresh.order.orderId);
     expect(rows.map((r) => r.status)).toEqual(["EXPIRED", "OPEN"]);
-    // Callback for the EXPIRED row: generic rejection, stays EXPIRED.
+    // OTA-055 supersedes the OTA-054 rejection: a verified PAID for
+    // the EXPIRED row is money really paid — recorded as LATE_PAID,
+    // acknowledged PAID, handed to an unassigned support case, order
+    // status untouched. Full coverage in payment-reconciliation.test.
     const expiredTx = rows[0];
     const resExpired = await ctx.ipn(signedIpn(expiredTx));
-    expect(resExpired.status).toBe(400);
+    expect(resExpired.status).toBe(200);
+    expect(resExpired.body).toMatchObject({ status: "PAID", duplicate: false });
     expect(store.paymentTransactionsFor(fresh.order.orderId)[0].status)
-      .toBe("EXPIRED");
-    // Callback arriving after the OPEN row's expiry (store clock):
-    // rejected, and the row is NOT mutated by the rejection.
+      .toBe("LATE_PAID");
+    expect(fresh.record.status).toBe("HELD");
+    expect(fresh.record.supportEscalatedAt).not.toBeNull();
+    const supportCase = await store.getSupportCase(fresh.order.orderId);
+    expect(supportCase?.assignee).toBeNull();
+    // PAID arriving after the OPEN row's expiry (store clock): also
+    // LATE_PAID, never a plain PAID and never rejected.
     const openTx = rows[1];
     const late = await store.applyPaymentIpn({
       paymentTransactionId: openTx.paymentTransactionId,
@@ -397,12 +405,28 @@ describe("fake-gateway IPN (OTA-054)", () => {
       amountVnd: openTx.amountVnd, currency: "VND", status: "PAID",
       nowIso: new Date(new Date(openTx.expiresAt).getTime() + 1000).toISOString(),
     });
-    expect(late.outcome).toBe("REJECTED");
-    expect(store.paymentTransactionsFor(fresh.order.orderId)[1].status)
-      .toBe("OPEN");
+    expect(late.outcome).toBe("APPLIED");
+    expect(late.transaction?.status).toBe("LATE_PAID");
     const events = await eventsOf(fresh.order.orderId, fresh.client.sessionId);
     expect(events.filter((e) => e.type === "PAYMENT_TRANSACTION_PAID"))
       .toHaveLength(0);
+    expect(events.filter((e) => e.type === "PAYMENT_LATE_PAID"))
+      .toHaveLength(2);
+    // A late FAILED on an expired transaction still rejects with no
+    // write (OTA-054 semantics kept for FAILED).
+    const other = await openTransaction(store, ctx);
+    await store.createOrReusePaymentTransaction(
+      other.order.orderId, other.client.sessionId,
+      new Date(Date.now() + 16 * MIN).toISOString());
+    const otherExpired = store.paymentTransactionsFor(other.order.orderId)[0];
+    expect(otherExpired.status).toBe("EXPIRED");
+    const lateFailed = await ctx.ipn(signedIpn(otherExpired, { status: "FAILED" }));
+    expect(lateFailed.status).toBe(400);
+    expect(lateFailed.body.code).toBe("PAYMENT_IPN_REJECTED");
+    expect(store.paymentTransactionsFor(other.order.orderId)[0].status)
+      .toBe("EXPIRED");
+    expect(store.paymentTransactionsFor(other.order.orderId)[0].resultAt)
+      .toBeNull();
   });
 
   it("store clock: duplicate after expiry still duplicates, never re-applies", async () => {

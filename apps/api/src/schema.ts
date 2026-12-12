@@ -423,6 +423,41 @@ ALTER TABLE payment_transactions
 CREATE UNIQUE INDEX IF NOT EXISTS payment_transactions_gateway_ref_idx
   ON payment_transactions(gateway_transaction_id)
   WHERE gateway_transaction_id IS NOT NULL;
+-- OTA-055 (#56): payment reconciliation, late payment, refund records
+-- (see docs/payment-reconciliation.md). Status gains LATE_PAID (a
+-- verified PAID that arrived after expiry — recorded + handed to an
+-- unassigned support case, never ticketed) and REFUNDED (recorded
+-- refunds reached 100% of the paid amount). payment_refunds is the
+-- evidence-backed recording staff make when money is returned
+-- outside this API: recording only, no transfer happens here (no
+-- real gateway yet, OTA-051). evidence_ref is an opaque evidence
+-- code (safe charset enforced by the API), never customer data.
+-- idempotency_key is unique so a staff retry can never double-record;
+-- the cumulative cap (sum <= paid amount) is enforced in store.ts
+-- under the order + transaction row locks. Rows are never updated or
+-- deleted — refund history survives a restore drill untouched
+-- (scripts/restore-drill.sh only expires OPEN transactions and
+-- guards this table's existence for pre-OTA-055 backups).
+CREATE TABLE IF NOT EXISTS payment_refunds (
+  id UUID PRIMARY KEY,
+  payment_transaction_id UUID NOT NULL REFERENCES payment_transactions(id),
+  order_id UUID NOT NULL REFERENCES orders(id),
+  amount_vnd BIGINT NOT NULL CHECK (amount_vnd > 0),
+  currency TEXT NOT NULL DEFAULT 'VND',
+  reason TEXT NOT NULL CHECK (reason IN
+    ('LATE_PAYMENT','CUSTOMER_REQUEST','DUPLICATE_PAYMENT',
+     'SERVICE_FAILURE','OTHER')),
+  evidence_ref TEXT NOT NULL,
+  recorded_by TEXT NOT NULL,
+  idempotency_key TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CONSTRAINT payment_refunds_idempotency_key_unique
+    UNIQUE (idempotency_key)
+);
+CREATE INDEX IF NOT EXISTS payment_refunds_transaction_idx
+  ON payment_refunds(payment_transaction_id, created_at);
+CREATE INDEX IF NOT EXISTS payment_refunds_order_idx
+  ON payment_refunds(order_id, created_at);
 `;
 
 export async function runMigrations(pool: Pool): Promise<void> {

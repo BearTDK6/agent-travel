@@ -9,7 +9,8 @@
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import express, { type Express, type NextFunction, type Request, type Response } from "express";
 import type {
-  CabinClass, FlightQuote, Order, OrderLookupOrderView, OrderStatus, PassengerCounts, Scenario,
+  CabinClass, FlightQuote, Order, OrderLookupOrderView, OrderStatus, PassengerCounts,
+  PaymentRefundReason, Scenario,
 } from "@ota/contracts";
 import { fakeOffers, filterOffersByCriteria, orderPresentation, payloadHash, roundToThousand, searchAirports, searchAirlines, isValidAirportCode } from "./domain.js";
 import {
@@ -48,6 +49,7 @@ import {
   verifyPaymentIpnSignature,
   type PaymentGatewayIpnConfig,
   type PaymentGatewayMode,
+  type PaymentIpnSignedPayload,
 } from "./payment-gateway.js";
 import {
   contactMatches,
@@ -155,6 +157,44 @@ function sessionIdOf(req: Request, res: Response): string {
 
 function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+const UUID_RE_GLOBAL = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * OTA-054/055: shape-check one signed gateway result (IPN callback or
+ * staff reconciliation query result — same canonical-v1 payload).
+ * Returns null for every malformed body; callers answer one generic
+ * rejection and write nothing. Ids exclude whitespace/control
+ * characters so the signed canonical string (newline-joined,
+ * payment-gateway.ts) stays unambiguous. Extra fields are ignored
+ * (they are not part of the signed payload).
+ */
+function parseSignedPaymentResult(
+  body: unknown,
+): { signed: PaymentIpnSignedPayload; signature: string } | null {
+  if (!isRecord(body)) return null;
+  const { merchantId, paymentTransactionId, gatewayTransactionId,
+    amountVnd, currency, status, signature } = body;
+  const idLike = (v: unknown): v is string =>
+    typeof v === "string" && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(v);
+  if (!idLike(merchantId) || !idLike(gatewayTransactionId) ||
+      typeof paymentTransactionId !== "string" ||
+      !UUID_RE_GLOBAL.test(paymentTransactionId) ||
+      typeof amountVnd !== "number" || !Number.isSafeInteger(amountVnd) ||
+      amountVnd <= 0 ||
+      typeof currency !== "string" || !/^[A-Z]{3}$/.test(currency) ||
+      (status !== "PAID" && status !== "FAILED") ||
+      typeof signature !== "string") {
+    return null;
+  }
+  return {
+    signed: {
+      merchantId, paymentTransactionId, gatewayTransactionId,
+      amountVnd, currency, status,
+    },
+    signature,
+  };
 }
 function validDateString(v: unknown): v is string {
   if (typeof v !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(v)) return false;
@@ -904,7 +944,10 @@ export function createApp(
   // answers a generic 409 and never flips the recorded result. The
   // signature and secret are never logged. A verified result is
   // recorded on the transaction + one order event only: no ticketing
-  // (OTA-056), no query/refund (OTA-055), order status untouched.
+  // (OTA-056), order status untouched. OTA-055: a verified PAID that
+  // arrives after the transaction expired is recorded as LATE_PAID
+  // and opens an unassigned support case (still acknowledged PAID so
+  // the gateway stops retrying); a late FAILED there is rejected.
   app.post("/api/v1/payment-gateway/ipn", wrap(async (req, res) => {
     if (paymentGatewayMode !== "fake" || !paymentGatewayIpn) {
       return fail(res, 404, "NOT_FOUND", "Đường dẫn không tồn tại.");
@@ -913,45 +956,21 @@ export function createApp(
       res, 400, "PAYMENT_IPN_REJECTED",
       "Thông báo thanh toán không hợp lệ.",
     );
-    const body = req.body as unknown;
-    if (!isRecord(body)) return rejected();
-    const { merchantId, paymentTransactionId, gatewayTransactionId,
-      amountVnd, currency, status, signature } = body;
-    // Shape first, all under the same generic rejection. Ids exclude
-    // whitespace/control characters so the signed canonical string
-    // (newline-joined, payment-gateway.ts) stays unambiguous.
-    const idLike = (v: unknown): v is string =>
-      typeof v === "string" && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(v);
-    if (!idLike(merchantId) || !idLike(gatewayTransactionId) ||
-        typeof paymentTransactionId !== "string" ||
-        !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-          .test(paymentTransactionId) ||
-        typeof amountVnd !== "number" || !Number.isSafeInteger(amountVnd) ||
-        amountVnd <= 0 ||
-        typeof currency !== "string" || !/^[A-Z]{3}$/.test(currency) ||
-        (status !== "PAID" && status !== "FAILED") ||
-        typeof signature !== "string") {
-      return rejected();
-    }
+    // Shape first, all under the same generic rejection.
+    const parsed = parseSignedPaymentResult(req.body as unknown);
+    if (!parsed) return rejected();
+    const { signed, signature } = parsed;
+    const { merchantId, paymentTransactionId } = signed;
     // Signature before merchant/store checks: an unsigned or forged
     // callback learns nothing, not even whether the merchant matches.
-    const signed = {
-      merchantId, paymentTransactionId, gatewayTransactionId,
-      amountVnd, currency,
-      // Narrowed by the shape check above.
-      status: status as "PAID" | "FAILED",
-    };
     if (!verifyPaymentIpnSignature(signed, signature, paymentGatewayIpn.secret) ||
         merchantId !== paymentGatewayIpn.merchantId) {
       return rejected();
     }
     const { outcome } = await store.applyPaymentIpn({
-      paymentTransactionId,
-      gatewayTransactionId,
-      amountVnd,
-      currency,
-      status: signed.status,
+      ...signed,
       nowIso: new Date().toISOString(),
+      source: "IPN",
     });
     if (outcome === "REJECTED") return rejected();
     if (outcome === "CONFLICT") {
@@ -1305,6 +1324,137 @@ export function createApp(
       retrieveId: request.retrieveId, status: request.status,
     });
     res.status(202).json({ retrieveId: request.retrieveId, orderId, status: request.status });
+  }));
+
+  // OTA-055 (#56): payment reconciliation + refund recording — see
+  // docs/payment-reconciliation.md. Both exist only with the fake
+  // gateway enabled; disabled they are the same plain 404 as an
+  // unknown route (checked before staff auth, like the IPN). Staff
+  // bearer + assignee-or-lead scope via supportWrite, audited. There
+  // is deliberately NO payment-gateway return route: the browser
+  // return URL never changes state, only a signature-verified result
+  // (IPN or this signed query result) records an outcome.
+  const paymentGatewayEnabled = (): boolean =>
+    paymentGatewayMode === "fake" && paymentGatewayIpn !== null;
+
+  app.post("/api/v1/support/orders/:orderId/payment-reconciliation", wrap(async (req, res) => {
+    if (!paymentGatewayEnabled() || !paymentGatewayIpn) {
+      return fail(res, 404, "NOT_FOUND", "Đường dẫn không tồn tại.");
+    }
+    const staff = await requireSupport(req, res);
+    if (!staff) return;
+    const orderId = String(req.params.orderId);
+    if (!UUID_RE.test(orderId)) throw errNotFound("Đơn hàng");
+    const rejected = () => fail(
+      res, 400, "PAYMENT_RECONCILIATION_REJECTED",
+      "Kết quả truy vấn thanh toán không hợp lệ.",
+    );
+    // Shape -> signature -> merchant, all one generic rejection that
+    // writes nothing (same scheme as the IPN, canonical v1).
+    const parsed = parseSignedPaymentResult(req.body as unknown);
+    if (!parsed) return rejected();
+    const { signed, signature } = parsed;
+    if (!verifyPaymentIpnSignature(signed, signature, paymentGatewayIpn.secret) ||
+        signed.merchantId !== paymentGatewayIpn.merchantId) {
+      return rejected();
+    }
+    const { outcome, transaction } = await supportWrite(
+      staff, "PAYMENT_RECONCILIATION", orderId, () =>
+        store.reconcilePaymentTransaction({
+          ...signed,
+          orderId,
+          staffId: staff.id,
+          role: staff.role,
+          source: "QUERY",
+          nowIso: new Date().toISOString(),
+        }),
+    );
+    if (outcome === "REJECTED" || !transaction) return rejected();
+    if (outcome === "CONFLICT") {
+      return fail(
+        res, 409, "PAYMENT_RECONCILIATION_CONFLICT",
+        "Kết quả thanh toán đã được ghi nhận trước đó.",
+      );
+    }
+    await store.supportAudit(staff.id, "PAYMENT_RECONCILIATION", orderId, {
+      paymentTransactionId: transaction.paymentTransactionId,
+      outcome,
+      status: transaction.status,
+      duplicate: outcome === "DUPLICATE",
+    });
+    res.status(200).json({
+      received: true,
+      orderId,
+      paymentTransactionId: transaction.paymentTransactionId,
+      status: transaction.status,
+      duplicate: outcome === "DUPLICATE",
+    });
+  }));
+
+  const PAYMENT_REFUND_REASONS: PaymentRefundReason[] = [
+    "LATE_PAYMENT", "CUSTOMER_REQUEST", "DUPLICATE_PAYMENT",
+    "SERVICE_FAILURE", "OTHER",
+  ];
+  app.post("/api/v1/support/orders/:orderId/payment-refunds", wrap(async (req, res) => {
+    if (!paymentGatewayEnabled()) {
+      return fail(res, 404, "NOT_FOUND", "Đường dẫn không tồn tại.");
+    }
+    const staff = await requireSupport(req, res);
+    if (!staff) return;
+    const orderId = String(req.params.orderId);
+    if (!UUID_RE.test(orderId)) throw errNotFound("Đơn hàng");
+    const idempotencyKey = req.header("Idempotency-Key")?.trim() ?? "";
+    if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(idempotencyKey)) {
+      return badRequest(res, "Thiếu hoặc sai header Idempotency-Key.");
+    }
+    const body = req.body as unknown;
+    if (!isRecord(body)) return badRequest(res, "Nội dung ghi nhận hoàn không hợp lệ.");
+    const { paymentTransactionId, amountVnd, reason, evidenceRef } = body;
+    // evidenceRef is an opaque evidence code: safe charset, bounded
+    // length, no spaces/@ — it can never carry contact PII.
+    if (typeof paymentTransactionId !== "string" ||
+        !UUID_RE.test(paymentTransactionId) ||
+        typeof amountVnd !== "number" || !Number.isSafeInteger(amountVnd) ||
+        amountVnd <= 0 ||
+        typeof reason !== "string" ||
+        !PAYMENT_REFUND_REASONS.includes(reason as PaymentRefundReason) ||
+        typeof evidenceRef !== "string" ||
+        !/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/.test(evidenceRef)) {
+      return badRequest(
+        res,
+        "Ghi nhận hoàn cần paymentTransactionId, amountVnd nguyên dương, " +
+        "reason hợp lệ và evidenceRef (mã bằng chứng, tối đa 128 ký tự an toàn).",
+      );
+    }
+    const result = await supportWrite(staff, "PAYMENT_REFUND", orderId, () =>
+      store.recordPaymentRefund({
+        orderId,
+        staffId: staff.id,
+        role: staff.role,
+        paymentTransactionId,
+        amountVnd,
+        reason: reason as PaymentRefundReason,
+        evidenceRef,
+        idempotencyKey,
+        nowIso: new Date().toISOString(),
+      }));
+    // Audit ids + amount + reason, never the evidence reference.
+    await store.supportAudit(staff.id, "PAYMENT_REFUND", orderId, {
+      refundId: result.refund.refundId,
+      paymentTransactionId,
+      amountVnd,
+      reason,
+      duplicate: result.duplicate,
+      transactionStatus: result.transactionStatus,
+    });
+    // Recording only: no money moves through this API (OTA-051).
+    res.status(result.duplicate ? 200 : 201).json({
+      refund: result.refund,
+      duplicate: result.duplicate,
+      transactionStatus: result.transactionStatus,
+      refundedTotalVnd: result.refundedTotalVnd,
+      recordedOnly: true,
+    });
   }));
 
   app.use((_req, res) => fail(res, 404, "NOT_FOUND", "Đường dẫn không tồn tại."));

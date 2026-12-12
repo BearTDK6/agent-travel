@@ -4,8 +4,9 @@ Trạng thái: **chưa thu tiền thật, chưa kiểm chứng cổng thật.** 
 hợp đồng/sandbox cổng thanh toán và PO chưa chốt phương án thu tiền
 (OTA-045, OTA-051), nên lượt này chỉ dựng IPN cho **cổng giả** trên
 giao dịch OTA-053. Không đặt vé thật, không thu tiền thật, không gọi
-cổng thật, không xuất vé (OTA-056), không truy vấn/hoàn tiền
-(OTA-055). Mọi ví dụ dưới đây là dữ liệu giả.
+cổng thật, không xuất vé (OTA-056). Truy vấn khi mất IPN, thanh toán
+muộn và ghi nhận hoàn ở OTA-055 (`docs/payment-reconciliation.md`).
+Mọi ví dụ dưới đây là dữ liệu giả.
 
 ## Bật/tắt (fail closed)
 
@@ -92,7 +93,7 @@ Thứ tự: hình dạng payload → chữ ký → mã merchant → trạng thá
 | Chữ ký HMAC đúng | từ chối chung |
 | `merchantId` khớp `PAYMENT_GATEWAY_MERCHANT_ID` | từ chối chung |
 | Giao dịch tồn tại, `amountVnd` + `currency` khớp snapshot phía server | từ chối chung |
-| Giao dịch còn `OPEN` và chưa quá `expiresAt` | từ chối chung |
+| Giao dịch còn `OPEN` chưa quá `expiresAt`, hoặc đã hết hạn nhưng kết quả là `PAID` (→ `LATE_PAID`, OTA-055) | từ chối chung (chỉ `FAILED` muộn bị từ chối) |
 | `gatewayTransactionId` chưa ghi trên giao dịch khác | từ chối chung |
 
 - **Từ chối chung**: mọi lỗi trên đều là
@@ -117,8 +118,13 @@ Thứ tự: hình dạng payload → chữ ký → mã merchant → trạng thá
   `409 PAYMENT_IPN_CONFLICT`, trạng thái đã ghi **không bao giờ lật**,
   không event mới.
 - IPN chỉ ghi kết quả lên giao dịch + event: **không** đổi trạng thái
-  đơn, không xuất vé (OTA-056), không truy vấn/hoàn (OTA-055). Đơn
-  vẫn `HELD` sau IPN `PAID` cho tới lượt xuất vé.
+  đơn, không xuất vé (OTA-056). Đơn vẫn `HELD` sau IPN `PAID` cho tới
+  lượt xuất vé.
+- **Thanh toán muộn (OTA-055, thay thế hành vi từ chối của OTA-054)**:
+  IPN `PAID` xác thực cho giao dịch `EXPIRED`/`OPEN` quá hạn →
+  `LATE_PAID` + event `PAYMENT_LATE_PAID` (`source: "IPN"`) + mở ca hỗ
+  trợ chưa gán, vẫn trả `200 status:"PAID"`; `FAILED` muộn vẫn từ chối
+  chung không ghi gì. Chi tiết: `docs/payment-reconciliation.md`.
 
 Khôi phục sau sự cố: restore drill (OTA-052/053) vẫn chỉ hết hạn giao
 dịch `OPEN`; script không tham chiếu cột OTA-054 nên bản sao lưu cũ
@@ -133,7 +139,8 @@ tự sinh từ drill).
   tài liệu + sandbox của cổng được chọn (OTA-051) trước khi bật thật;
   scheme `v1` ở đây là của cổng giả.
 - Chưa có rate-limit riêng cho IPN (chữ ký sai bị từ chối trước khi
-  chạm DB) và chưa có truy vấn trạng thái/hoàn tiền (OTA-055).
+  chạm DB). Truy vấn trạng thái/ghi nhận hoàn đã có ở OTA-055 trên
+  cổng giả.
 - `FAILED` là kết quả cuối của giao dịch đó; khách muốn trả lại mở
   giao dịch mới (OTA-053 tạo mới khi không còn `OPEN`; có test).
 
@@ -141,5 +148,6 @@ Test: `apps/api/test/payment-ipn.test.ts` (cấu hình fail-fast, ký/
 xác thực, PAID hợp lệ không session/CSRF, lặp idempotent, đồng thời
 chỉ một hiệu ứng, FAILED→PAID và PAID→FAILED xung đột không lật, sai
 chữ ký/merchant/tiền/tiền tệ/không tồn tại/thiếu trường cùng một lỗi
-chung không ghi gì, mã gateway tái sử dụng bị từ chối, hết hạn/
-EXPIRED từ chối không đổi trạng thái, mặc định tắt 404).
+chung không ghi gì, mã gateway tái sử dụng bị từ chối, PAID muộn →
+LATE_PAID + ca hỗ trợ / FAILED muộn từ chối (OTA-055), mặc định tắt
+404).

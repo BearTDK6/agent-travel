@@ -36,6 +36,10 @@ BACKUP_PASSPHRASE='<từ kho bí mật>' RESTORE_CONFIRM=yes \
      khách mở giao dịch mới nếu đơn còn đủ điều kiện. Bản sao lưu cũ
      chưa có bảng này vẫn diễn tập bình thường (script kiểm tra bảng
      tồn tại trước, in `payment_transactions_table=absent`).
+   - `payment_refunds` giữ nguyên (OTA-055): ghi nhận hoàn là lịch sử,
+     không phải lệnh gửi ra ngoài — drill chỉ đếm
+     (`payment_refunds_total`/tổng tiền) và kiểm tra bảng tồn tại
+     trước cho bản sao lưu cũ (in `payment_refunds_table=absent`).
 4. In đối soát **chỉ số đếm** (đơn theo trạng thái, lệnh giữ chỗ theo
    trạng thái, đơn thiếu lệnh, HELD thiếu lệnh DONE, các outbox,
    `order_events`, SystemConfig) và `outbound_pending_total`; khác 0
@@ -86,8 +90,8 @@ thông báo/OTP/retrieve không đổi, destination/OTP đã xóa,
   `client_ref` với nhà cung cấp (OTA-032) trước khi quyết định gửi
   tiếp hay hủy — không bao giờ gửi lại Book mù, không tự bật lại
   thông báo/OTP cũ. Giao dịch thanh toán `OPEN` bị hết hạn khi khôi
-  phục cũng vậy: nếu sau này có cổng thật, tiền đã về cho một giao dịch
-  bị hết hạn kiểu này phải đối soát thủ công (OTA-055), không tự áp
-  vào đơn.
+  phục cũng vậy: tiền đã về cho một giao dịch bị hết hạn kiểu này phải
+  đối soát thủ công qua truy vấn OTA-055 (`LATE_PAID` + ca hỗ trợ),
+  không tự áp vào đơn.
 - Chưa có lịch diễn tập định kỳ tự động; gợi ý chạy mỗi quý và trước
   mỗi lần nâng cấp lớn, ghi biên bản số đo vào issue vận hành.

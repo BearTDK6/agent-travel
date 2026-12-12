@@ -391,8 +391,16 @@ export interface OrderLookupVerifyResponse {
  * or FAILED exactly once (repeats are idempotent, conflicts never flip
  * a terminal state); gatewayTransactionId/resultAt record that result.
  * The order itself is NOT ticketed by an IPN — that is OTA-056.
+ *
+ * OTA-055 (#56): a verified PAID result that arrives after the
+ * transaction expired (late IPN, or a staff-run signed gateway query
+ * when the IPN was lost) becomes LATE_PAID and opens an unassigned
+ * support case instead of ticketing; recorded refunds that cover the
+ * full amount move PAID/LATE_PAID to REFUNDED (partial refunds keep
+ * the paid status). See docs/payment-reconciliation.md.
  */
-export type PaymentTransactionStatus = "OPEN" | "EXPIRED" | "PAID" | "FAILED";
+export type PaymentTransactionStatus =
+  | "OPEN" | "EXPIRED" | "PAID" | "FAILED" | "LATE_PAID" | "REFUNDED";
 export interface PaymentTransaction {
   paymentTransactionId: string;
   orderId: string;
@@ -437,12 +445,81 @@ export interface PaymentIpnRequest {
   signature: string;
 }
 /** IPN acknowledgement. duplicate=true: this exact callback was
- *  already applied — no second event, no second effect. */
+ *  already applied — no second event, no second effect. status echoes
+ *  the gateway result (PAID/FAILED); a late PAID is stored as
+ *  LATE_PAID on the transaction (OTA-055) but still acknowledged PAID
+ *  so the gateway stops retrying. */
 export interface PaymentIpnResponse {
   received: true;
   paymentTransactionId: string;
   status: PaymentIpnStatus;
   duplicate: boolean;
+}
+
+/**
+ * OTA-055 (#56): staff reconciliation when the IPN was lost —
+ * POST /api/v1/support/orders/:orderId/payment-reconciliation
+ * (assignee-or-lead, fake gateway only, otherwise 404). The body is
+ * the gateway query result, signed with the same canonical-v1 HMAC
+ * scheme as the IPN (the fake gateway's signed query response; a real
+ * gateway replaces this with its own query API post OTA-051). The
+ * browser return URL never changes state — only this verified result
+ * (or a verified IPN) records PAID/FAILED/LATE_PAID.
+ */
+export type PaymentReconciliationRequest = PaymentIpnRequest;
+export interface PaymentReconciliationResponse {
+  received: true;
+  orderId: string;
+  paymentTransactionId: string;
+  /** Stored transaction status after reconciliation (LATE_PAID when
+   *  the verified PAID arrived after expiry). */
+  status: PaymentTransactionStatus;
+  duplicate: boolean;
+}
+
+/**
+ * OTA-055 (#56): one recorded refund —
+ * POST /api/v1/support/orders/:orderId/payment-refunds
+ * (assignee-or-lead, Idempotency-Key required, fake gateway only).
+ * Recording only: no money moves through this API (no real gateway
+ * exists yet, OTA-051); evidenceRef is an opaque evidence code, never
+ * customer data. Partial refunds are allowed; the cumulative total
+ * may not exceed the transaction amount, and reaching 100% moves the
+ * transaction to REFUNDED.
+ */
+export type PaymentRefundReason =
+  | "LATE_PAYMENT" | "CUSTOMER_REQUEST" | "DUPLICATE_PAYMENT"
+  | "SERVICE_FAILURE" | "OTHER";
+export interface PaymentRefundRequest {
+  paymentTransactionId: string;
+  /** Positive integer VND, cumulative total capped at the paid amount. */
+  amountVnd: number;
+  reason: PaymentRefundReason;
+  /** Opaque evidence reference (safe charset, no PII). */
+  evidenceRef: string;
+}
+export interface PaymentRefund {
+  refundId: string;
+  paymentTransactionId: string;
+  orderId: string;
+  amountVnd: number;
+  currency: "VND";
+  reason: PaymentRefundReason;
+  evidenceRef: string;
+  /** Staff id that recorded the refund. */
+  recordedBy: string;
+  createdAt: string;
+}
+export interface PaymentRefundResponse {
+  refund: PaymentRefund;
+  /** True when the Idempotency-Key replayed an earlier recording. */
+  duplicate: boolean;
+  /** Transaction status after recording (REFUNDED at 100%). */
+  transactionStatus: PaymentTransactionStatus;
+  /** Cumulative recorded refund total for the transaction, VND. */
+  refundedTotalVnd: number;
+  /** Always true: this records a refund, it does not move money. */
+  recordedOnly: true;
 }
 
 export interface OrderLookupOrderView {

@@ -20,6 +20,10 @@
 #                          from the backup must never be reused — the
 #                          customer opens a fresh one if still eligible.
 #                          Skipped when the backup predates the table)
+#   payment_refunds        kept untouched (OTA-055; refund recordings
+#                          are history, never an outbound command — a
+#                          drill must not erase or replay them. Only
+#                          counted, guarded for pre-OTA-055 backups)
 # Then prints a counts-only reconciliation (orders vs outboxes) and the
 # measured restore/quarantine durations. No order codes, PNRs, contacts
 # or payloads are printed.
@@ -148,6 +152,20 @@ SELECT 'payment_transactions_by_status.' || status, count(*)
 SELECT 'payment_transactions_open', count(*)
   FROM payment_transactions WHERE status = 'OPEN';
 SQL
+fi
+# OTA-055: refund recordings are history — count only, never mutate.
+# A backup taken before OTA-055 has no payment_refunds table.
+has_payment_refunds="$(psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -Atc \
+  "SELECT to_regclass('public.payment_refunds') IS NOT NULL")"
+if [ "$has_payment_refunds" = "t" ]; then
+  psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -At -F'=' <<'SQL'
+SELECT 'payment_refunds_total', count(*) FROM payment_refunds;
+SELECT 'payment_refunds_amount_vnd', COALESCE(SUM(amount_vnd), 0)
+  FROM payment_refunds;
+SQL
+else
+  echo "payment_refunds_table=absent (pre-OTA-055 backup, no refund history)"
+  echo "payment_refunds_total=0"
 fi
 
 pending="$(psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -Atc "
