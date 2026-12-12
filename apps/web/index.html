@@ -3,14 +3,18 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <!-- OTA-070: generic service description only — the brand itself
-         comes from SystemConfig at runtime, so no brand is asserted
-         here. Robots starts indexable for the public landing; JS
-         flips it to noindex on private hash screens (order, lookup,
-         support). No canonical/sitemap until a real domain exists. -->
-    <meta name="description" content="Tìm và đặt vé máy bay nội địa Việt Nam: so sánh chuyến bay và gói cước, giữ chỗ, thanh toán và nhận vé điện tử." />
+    <!-- OTA-070/OTA-071: generic service description only — the brand
+         itself comes from SystemConfig at runtime (App sets
+         document.title from brandName), so no brand is asserted here.
+         The description must stay honest while the payment/ticketing
+         flags are off: it promises search/compare and hold-when-open,
+         never payment or e-ticket delivery. Robots starts indexable
+         for the public landing; JS flips it to noindex on private
+         hash screens (order, lookup, support). No canonical/sitemap
+         until a real domain exists. -->
+    <meta name="description" content="Tìm vé máy bay nội địa Việt Nam: so sánh chuyến bay và gói cước, xem điều kiện vé và giữ chỗ khi dịch vụ mở bán." />
     <meta name="robots" content="index, follow" />
-    <title>Muse Travel — Vé máy bay nội địa</title>
+    <title>Vé máy bay nội địa</title>
   </head>
   <body>
     <div id="root"></div>

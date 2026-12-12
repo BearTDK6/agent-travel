@@ -44,7 +44,7 @@ import {
 } from "./format.js";
 import {
   CABIN_LABELS, CABIN_OPTIONS, LOOKUP_GRANT_EXPIRED_MESSAGE, LOOKUP_MAX_SENDS,
-  LOOKUP_SENT_MESSAGE, TIME_BUCKETS,
+  LOOKUP_SENT_MESSAGE, TIME_BUCKETS, buildIdLabel, holdGate, safeExternalUrl,
   OFFER_PAGE_SIZE, canResendLookupOtp, comparePackages, displayName, filterAndSortOffers, firstErrorField,
   formatCountdown, isCompleteLookupOtp, lookupErrorMessage, lookupResendCooldownSeconds,
   maskLookupContactInput, nextShownCount, normalizeLookupOtpInput, passengerReviewRows, secondsUntil,
@@ -138,6 +138,13 @@ export default function App() {
       setConfig(await fetchSystemConfig());
     })();
   }, []);
+
+  // OTA-071: the static <title> in index.html is brand-free; the real
+  // brand from SystemConfig takes over once config loads (PO decision:
+  // no hard-coded brand in the shell).
+  useEffect(() => {
+    document.title = `${config.brandName} — Vé máy bay nội địa`;
+  }, [config.brandName]);
 
   useEffect(() => {
     const onHash = () => {
@@ -288,6 +295,11 @@ export default function App() {
 
   const stepIdx = screen === "search" ? 0 : screen === "results" ? 1 : screen === "checkout" ? 2 : screen === "order" ? 3 : -1;
   const styleVars = { "--primary": config.primaryColor, "--accent": config.accentColor } as React.CSSProperties;
+  // OTA-071: support/terms links render only for clean https URLs from
+  // SystemConfig; anything else stays plain text (safeExternalUrl).
+  const supportUrl = safeExternalUrl(config.supportContactUrl);
+  const termsUrl = safeExternalUrl(config.termsUrl);
+  const buildId = buildIdLabel(import.meta.env.VITE_BUILD_ID);
 
   return (
     <div className="app" style={styleVars}>
@@ -299,7 +311,12 @@ export default function App() {
             <span className="brand-mark" aria-hidden="true">✈</span>
             <span><strong>{config.brandName}</strong><small>{config.brandTagline}</small></span>
           </button>
-          <span className="support-label">{config.supportChannelLabel}</span>
+          {supportUrl ? (
+            <a className="support-label" href={supportUrl}
+              target="_blank" rel="noopener noreferrer">{config.supportChannelLabel}</a>
+          ) : (
+            <span className="support-label">{config.supportChannelLabel}</span>
+          )}
           <button type="button" className="btn ghost" onClick={goLookup}>Tra cứu đơn</button>
           <button type="button" className="btn ghost" onClick={goSupport}>Hỗ trợ nội bộ</button>
         </div>
@@ -365,7 +382,18 @@ export default function App() {
         )}
       </main>
       <footer className="container footer">
-        {config.brandName} · Bản demo dữ liệu giả lập · Điều khoản phiên bản {config.termsVersion}
+        {config.brandName} · Bản demo dữ liệu giả lập ·{" "}
+        {termsUrl ? (
+          <a href={termsUrl} target="_blank" rel="noopener noreferrer">
+            Điều khoản phiên bản {config.termsVersion}</a>
+        ) : (
+          <>Điều khoản phiên bản {config.termsVersion}</>
+        )}
+        {supportUrl && (
+          <> · <a href={supportUrl} target="_blank" rel="noopener noreferrer">
+            {config.supportChannelLabel}</a></>
+        )}
+        {buildId && <> · Bản dựng {buildId}</>}
       </footer>
       {priceChange && (
         <div className="modal-backdrop" role="presentation">
@@ -914,6 +942,11 @@ function CheckoutScreen(p: {
     return () => window.clearInterval(t);
   }, [phase]);
   const consentValid = reviewConsentValid(acceptedForQuote, p.quote, p.config.termsVersion, nowMs);
+  // OTA-071: kill-switch cờ mở bán — hold=false khóa nút giữ chỗ và
+  // chặn hold() trước mọi lời gọi API tạo đơn.
+  const holdSales = holdGate(p.config);
+  const checkoutSupportUrl = safeExternalUrl(p.config.supportContactUrl);
+  const checkoutTermsUrl = safeExternalUrl(p.config.termsUrl);
   const quoteExpired = new Date(p.quote.expiresAt).getTime() <= nowMs;
   const consentStale = acceptedForQuote !== null && acceptedForQuote !== currentQuoteKey;
   const [errors, setErrors] = useState<FieldErrors>({});
@@ -964,6 +997,12 @@ function CheckoutScreen(p: {
   }
   async function hold() {
     if (submitting) return;
+    // OTA-071: chưa mở bán giữ chỗ (featureFlags.hold=false) thì không
+    // tạo đơn, không gọi API — kể cả khi nút bị kích hoạt bằng cách khác.
+    if (!holdSales.enabled) {
+      setSubmitError(holdSales.message);
+      return;
+    }
     // OTA-034 acceptance: never create the order unless the consent on
     // record matches the current quote version and the quote is live.
     if (!reviewConsentValid(acceptedForQuote, p.quote, p.config.termsVersion)) {
@@ -1043,6 +1082,15 @@ function CheckoutScreen(p: {
           <strong>{formatVnd(p.quote.totalPriceVnd)}</strong>
         </p>
         <p className="muted">Báo giá giữ tới {formatDateTimeVi(p.quote.expiresAt)}.</p>
+        {!holdSales.enabled && (
+          <p className="alert warn" role="status">
+            {holdSales.message}
+            {checkoutSupportUrl && (
+              <> <a href={checkoutSupportUrl} target="_blank"
+                rel="noopener noreferrer">Liên hệ hỗ trợ</a></>
+            )}
+          </p>
+        )}
         {phase === "form" ? (
           <>
             <p className="muted">Bước tiếp theo là màn rà soát cuối: kiểm tra tổng theo từng khách,
@@ -1072,12 +1120,19 @@ function CheckoutScreen(p: {
                 với tổng {formatVnd(p.quote.totalPriceVnd)} cho {totalPassengers(p.counts)} khách như rà soát ở trên.
                 Đây là bản demo dữ liệu giả lập, không phát sinh đặt vé thật.</span>
             </label>
+            {checkoutTermsUrl && (
+              <p className="muted">
+                <a href={checkoutTermsUrl} target="_blank" rel="noopener noreferrer">
+                  Đọc điều khoản đặt vé (phiên bản {p.config.termsVersion})</a>
+              </p>
+            )}
             {submitError && <p className="alert error" role="alert">{submitError}</p>}
             <button type="button" className="btn primary big"
-              disabled={submitting || !consentValid} onClick={hold}>
-              {submitting ? "Đang gửi yêu cầu giữ chỗ…" : "Giữ chỗ ngay"}
+              disabled={submitting || !consentValid || !holdSales.enabled} onClick={hold}>
+              {submitting ? "Đang gửi yêu cầu giữ chỗ…"
+                : holdSales.enabled ? "Giữ chỗ ngay" : "Chưa mở bán giữ chỗ"}
             </button>
-            {!consentValid && !quoteExpired && (
+            {!consentValid && !quoteExpired && holdSales.enabled && (
               <p className="muted">Tick đồng ý ở trên để bật nút giữ chỗ.</p>
             )}
             <button type="button" className="btn ghost" disabled={submitting}

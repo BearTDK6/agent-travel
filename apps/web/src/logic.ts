@@ -1,4 +1,7 @@
-import type { CabinClass } from "@ota/contracts";
+import {
+  DEFAULT_SYSTEM_CONFIG,
+  type CabinClass, type SystemConfig,
+} from "@ota/contracts";
 import type {
   FarePackage, Offer, OrderConfirmationStage, OrderConfirmationSummary,
   PassengerCounts, PassengerType,
@@ -1279,4 +1282,165 @@ export function confirmationDocumentRows(
     }
   }
   return rows;
+}
+
+/** OTA-071 (#72, docs/release-rollback.md): release readiness on the FE.
+ *
+ * 1) Kill-switch cờ mở bán: `featureFlags.hold=false` nghĩa là chưa mở
+ *    bán giữ chỗ trực tuyến — nút giữ chỗ bị khóa và hold() không được
+ *    gọi API tạo đơn. Cờ thanh toán/xuất vé đã có cổng riêng
+ *    (paymentScreenState, OTA-058); ở đây chỉ thêm cổng giữ chỗ.
+ * 2) Link hỗ trợ/điều khoản từ SystemConfig chỉ render khi là URL
+ *    https sạch; URL xấu hiện text thường, không bao giờ thành link.
+ * 3) Payload SystemConfig hỏng không được làm crash FE và không được
+ *    tự bật cờ nào: chuẩn hóa từng trường, trường sai kiểu về mặc
+ *    định seed — riêng featureFlags theo nguyên tắc fail-closed, chỉ
+ *    giá trị `true` tường minh mới bật cờ. */
+export interface HoldGate {
+  /** True only when SystemConfig explicitly enables hold sales. */
+  enabled: boolean;
+  /** Vietnamese "chưa mở bán" notice incl. the support channel from
+   *  SystemConfig; null while hold sales are open. */
+  message: string | null;
+}
+export function holdGate(
+  config: Pick<SystemConfig,
+    "featureFlags" | "supportChannelLabel" | "supportPhone" | "supportEmail">,
+): HoldGate {
+  if (config.featureFlags.hold === true) return { enabled: true, message: null };
+  const channel = [config.supportChannelLabel, config.supportPhone, config.supportEmail]
+    .filter((part): part is string => Boolean(part && part.trim()))
+    .join(" · ");
+  return {
+    enabled: false,
+    message: "Chưa mở bán giữ chỗ trực tuyến — bạn vẫn xem được chuyến bay và giá, " +
+      `nhưng chưa giữ chỗ tại đây được. Vui lòng liên hệ ${channel} để được hỗ trợ.`,
+  };
+}
+
+/** OTA-071: a config URL (supportContactUrl / termsUrl) may become a
+ *  link ONLY when it is a clean https URL: no credentials embedded, no
+ *  `.invalid` placeholder host (the seed/docs use .invalid for "chưa
+ *  cấu hình"), no whitespace/control characters. Anything else —
+ *  javascript:, http:, data:, relative paths, empty/null, non-strings —
+ *  returns null and the UI renders plain text instead. Returns the
+ *  normalized href so what renders is exactly what was validated. */
+export function safeExternalUrl(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed || /\s/.test(trimmed)) return null;
+  if ([...trimmed].some((ch) => ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127))
+    return null;
+  let url: URL;
+  try {
+    url = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "https:") return null;
+  if (url.username || url.password) return null;
+  const host = url.hostname.toLowerCase();
+  if (!host || host === "invalid" || host.endsWith(".invalid")) return null;
+  return url.href;
+}
+
+/** OTA-071: optional build identifier (VITE_BUILD_ID, set by the
+ *  release pipeline) shown in the footer so support/rollback can tell
+ *  exactly which FE build a traveller is on. Only a short, inert token
+ *  is ever displayed; anything else (unset, empty, markup, very long)
+ *  renders nothing. */
+export function buildIdLabel(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(trimmed) ? trimmed : null;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function nonEmptyString(value: unknown, fallback: string): string {
+  return typeof value === "string" && value.trim() ? value.trim() : fallback;
+}
+function nullableString(value: unknown, fallback: string | null): string | null {
+  if (value === null) return null;
+  return typeof value === "string" && value.trim() ? value.trim() : fallback;
+}
+function hexColor(value: unknown, fallback: string): string {
+  return typeof value === "string" && /^#[0-9a-fA-F]{3,8}$/.test(value.trim())
+    ? value.trim()
+    : fallback;
+}
+
+/** OTA-071: normalize an untrusted GET /api/v1/system-config payload.
+ *  Each field that is present AND well-typed wins; a missing or
+ *  mistyped field falls back to the seed default, so a partial/broken
+ *  payload degrades to the demo defaults instead of crashing the page
+ *  (the old code cast the JSON straight to SystemConfig).
+ *
+ *  featureFlags is the one deliberate exception — fail-closed: a flag
+ *  is on ONLY when the payload says boolean `true`. A missing
+ *  featureFlags object, a mistyped flag ("true", 1, …) or an absent
+ *  flag all read as OFF, so a broken payload can never switch hold,
+ *  payment or ticketing on by accident (the seed default has
+ *  hold=true, which is exactly why flags must not merge from it).
+ *  The API-down path in systemConfig.ts still returns the seed
+ *  defaults wholesale, keeping the demo behaviour unchanged. */
+export function normalizeSystemConfig(payload: unknown): SystemConfig {
+  const d = DEFAULT_SYSTEM_CONFIG;
+  if (!isRecord(payload)) {
+    return { ...d, featureFlags: { hold: false, payment: false, ticketing: false } };
+  }
+  const flags = isRecord(payload.featureFlags) ? payload.featureFlags : {};
+  const passengerTypes = isRecord(payload.passengerTypesEnabled)
+    ? payload.passengerTypesEnabled
+    : {};
+  const featuredRoutes = Array.isArray(payload.featuredRoutes)
+    ? payload.featuredRoutes.flatMap((route) =>
+        isRecord(route) &&
+        typeof route.origin === "string" && route.origin.trim() &&
+        typeof route.destination === "string" && route.destination.trim() &&
+        typeof route.roundTrip === "boolean"
+          ? [{
+              origin: route.origin.trim(),
+              destination: route.destination.trim(),
+              roundTrip: route.roundTrip,
+            }]
+          : [])
+    : d.featuredRoutes;
+  return {
+    version: typeof payload.version === "number" &&
+        Number.isInteger(payload.version) && payload.version >= 1
+      ? payload.version
+      : d.version,
+    brandName: nonEmptyString(payload.brandName, d.brandName),
+    brandTagline: nonEmptyString(payload.brandTagline, d.brandTagline),
+    logoUrl: nullableString(payload.logoUrl, d.logoUrl),
+    primaryColor: hexColor(payload.primaryColor, d.primaryColor),
+    accentColor: hexColor(payload.accentColor, d.accentColor),
+    serviceFeeDisplay: payload.serviceFeeDisplay === "included" ||
+        payload.serviceFeeDisplay === "separate"
+      ? payload.serviceFeeDisplay
+      : d.serviceFeeDisplay,
+    passengerTypesEnabled: {
+      ADT: typeof passengerTypes.ADT === "boolean"
+        ? passengerTypes.ADT : d.passengerTypesEnabled.ADT,
+      CHD: typeof passengerTypes.CHD === "boolean"
+        ? passengerTypes.CHD : d.passengerTypesEnabled.CHD,
+      INF: typeof passengerTypes.INF === "boolean"
+        ? passengerTypes.INF : d.passengerTypesEnabled.INF,
+    },
+    featuredRoutes,
+    supportChannelLabel: nonEmptyString(
+      payload.supportChannelLabel, d.supportChannelLabel),
+    supportContactUrl: nullableString(payload.supportContactUrl, d.supportContactUrl),
+    supportPhone: nullableString(payload.supportPhone, d.supportPhone),
+    supportEmail: nullableString(payload.supportEmail, d.supportEmail),
+    featureFlags: {
+      hold: flags.hold === true,
+      payment: flags.payment === true,
+      ticketing: flags.ticketing === true,
+    },
+    termsVersion: nonEmptyString(payload.termsVersion, d.termsVersion),
+    termsUrl: nullableString(payload.termsUrl, d.termsUrl),
+  };
 }
