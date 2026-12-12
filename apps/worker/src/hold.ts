@@ -734,7 +734,17 @@ export async function applyPriceMismatch(
   },
 ): Promise<boolean> {
   const marked = await client.query(MARK_PRICE_MISMATCH_SQL, [input.now, input.orderId]);
-  if (marked.rowCount !== 1) return false;
+  if (marked.rowCount !== 1) {
+    // Already flagged: no duplicate event/notification, but a re-apply
+    // path (dispatch/reconcile COALESCE, retrieve) may have written
+    // pay_by / payment lock back in — clear them again so the DB
+    // invariant "flagged => no payment deadline" always holds.
+    await client.query(
+      "UPDATE orders SET pay_by = NULL, payment_lock_expires_at = NULL, updated_at = $1::timestamptz WHERE id = $2 AND price_mismatch_at IS NOT NULL",
+      [input.now, input.orderId],
+    );
+    return false;
+  }
   await client.query(INSERT_EVENT_SQL, [
     input.orderId,
     "PRICE_MISMATCH_AFTER_HOLD",
@@ -980,12 +990,12 @@ async function processRetrieve(client: DbClient, now: Date): Promise<ProcessOutc
   // OTA-044: an order already HELD with a recorded non-zero delta but
   // no mismatch flag (held before OTA-044 shipped) is flagged here,
   // independent of the retrieve version guard below — the version may
-  // already be current, and payment must still stop. Idempotent: the
-  // helper no-ops once price_mismatch_at is set.
+  // already be current, and payment must still stop. Idempotent: once
+  // price_mismatch_at is set the helper only re-clears pay_by / lock.
   const storedPriceDeltaVnd = order.price_delta_vnd === null || order.price_delta_vnd === undefined
     ? null
     : Number(order.price_delta_vnd);
-  if (order.status === "HELD" && !order.price_mismatch_at && isPriceMismatch(storedPriceDeltaVnd)) {
+  if (order.status === "HELD" && isPriceMismatch(storedPriceDeltaVnd)) {
     await applyPriceMismatch(client, {
       now, orderId: order.id, commandId: order.command_id,
       scenario: order.scenario, priceDeltaVnd: storedPriceDeltaVnd as number,

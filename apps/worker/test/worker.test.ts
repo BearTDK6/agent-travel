@@ -1589,7 +1589,7 @@ describe("OTA-044 post-hold price mismatch (TC-12/TC-24)", () => {
     expect(isPriceMismatch(undefined)).toBe(false);
   });
 
-  it("applyPriceMismatch with a negative delta flags once, then no-ops", async () => {
+  it("applyPriceMismatch with a negative delta flags once; re-apply only re-clears pay_by", async () => {
     const queries: { text: string; params: unknown[] }[] = [];
     let flagged = false;
     const client: DbClient = {
@@ -1628,5 +1628,10 @@ describe("OTA-044 post-hold price mismatch (TC-12/TC-24)", () => {
     const notices = queries.filter((q) => q.text.includes("INSERT INTO notification_outbox"));
     expect(notices).toHaveLength(1);
     expect(notices[0].params[2]).toBe("PRICE_MISMATCH");
+    // Re-apply must not duplicate event/notice but must clear a pay_by
+    // written back by a COALESCE re-apply path (QA #105).
+    const clears = queries.filter((q) =>
+      q.text.includes("pay_by = NULL") && q.text.includes("price_mismatch_at IS NOT NULL"));
+    expect(clears).toHaveLength(1);
   });
 });
