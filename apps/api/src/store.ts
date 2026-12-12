@@ -601,6 +601,19 @@ export interface ItineraryRecord {
 }
 
 /**
+ * OTA-059 (#60): raw confirmation facts for the customer screen —
+ * cumulative recorded refunds + latest ticketing attempt. The API
+ * derives the stage and minimises; this record deliberately carries
+ * no refund evidenceRef/reason/recordedBy, no attempt id/initiator
+ * and no document beyond the masked set of a TICKETED attempt.
+ */
+export interface OrderConfirmationState {
+  refundedTotalVnd: number;
+  ticketingStatus: TicketingAttemptStatus | null;
+  documents: TicketDocument[];
+}
+
+/**
  * OTA-057: payload of the TICKET_ISSUED notification queued in the
  * SAME unit of work that moves the order to TICKETED (the OTA-041
  * outbox pattern). Masked facts only, exactly like the worker's
@@ -1225,6 +1238,12 @@ export interface Store {
   getTicketedItinerary(
     orderId: string, attemptId: string,
   ): Promise<ItineraryRecord | null>;
+  /** OTA-059: confirmation facts for one order (recorded refund
+   *  total + latest ticketing attempt + masked documents when that
+   *  attempt is TICKETED). Read-only and NOT session-scoped by
+   *  itself — callers authorise first (owning session / lookup
+   *  grant), exactly like latestPaymentTransaction. */
+  orderConfirmationState(orderId: string): Promise<OrderConfirmationState>;
   close(): Promise<void>;
 }
 
@@ -1710,6 +1729,25 @@ export class InMemoryStore implements Store {
       }
     }
     return latest ? { ...latest } : null;
+  }
+  async orderConfirmationState(
+    orderId: string,
+  ): Promise<OrderConfirmationState> {
+    const refundedTotalVnd = this.paymentRefunds
+      .filter((r) => r.orderId === orderId)
+      .reduce((sum, r) => sum + r.amountVnd, 0);
+    // Latest attempt = last claimed (insertion order mirrors the
+    // Postgres created_at/id ordering for sequential claims).
+    const attempt = this.ticketingAttempts
+      .filter((a) => a.orderId === orderId)
+      .at(-1);
+    return {
+      refundedTotalVnd,
+      ticketingStatus: attempt?.status ?? null,
+      documents: attempt?.status === "TICKETED"
+        ? publicTicketDocuments(attempt.verifiedDocuments)
+        : [],
+    };
   }
   /**
    * OTA-054/055 shared apply for both sources. No awaits in this body:
@@ -3129,6 +3167,32 @@ export class PgStore implements Store {
       [orderId],
     );
     return rows[0] ? mapPaymentTransaction(rows[0] as Row) : null;
+  }
+  async orderConfirmationState(
+    orderId: string,
+  ): Promise<OrderConfirmationState> {
+    // OTA-059: read-only; documents only for a TICKETED attempt,
+    // masked by ticketDocumentsFor (***last4, never the full number).
+    const refund = await this.pool.query(
+      `SELECT COALESCE(SUM(amount_vnd), 0) AS total
+       FROM payment_refunds WHERE order_id = $1`,
+      [orderId],
+    );
+    const attempt = await this.pool.query(
+      `SELECT id, status FROM ticketing_attempts
+       WHERE order_id = $1
+       ORDER BY created_at DESC, id DESC LIMIT 1`,
+      [orderId],
+    );
+    const row = attempt.rows[0] as Row | undefined;
+    const status = row ? (String(row.status) as TicketingAttemptStatus) : null;
+    return {
+      refundedTotalVnd: Number((refund.rows[0] as Row).total),
+      ticketingStatus: status,
+      documents: status === "TICKETED" && row
+        ? await this.ticketDocumentsFor(this.pool, String(row.id))
+        : [],
+    };
   }
   /**
    * OTA-054/055 shared apply inside the caller's transaction. The

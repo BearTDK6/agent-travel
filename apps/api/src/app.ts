@@ -10,6 +10,7 @@ import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import express, { type Express, type NextFunction, type Request, type Response } from "express";
 import type {
   CabinClass, FlightQuote, Order, OrderLookupOrderView, OrderStatus, PassengerCounts,
+  OrderConfirmationStage, OrderConfirmationSummary,
   PaymentRefundReason, PaymentStatusSummary, Scenario,
 } from "@ota/contracts";
 import { fakeOffers, filterOffersByCriteria, orderPresentation, payloadHash, roundToThousand, searchAirports, searchAirlines, isValidAirportCode } from "./domain.js";
@@ -18,6 +19,7 @@ import {
   errSearchExpired,
   InMemoryStore,
   StoreError,
+  type OrderConfirmationState,
   type OrderPriceSnapshot,
   type OrderRecord,
   type PaymentTransactionRecord,
@@ -263,7 +265,7 @@ function orderPaymentBlocked(o: OrderRecord): boolean {
     orderScheduleChanged(o) || orderPriceMismatch(o);
 }
 
-function orderView(o: OrderRecord): Order {
+function orderView(o: OrderRecord, confirmation: OrderConfirmationSummary): Order {
   const scheduleChanged = orderScheduleChanged(o);
   const priceMismatch = orderPriceMismatch(o);
   const paymentBlocked = orderPaymentBlocked(o);
@@ -295,6 +297,7 @@ function orderView(o: OrderRecord): Order {
     paymentBlocked,
     scheduleChanged,
     priceMismatch,
+    confirmation,
     passengers: o.passengers,
     contact: o.contact,
     offer: o.offer,
@@ -329,12 +332,76 @@ function paymentStatusSummary(
   };
 }
 
+/**
+ * OTA-059 (#60): derive the customer confirmation stage on the
+ * SERVER from recorded facts only (order status, latest payment
+ * transaction, recorded refund total, latest ticketing attempt) —
+ * never from a client parameter. Precedence: a recorded refund
+ * outranks ticketing/payment (money is on its way back, support
+ * owns it); ticketed outranks a stale PAID; ISSUING/UNKNOWN reads
+ * as ticketing in progress, never as ticketed; a FAILED attempt
+ * with PAID money reads payment-received (support re-issues, the
+ * customer must not pay again). Documents pass through only when
+ * ticketed — the store already withholds them otherwise, and this
+ * re-check keeps a partial set from ever reaching the customer.
+ */
+async function confirmationFor(
+  store: Store, o: OrderRecord,
+): Promise<OrderConfirmationSummary> {
+  const [tx, state] = await Promise.all([
+    store.latestPaymentTransaction(o.orderId),
+    store.orderConfirmationState(o.orderId),
+  ]);
+  return confirmationSummary(o, tx, state, Date.now());
+}
+
+function confirmationSummary(
+  o: OrderRecord,
+  tx: PaymentTransactionRecord | null,
+  state: OrderConfirmationState,
+  nowMs: number,
+): OrderConfirmationSummary {
+  const payment = paymentStatusSummary(tx, nowMs);
+  const ticketingStatus =
+    state.ticketingStatus === null ? "not-started"
+    : state.ticketingStatus === "ISSUING" ? "processing"
+    : state.ticketingStatus === "UNKNOWN" ? "unknown"
+    : state.ticketingStatus === "TICKETED" ? "ticketed"
+    : "failed";
+  const ticketed = o.status === "TICKETED" || ticketingStatus === "ticketed";
+  let stage: OrderConfirmationStage;
+  if (state.refundedTotalVnd > 0 &&
+      (payment?.status === "REFUNDED" ||
+        (payment !== null && state.refundedTotalVnd >= payment.amountVnd))) {
+    stage = "refunded";
+  } else if (state.refundedTotalVnd > 0) {
+    stage = "refund-processing";
+  } else if (ticketed) {
+    stage = "ticketed";
+  } else if (ticketingStatus === "processing" || ticketingStatus === "unknown") {
+    stage = "ticketing";
+  } else if (payment?.status === "PAID") {
+    stage = "payment-received";
+  } else if (payment?.status === "LATE_PAID") {
+    stage = "late-payment-support";
+  } else {
+    stage = "awaiting-payment";
+  }
+  return {
+    stage,
+    payment,
+    refundedTotalVnd: state.refundedTotalVnd,
+    ticketingStatus,
+    documents: stage === "ticketed" ? state.documents : [],
+  };
+}
+
 /** OTA-040: what a lookup grant may see — no DOB, masked contact, no
  *  write actions. The owning session still gets the full orderView.
  *  OTA-058: paymentStatus is the read-only summary (or null); the
  *  caller fetches the latest transaction after the grant check. */
 function lookupOrderView(
-  o: OrderRecord, paymentStatus: PaymentStatusSummary | null,
+  o: OrderRecord, confirmation: OrderConfirmationSummary,
 ): OrderLookupOrderView {
   const scheduleChanged = orderScheduleChanged(o);
   const priceMismatch = orderPriceMismatch(o);
@@ -367,7 +434,8 @@ function lookupOrderView(
     paymentBlocked,
     scheduleChanged,
     priceMismatch,
-    paymentStatus,
+    paymentStatus: confirmation.payment,
+    confirmation,
     nextStep,
     actions: [],
   };
@@ -961,7 +1029,7 @@ export function createApp(
       payloadHash: payloadHash(body),
       priceSnapshot,
     });
-    res.status(201).json(orderView(order));
+    res.status(201).json(orderView(order, await confirmationFor(store, order)));
   }));
 
   app.post("/api/v1/orders/:orderId/book", wrap(async (req, res) => {
@@ -977,14 +1045,14 @@ export function createApp(
       idempotencyKey,
       payloadHash: payloadHash({ orderId, body: isRecord(req.body) ? req.body : {} }),
     });
-    res.status(202).json(orderView(order));
+    res.status(202).json(orderView(order, await confirmationFor(store, order)));
   }));
 
   app.get("/api/v1/orders/:orderId", wrap(async (req, res) => {
     const sessionId = sessionIdOf(req, res);
     const order = await store.getOrder(String(req.params.orderId), sessionId);
     if (!order) throw errNotFound("Đơn hàng");
-    res.json(orderView(order));
+    res.json(orderView(order, await confirmationFor(store, order)));
   }));
 
   // OTA-030: the safe reconciliation log for one order (owning session
@@ -1277,11 +1345,9 @@ export function createApp(
         "REQUEST_NEW_OTP", false,
       );
     }
-    // OTA-058: read-only payment summary for the granted order.
-    const paymentStatus = paymentStatusSummary(
-      await store.latestPaymentTransaction(order.orderId), Date.now(),
-    );
-    res.json(lookupOrderView(order, paymentStatus));
+    // OTA-058/059: read-only payment + confirmation summary for
+    // the granted order (stage derived server-side, no public link).
+    res.json(lookupOrderView(order, await confirmationFor(store, order)));
   }));
 
   // OTA-057 (#58): itinerary behind the signed delivery link

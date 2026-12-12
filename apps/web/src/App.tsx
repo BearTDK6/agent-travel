@@ -14,6 +14,7 @@ import {
   formatCountdown, isCompleteLookupOtp, lookupErrorMessage, lookupResendCooldownSeconds,
   maskLookupContactInput, normalizeLookupOtpInput, passengerReviewRows, secondsUntil,
   validateLookupRequest,
+  confirmationDocumentRows, confirmationView,
   isFakeGatewayRedirect, orderPollDelayMs, orderStatusGuidance, orderTrackingView, parseOrderIdFromHash,
   parsePaymentReturnHint, passengerTypeList, paymentCountdownSeconds, paymentScreenState,
   paymentStatusLabel, quoteVersionKey, resultsEmptyState, validateGatewayRedirect,
@@ -22,7 +23,8 @@ import {
   type FieldErrors, type SortMode, type TimeBucket,
 } from "./logic.js";
 import type {
-  Airport, CabinClass, FarePackage, LookupOrderView, Offer, Order, PassengerCounts,
+  Airport, CabinClass, FarePackage, LookupOrderView, Offer, Order,
+  OrderConfirmationSummary, PassengerCounts,
   PassengerInput, PassengerType, PaymentStatusResponse, PaymentTransaction, Quote,
   Scenario, SearchResult,
 } from "./types.js";
@@ -1424,6 +1426,101 @@ function PaymentBox(p: { config: SystemConfig; order: Order }) {
   );
 }
 
+/* ---------------- Xác nhận tiền / vé / hoàn (OTA-059) ----------------
+ * One panel, four states that must never blur: tiền đã về, xuất vé
+ * đang xử lý, đã có vé (chứng từ từng chặng x từng khách), hoàn
+ * đang xử lý. The stage is the SERVER's (confirmation.stage) — a
+ * gateway-return query never reaches this component as a result.
+ * No public itinerary link is rendered: documents go via the
+ * registered contact channel (OTA-057), support wording comes
+ * from SystemConfig. Only the short label sits in an aria-live
+ * region; amounts/steps/documents are static text (OTA-048). */
+function ConfirmationPanel(p: {
+  config: SystemConfig;
+  confirmation: OrderConfirmationSummary | undefined;
+  legs: { direction: string; departureAt?: string | null }[] | undefined;
+  passengers: { type: PassengerType; firstName: string; lastName: string }[] | undefined;
+  readOnly?: boolean;
+}) {
+  const view = confirmationView(p.confirmation);
+  if (!view || !view.visible || !p.confirmation) return null;
+  const c = p.confirmation;
+  const passengers = p.passengers ?? [];
+  const docRows = confirmationDocumentRows(p.legs, passengers.length, c);
+  const directions = [...new Set(docRows.map((r) => r.direction))];
+  const supportLine = (
+    <>{p.config.supportChannelLabel}
+      {p.config.supportPhone ? ` · ${p.config.supportPhone}` : ""}
+      {p.config.supportEmail ? ` · ${p.config.supportEmail}` : ""}</>
+  );
+  return (
+    <div className="payment-box confirmation-box">
+      <h3>Xác nhận thanh toán &amp; vé</h3>
+      <p className="visually-hidden" role="status">Trạng thái xác nhận: {view.label}.</p>
+      <ol className="confirmation-steps" aria-label="Tiến trình đơn">
+        {view.steps.map((step) => (
+          <li key={step.id} className={`step-${step.state}`}
+            aria-current={step.state === "current" ? "step" : undefined}>
+            {step.state === "done" ? "✓ " : ""}{step.label}
+            {step.state === "current" ? " (đang xử lý)" : ""}
+            {step.state === "attention" ? " (cần kiểm tra)" : ""}
+          </li>
+        ))}
+      </ol>
+      <p><strong>{view.label}.</strong> {view.detail}</p>
+      {c.payment && (
+        <p>Số tiền máy chủ ghi nhận: <strong>{formatVnd(c.payment.amountVnd)}</strong>
+          {c.payment.resultAt && (
+            <> · ghi nhận lúc <strong>{formatDateTimeVi(c.payment.resultAt)}</strong></>
+          )}.</p>
+      )}
+      {c.refundedTotalVnd > 0 && (
+        <p>Số tiền đã ghi nhận hoàn: <strong>{formatVnd(c.refundedTotalVnd)}</strong>
+          {c.payment && c.refundedTotalVnd < c.payment.amountVnd && (
+            <> trên tổng đã thanh toán <strong>{formatVnd(c.payment.amountVnd)}</strong></>
+          )}.</p>
+      )}
+      {c.ticketingStatus === "failed" && view.stage === "payment-received" && (
+        <p className="alert warn" role="alert">Lần xuất vé gần nhất chưa thành công;
+          bộ phận hỗ trợ sẽ xuất lại — tiền đã về nên vui lòng không thanh toán lại.
+          Liên hệ {supportLine} kèm mã đơn nếu cần kiểm tra.</p>
+      )}
+      {view.stage === "ticketed" && (
+        directions.length > 0 && passengers.length > 0 ? (
+          directions.map((direction) => (
+            <div key={direction}>
+              <h4>{direction === "return" ? "Chiều về" : "Chiều đi"} — chứng từ từng khách</h4>
+              <ul>
+                {docRows.filter((r) => r.direction === direction).map((r) => {
+                  const passenger = passengers[r.passengerIndex];
+                  return (
+                    <li key={`${direction}-${r.passengerIndex}`}>
+                      {passenger
+                        ? `${passenger.lastName} ${passenger.firstName} — ${PASSENGER_LABEL[passenger.type] ?? passenger.type}`
+                        : `Khách ${r.passengerIndex + 1}`}
+                      {": "}
+                      {r.documentMasked
+                        ? <>chứng từ <strong>{r.documentMasked}</strong></>
+                        : "chưa có chứng từ trên hệ thống — liên hệ hỗ trợ kèm mã đơn"}
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          ))
+        ) : (
+          <p>Chứng từ đã đủ trên hệ thống và được gửi qua kênh liên hệ đã đăng ký.
+            Nếu chưa nhận được, liên hệ {supportLine} kèm mã đơn.</p>
+        )
+      )}
+      {(view.stage === "refund-processing" || view.stage === "late-payment-support") && (
+        <p className="muted">Cần kiểm tra thêm: liên hệ {supportLine} và cung cấp mã đơn.
+          {p.readOnly ? " Màn tra cứu chỉ để xem — không xử lý hoàn/thanh toán tại đây." : ""}</p>
+      )}
+    </div>
+  );
+}
+
 function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: () => void }) {
   const [order, setOrder] = useState<Order | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -1443,7 +1540,9 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
         const o = await api.getOrder(p.orderId);
         if (cancelled) return;
         setOrder(o); setError(null);
-        if (orderTrackingView(o).shouldPoll && Date.now() - started < 300_000) {
+        if ((orderTrackingView(o).shouldPoll ||
+            confirmationView(o.confirmation)?.shouldPoll) &&
+            Date.now() - started < 300_000) {
           timer = window.setTimeout(tick, orderPollDelayMs(attempt++));
         } else setPolling(false);
       } catch (e) {
@@ -1511,7 +1610,17 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
             <p>{order.nextStep ?? "Vui lòng thanh toán trước hạn giữ để xuất vé (bản demo không thu tiền thật)."}</p>
           </div>
         )}
-                {tracking.category === "partial" && (
+                {tracking.category === "ticketed" && (
+          <div className="status-banner success">
+            <h2>✓ Đã có vé</h2>
+            {order.pnr && (
+              <p>Mã đặt chỗ (PNR): <strong className="hold-code">{order.pnr}</strong></p>
+            )}
+            <p>Chứng từ từng chặng/khách ở mục xác nhận bên dưới; bản hành trình
+              được gửi qua kênh liên hệ đã đăng ký (không có liên kết công khai).</p>
+          </div>
+        )}
+        {tracking.category === "partial" && (
           <div className="status-banner warn">
             <h2>Đã giữ chỗ một phần — đang chờ xác nhận đầy đủ</h2>
             {tracking.missingConfirmation.length > 0 ? (
@@ -1622,7 +1731,10 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
       {order.contact && (
         <p className="muted">Liên hệ: {order.contact.name} · {order.contact.email} · {order.contact.phone}</p>
       )}
-      {tracking.showPayment && (
+      <ConfirmationPanel config={p.config} confirmation={order.confirmation}
+        legs={order.legs} passengers={order.passengers} />
+      {tracking.showPayment &&
+        !(confirmationView(order.confirmation)?.visible) && (
         <PaymentBox config={p.config} order={order} />
       )}
       <div className="modal-actions">
@@ -1814,6 +1926,8 @@ function LookupScreen(p: { config: SystemConfig; onNewBooking: () => void }) {
               được từ màn hình này.</p>
           </div>
         )}
+        <ConfirmationPanel config={p.config} confirmation={order.confirmation}
+          legs={order.legs} passengers={order.passengers} readOnly />
         <h3>Hành trình</h3>
         <OfferSummary offer={order.offer} />
         {order.legs.length > 1 && (

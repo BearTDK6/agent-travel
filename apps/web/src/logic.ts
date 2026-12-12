@@ -1,6 +1,7 @@
 import type { CabinClass } from "@ota/contracts";
 import type {
-  FarePackage, Offer, PassengerCounts, PassengerType,
+  FarePackage, Offer, OrderConfirmationStage, OrderConfirmationSummary,
+  PassengerCounts, PassengerType,
   PaymentStatusResponse, PaymentStatusSummary, Quote,
   SupportAction, SupportOrder, SupportOrderDetail,
 } from "./types.js";
@@ -925,4 +926,157 @@ export function paymentCountdownSeconds(
 ): number {
   if (!expiresAt) return 0;
   return secondsUntil(expiresAt, serverNowMsValue);
+}
+
+/** OTA-059 (#60): confirmation screen decisions (docs/
+ *  confirmation-screen.md). The stage comes from the SERVER
+ *  (OrderConfirmationSummary) — these pure helpers only word it.
+ *  Four states must never blur: money received (payment-received),
+ *  ticketing in progress (ticketing), ticketed with documents per
+ *  leg x passenger, and refund in progress (refund-processing /
+ *  refunded). A recorded refund is not proof money reached the
+ *  bank (OTA-055 recordedOnly), so refund copy says "đang xử lý",
+ *  never "đã về tài khoản". No public link is ever produced here:
+ *  documents arrive via the registered contact channel (OTA-057). */
+export interface ConfirmationStep {
+  id: "held" | "paid" | "ticketing" | "ticketed" | "refund";
+  label: string;
+  state: "done" | "current" | "todo" | "attention";
+}
+export interface ConfirmationView {
+  stage: OrderConfirmationStage;
+  /** Short status label — the only text put in an aria-live region. */
+  label: string;
+  /** One plain sentence: what happened + what happens next. */
+  detail: string;
+  steps: ConfirmationStep[];
+  /** Re-read the order (GET only) while the stage can still move
+   *  on its own: ticketing, refund recording, late-payment review,
+   *  or paid-but-not-yet-ticketing. Terminal stages never poll. */
+  shouldPoll: boolean;
+  /** Show the panel at all (awaiting-payment is the payment box's
+   *  job; a missing summary from an older payload hides it too). */
+  visible: boolean;
+}
+
+const CONFIRMATION_COPY: Record<OrderConfirmationStage, { label: string; detail: string }> = {
+  "awaiting-payment": {
+    label: "Chờ thanh toán",
+    detail: "Chưa ghi nhận khoản thanh toán nào cho đơn này.",
+  },
+  "payment-received": {
+    label: "Đã nhận tiền — chờ xuất vé",
+    detail: "Máy chủ đã ghi nhận thanh toán. Vé chưa được xuất; " +
+      "chúng tôi sẽ xuất vé và gửi chứng từ qua kênh liên hệ đã đăng ký. " +
+      "Vui lòng không thanh toán lại cho đơn này.",
+  },
+  ticketing: {
+    label: "Đang xuất vé",
+    detail: "Tiền đã về và vé đang được xuất. Chứng từ chỉ được xác nhận " +
+      "khi đủ cho từng khách trên từng chặng — vui lòng không đặt lại " +
+      "và không thanh toán lại.",
+  },
+  ticketed: {
+    label: "Đã có vé",
+    detail: "Vé đã xuất và chứng từ đã đủ cho từng khách trên từng chặng. " +
+      "Chứng từ hành trình được gửi qua kênh liên hệ đã đăng ký; " +
+      "màn hình này không tạo liên kết công khai.",
+  },
+  "refund-processing": {
+    label: "Đang xử lý hoàn tiền",
+    detail: "Một phần tiền đã được ghi nhận hoàn và đang được xử lý. " +
+      "Thời điểm tiền về tài khoản phụ thuộc ngân hàng/cổng thanh toán — " +
+      "vui lòng không thanh toán lại cho đơn này.",
+  },
+  refunded: {
+    label: "Đã ghi nhận hoàn toàn bộ",
+    detail: "Toàn bộ số tiền đã thanh toán đã được ghi nhận hoàn. " +
+      "Thời điểm tiền về tài khoản phụ thuộc ngân hàng/cổng thanh toán.",
+  },
+  "late-payment-support": {
+    label: "Thanh toán đến muộn — đang đối soát",
+    detail: "Khoản thanh toán đến sau khi phiên hết hạn nên bộ phận hỗ trợ " +
+      "đang đối soát trước khi xuất vé hoặc hoàn tiền. " +
+      "Vui lòng không thanh toán lại cho đơn này.",
+  },
+};
+
+export function confirmationView(
+  confirmation: OrderConfirmationSummary | null | undefined,
+): ConfirmationView | null {
+  if (!confirmation) return null;
+  const stage = confirmation.stage;
+  const copy = CONFIRMATION_COPY[stage] ?? {
+    label: "Đang kiểm tra trạng thái",
+    detail: "Hệ thống đang kiểm tra trạng thái tiền/vé của đơn này. " +
+      "Vui lòng không đặt lại và không thanh toán lại.",
+  };
+  const paidDone = stage !== "awaiting-payment" && stage !== "late-payment-support";
+  const steps: ConfirmationStep[] = [
+    { id: "held", label: "Giữ chỗ", state: "done" },
+    {
+      id: "paid", label: "Tiền về",
+      state: paidDone ? "done"
+        : stage === "late-payment-support" ? "attention" : "current",
+    },
+    {
+      id: "ticketing", label: "Xuất vé",
+      state: stage === "ticketed" ? "done"
+        : stage === "ticketing" ? "current"
+        : stage === "payment-received" ? "current" : "todo",
+    },
+    {
+      id: "ticketed", label: "Đã có vé",
+      state: stage === "ticketed" ? "done" : "todo",
+    },
+  ];
+  if (stage === "refund-processing" || stage === "refunded") {
+    steps.push({
+      id: "refund", label: "Hoàn tiền",
+      state: stage === "refunded" ? "done" : "current",
+    });
+  }
+  return {
+    stage,
+    label: copy.label,
+    detail: copy.detail,
+    steps,
+    shouldPoll: stage === "ticketing" || stage === "payment-received" ||
+      stage === "refund-processing" || stage === "late-payment-support",
+    visible: stage !== "awaiting-payment",
+  };
+}
+
+export interface ConfirmationDocumentRow {
+  direction: "outbound" | "return";
+  passengerIndex: number;
+  /** Masked document (***last4) or null when none is on file for
+   *  this passenger x leg — shown as "chưa có chứng từ", never
+   *  fabricated. */
+  documentMasked: string | null;
+}
+/** OTA-059: documents grouped leg-by-leg, one row per passenger in
+ *  passenger order (acceptance: đúng từng chặng và khách). Legs
+ *  come from the order; with no leg list, fall back to the
+ *  directions present in the documents (outbound only for one-way). */
+export function confirmationDocumentRows(
+  legs: { direction: string }[] | undefined,
+  passengerCount: number,
+  confirmation: OrderConfirmationSummary | null | undefined,
+): ConfirmationDocumentRow[] {
+  if (!confirmation || confirmation.stage !== "ticketed") return [];
+  const directions = (legs && legs.length > 0
+    ? legs.map((l) => l.direction)
+    : [...new Set(confirmation.documents.map((d) => d.direction))])
+    .filter((d): d is "outbound" | "return" => d === "outbound" || d === "return");
+  const rows: ConfirmationDocumentRow[] = [];
+  for (const direction of directions) {
+    for (let passengerIndex = 0; passengerIndex < passengerCount; passengerIndex++) {
+      const doc = confirmation.documents.find(
+        (d) => d.direction === direction && d.passengerIndex === passengerIndex,
+      );
+      rows.push({ direction, passengerIndex, documentMasked: doc?.documentMasked ?? null });
+    }
+  }
+  return rows;
 }

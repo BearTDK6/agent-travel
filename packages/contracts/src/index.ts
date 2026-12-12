@@ -296,6 +296,9 @@ export interface Order {
    *  the accepted total (priceDeltaVnd <> 0) — payment is blocked and
    *  support resolves the difference; never silently charged. */
   priceMismatch: boolean;
+  /** OTA-059: server-derived confirmation stage (money received /
+   *  ticketing / ticketed / refund) — see OrderConfirmationSummary. */
+  confirmation: OrderConfirmationSummary;
   nextStep: string;
   actions: string[];
 }
@@ -558,6 +561,41 @@ export interface PaymentStatusResponse {
   serverTime: string;
 }
 
+/**
+ * OTA-059 (#60): customer confirmation summary — the one place the
+ * FE reads "where is my money / ticket". `stage` is derived by the
+ * SERVER from the order status, the latest payment transaction,
+ * recorded refunds and the latest ticketing attempt; the client
+ * never derives it from a return URL or query parameter.
+ * - awaiting-payment: no verified payment recorded yet.
+ * - payment-received: PAID recorded, ticketing not started/failed.
+ * - ticketing: an attempt is ISSUING or UNKNOWN (outcome unproven).
+ * - ticketed: documents verified for every passenger x leg.
+ * - refund-processing: a partial refund is recorded (OTA-055
+ *   recordedOnly — recording is not proof money reached the bank).
+ * - refunded: recorded refunds cover the full paid amount.
+ * - late-payment-support: LATE_PAID, support owns reconciliation.
+ * `documents` is non-empty only when ticketed and masked (***last4);
+ * there is deliberately NO itinerary/public link, redirect URL,
+ * gateway reference, refund evidenceRef or staff id here — the
+ * signed itinerary link travels only via the registered contact
+ * channel (OTA-057). See docs/confirmation-screen.md.
+ */
+export type OrderConfirmationStage =
+  | "awaiting-payment" | "payment-received" | "ticketing" | "ticketed"
+  | "refund-processing" | "refunded" | "late-payment-support";
+export interface OrderConfirmationSummary {
+  stage: OrderConfirmationStage;
+  /** Latest payment transaction, minimised (OTA-058 shape) or null. */
+  payment: PaymentStatusSummary | null;
+  /** Cumulative recorded refund total for the order, integer VND. */
+  refundedTotalVnd: number;
+  /** Latest ticketing attempt state, customer-worded. */
+  ticketingStatus: "not-started" | "processing" | "unknown" | "ticketed" | "failed";
+  /** Verified documents per passenger x leg; only when ticketed. */
+  documents: TicketDocument[];
+}
+
 export interface OrderLookupOrderView {
   orderCode: string;
   status: OrderStatus;
@@ -589,6 +627,9 @@ export interface OrderLookupOrderView {
    *  minimised shape as payment-status; null = never opened). The
    *  lookup grant can see it but never pay from here. */
   paymentStatus: PaymentStatusSummary | null;
+  /** OTA-059: same confirmation summary as the owning-session view,
+   *  read-only here; documents stay masked, no public link. */
+  confirmation: OrderConfirmationSummary;
   nextStep: string;
   actions: string[];
 }

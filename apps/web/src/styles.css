@@ -276,3 +276,10 @@ select:focus-visible, textarea:focus-visible, [tabindex]:focus-visible {
   .hero h1 { font-size: 22px; }
   .steps { padding-bottom: 4px; }
 }
+
+/* OTA-059: confirmation steps (tiền về / xuất vé / đã có vé / hoàn) */
+.confirmation-steps { display: flex; flex-wrap: wrap; gap: 8px 18px; list-style: none; padding: 0; margin: 8px 0; }
+.confirmation-steps li { color: var(--muted); }
+.confirmation-steps .step-done { color: #14532d; font-weight: 700; }
+.confirmation-steps .step-current { color: var(--text); font-weight: 700; text-decoration: underline; }
+.confirmation-steps .step-attention { color: #8a5a00; font-weight: 700; }

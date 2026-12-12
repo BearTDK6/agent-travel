@@ -58,6 +58,9 @@ export interface Order {
     passengerCount: number; departureAt?: string | null;
     previousDepartureAt?: string | null; scheduleChanged: boolean }[];
   paymentBlocked?: boolean; scheduleChanged?: boolean; priceMismatch?: boolean;
+  /** OTA-059: server-derived confirmation summary (optional so older
+   *  fixtures still typecheck; the API always sends it). */
+  confirmation?: OrderConfirmationSummary;
   passengers?: PassengerInput[]; contact?: ContactInput;
   offer?: Offer | null; scenario?: string; nextStep?: string; actions?: string[];
 }
@@ -88,6 +91,27 @@ export interface PaymentStatusResponse {
   serverTime: string;
 }
 
+/** OTA-059: confirmation wire types (mirror @ota/contracts).
+ *  `stage` is derived by the server — the FE never derives it from
+ *  a return URL/query. Documents are masked (***last4) and present
+ *  only when ticketed; there is no public itinerary link here. */
+export type OrderConfirmationStage =
+  | "awaiting-payment" | "payment-received" | "ticketing" | "ticketed"
+  | "refund-processing" | "refunded" | "late-payment-support";
+export interface TicketDocumentSummary {
+  passengerIndex: number;
+  direction: "outbound" | "return";
+  documentMasked: string;
+  status: "ISSUED";
+}
+export interface OrderConfirmationSummary {
+  stage: OrderConfirmationStage;
+  payment: PaymentStatusSummary | null;
+  refundedTotalVnd: number;
+  ticketingStatus: "not-started" | "processing" | "unknown" | "ticketed" | "failed";
+  documents: TicketDocumentSummary[];
+}
+
 /** OTA-046: order-lookup wire types (mirror @ota/contracts OTA-040). */
 export interface LookupChallenge { challengeId: string; expiresAt: string; message: string }
 export interface LookupGrant { grant: string; expiresAt: string; scope: "ORDER_READ"; orderCode: string }
@@ -107,6 +131,8 @@ export interface LookupOrderView {
    *  Optional here so older fixtures/payloads still typecheck; the
    *  API always sends it. */
   paymentStatus?: PaymentStatusSummary | null;
+  /** OTA-059: confirmation summary, read-only in the lookup view. */
+  confirmation?: OrderConfirmationSummary;
   nextStep: string; actions: string[];
 }
 
