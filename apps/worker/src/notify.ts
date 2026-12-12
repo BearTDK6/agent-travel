@@ -47,7 +47,7 @@ export const MAX_SEND_ATTEMPTS = 5;
 export const SEND_RETRY_BASE_MS = 30_000;
 
 export function sendRetryDelayMs(attempt: number): number {
-  return SEND_RETRY_BASE_MS * 2 ** Math.max(0, attempt - 1);
+  return Math.min(SEND_RETRY_BASE_MS * 2 ** Math.max(0, attempt - 1), 240_000);
 }
 
 /** Masked facts the template may see — nothing identifying. */

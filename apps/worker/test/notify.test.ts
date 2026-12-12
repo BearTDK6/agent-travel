@@ -125,6 +125,7 @@ describe("send retry policy", () => {
     expect(sendRetryDelayMs(1)).toBe(30_000);
     expect(sendRetryDelayMs(2)).toBe(60_000);
     expect(sendRetryDelayMs(4)).toBe(240_000);
+    expect(sendRetryDelayMs(9)).toBe(240_000);
     expect(MAX_SEND_ATTEMPTS).toBe(5);
   });
 
