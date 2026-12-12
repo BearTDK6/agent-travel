@@ -95,6 +95,11 @@ services:
     environment:
       NODE_ENV: production
       PROVIDER_MODE: ${PROVIDER_MODE:-fake}
+      # OTA-041: worker decrypts notification destinations / OTPs with
+      # the same key the api encrypted them with; sender stays fake
+      # until a real email/SMS provider is connected.
+      PII_ENCRYPTION_KEY: ${PII_ENCRYPTION_KEY:-}
+      NOTIFY_MODE: ${NOTIFY_MODE:-fake}
       DATABASE_URL: postgres://${POSTGRES_USER:-ota}:${POSTGRES_PASSWORD:-ota}@postgres:5432/${POSTGRES_DB:-ota_dev}
       REDIS_URL: redis://redis:6379
       MONGO_URL: mongodb://mongo:27017/ota_dev

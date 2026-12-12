@@ -281,6 +281,37 @@ CREATE TABLE IF NOT EXISTS order_lookup_grants (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS orders_pnr_idx ON orders(upper(pnr));
+-- OTA-041 (TC-30): transactional notification outbox (see
+-- docs/notifications.md). One row per customer-facing event, written in
+-- the SAME transaction as the order state change it announces;
+-- dedupe_key UNIQUE is the lock against double-sending the same event
+-- (reconcile re-runs, worker restarts). destination_encrypted copies the
+-- already-encrypted contact email (enc:v1:, pii.ts) and is cleared once
+-- sent/skipped/failed for good. payload holds ONLY masked facts
+-- (masked order code, route, departure, total, hold deadline) — never
+-- PNR, hold code, contact or passenger data, so the rendered template
+-- cannot leak what it never receives. scheduled_for is the reminder
+-- time for HOLD_EXPIRY_REMINDER; next_attempt_at is the send-retry
+-- backoff. A send failure never touches the order row.
+CREATE TABLE IF NOT EXISTS notification_outbox (
+  id UUID PRIMARY KEY,
+  order_id UUID NOT NULL REFERENCES orders(id),
+  kind TEXT NOT NULL,
+  dedupe_key TEXT NOT NULL UNIQUE,
+  channel TEXT NOT NULL DEFAULT 'email',
+  destination_encrypted TEXT NOT NULL DEFAULT '',
+  payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+  status TEXT NOT NULL DEFAULT 'PENDING',
+  attempts INTEGER NOT NULL DEFAULT 0,
+  scheduled_for TIMESTAMPTZ NOT NULL DEFAULT now(),
+  next_attempt_at TIMESTAMPTZ,
+  last_error TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  sent_at TIMESTAMPTZ,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS notification_outbox_due_idx
+  ON notification_outbox(status, scheduled_for, next_attempt_at);
 `;
 
 export async function runMigrations(pool: Pool): Promise<void> {

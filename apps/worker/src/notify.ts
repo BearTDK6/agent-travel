@@ -1,0 +1,598 @@
+/**
+ * OTA-041 (TC-30): transactional notifications + hold-expiry reminders
+ * through a durable outbox (see docs/notifications.md).
+ *
+ * Rules that shape this module:
+ *  - Enqueue happens in the SAME transaction as the order state change
+ *    (hold.ts calls enqueueNotification before COMMIT), and
+ *    notification_outbox.dedupe_key UNIQUE makes re-runs/restarts
+ *    unable to queue the same event twice.
+ *  - Sending is a separate step with bounded retries. A send failure
+ *    only updates the outbox row — it never changes the order.
+ *  - The reminder is re-checked at send time: it goes out only while
+ *    the order is still HELD and the hold deadline is still ahead.
+ *    Expired, ticketed (any future non-HELD status) or otherwise moved
+ *    orders get SKIPPED, never reminded.
+ *  - Templates receive masked facts only (masked order code, route,
+ *    departure, total, deadline). No PNR, hold code, contact or
+ *    passenger data ever reaches renderNotification, so the email
+ *    cannot leak it. Brand/support wording is read from SystemConfig
+ *    at send time (PO decision: no hard-coded brand).
+ *  - No real email/SMS provider is connected yet (needs:external).
+ *    NOTIFY_MODE=fake (default) uses FakeNotificationSender, which
+ *    logs only kind + masked destination. A real provider implements
+ *    NotificationSender and replaces it — nothing else changes.
+ *  - The OTA-040 order-lookup OTP queue is drained here too, through
+ *    the same sender seam: expired OTPs are never sent, and the
+ *    encrypted destination/OTP are cleared once sent or expired.
+ *
+ * Destination/OTP decryption mirrors apps/api/src/pii.ts (enc:v1:
+ * AES-256-GCM, PII_ENCRYPTION_KEY) — the worker owns no api code, the
+ * same reason hold.ts mirrors roundToThousand. Keep the two in sync.
+ */
+import { createDecipheriv, randomUUID } from "node:crypto";
+import type { Db, DbClient } from "./hold.js";
+
+export type NotificationKind =
+  | "ORDER_HELD"
+  | "ORDER_REJECTED"
+  | "ORDER_EXPIRED"
+  | "HOLD_EXPIRY_REMINDER";
+
+/** Reminder goes out this long before hold_until. */
+export const REMINDER_LEAD_MS = 30 * 60 * 1000;
+/** Bounded send retries; after this the row is FAILED (order untouched). */
+export const MAX_SEND_ATTEMPTS = 5;
+/** First retry delay; doubles per attempt (30s, 60s, 120s, 240s). */
+export const SEND_RETRY_BASE_MS = 30_000;
+
+export function sendRetryDelayMs(attempt: number): number {
+  return SEND_RETRY_BASE_MS * 2 ** Math.max(0, attempt - 1);
+}
+
+/** Masked facts the template may see — nothing identifying. */
+export interface NotificationPayload {
+  maskedOrderCode: string;
+  route: string;
+  departureAt: string | null;
+  totalPriceVnd: number;
+  holdUntil: string | null;
+}
+
+export interface OutboundMessage {
+  kind: NotificationKind | "ORDER_LOOKUP_OTP";
+  channel: string;
+  destination: string;
+  subject: string;
+  body: string;
+}
+
+export interface NotificationSender {
+  send(message: OutboundMessage): Promise<void>;
+}
+
+/** a***@example.com / 090***456 — safe for logs. */
+export function maskDestination(destination: string): string {
+  const at = destination.indexOf("@");
+  if (at > 0) return `${destination[0]}***${destination.slice(at)}`;
+  if (destination.length > 6) {
+    return `${destination.slice(0, 3)}***${destination.slice(-3)}`;
+  }
+  return "***";
+}
+
+/** OTA123456 -> OTA•••56: recognisable to the customer, useless for lookup. */
+export function maskOrderCode(orderCode: string): string {
+  if (orderCode.length <= 5) return "***";
+  return `${orderCode.slice(0, 3)}•••${orderCode.slice(-2)}`;
+}
+
+/**
+ * Fake sender for demo/dev: records nothing sensitive, logs only the
+ * kind and masked destination. Tests inject their own sender (or this
+ * one and inspect `sent`).
+ */
+export class FakeNotificationSender implements NotificationSender {
+  readonly sent: OutboundMessage[] = [];
+
+  async send(message: OutboundMessage): Promise<void> {
+    this.sent.push(message);
+    console.log(
+      `[worker] notify(fake) kind=${message.kind} channel=${message.channel} to=${maskDestination(message.destination)}`,
+    );
+  }
+}
+
+export function senderFromEnv(env: NodeJS.ProcessEnv = process.env): NotificationSender {
+  const mode = (env.NOTIFY_MODE ?? "fake").trim().toLowerCase();
+  if (mode === "fake") return new FakeNotificationSender();
+  throw new Error(
+    `NOTIFY_MODE=${mode} is not connected yet (no real email/SMS provider); use fake`,
+  );
+}
+
+/* ---- enc:v1: decryption, mirrored from apps/api/src/pii.ts ---- */
+
+const PII_CIPHER_PREFIX = "enc:v1:";
+const DEV_FALLBACK_KEY = Buffer.from("ota-demo-dev-only-pii-key-000000", "utf8");
+
+function piiKey(): Buffer {
+  const raw = process.env.PII_ENCRYPTION_KEY;
+  if (!raw) return DEV_FALLBACK_KEY;
+  const key = Buffer.from(raw, "base64");
+  if (key.length !== 32) throw new Error("PII_ENCRYPTION_KEY must be base64 of 32 bytes");
+  return key;
+}
+
+export function decryptField(value: string): string {
+  if (value === "") return "";
+  if (!value.startsWith(PII_CIPHER_PREFIX)) {
+    throw new Error("value is not in enc:v1 format (plaintext at rest?)");
+  }
+  const raw = Buffer.from(value.slice(PII_CIPHER_PREFIX.length), "base64");
+  if (raw.length < 12 + 16 + 1) throw new Error("ciphertext too short");
+  const decipher = createDecipheriv("aes-256-gcm", piiKey(), raw.subarray(0, 12));
+  decipher.setAuthTag(raw.subarray(12, 28));
+  return Buffer.concat([decipher.update(raw.subarray(28)), decipher.final()]).toString("utf8");
+}
+
+/* ---- templates (masked data only) ---- */
+
+function formatVnd(vnd: number): string {
+  return `${vnd.toLocaleString("vi-VN")}đ`;
+}
+
+function formatWhen(iso: string | null): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleString("vi-VN", { timeZone: "Asia/Ho_Chi_Minh" });
+}
+
+export interface BrandWording {
+  brandName: string;
+  supportChannelLabel: string;
+}
+
+export function renderNotification(
+  kind: NotificationKind,
+  payload: NotificationPayload,
+  brand: BrandWording,
+): { subject: string; body: string } {
+  const route = payload.route ? ` ${payload.route}` : "";
+  const depart = payload.departureAt ? `, khởi hành ${formatWhen(payload.departureAt)}` : "";
+  const total = `Tổng tiền: ${formatVnd(payload.totalPriceVnd)}.`;
+  const support = `Cần hỗ trợ, vui lòng liên hệ ${brand.supportChannelLabel}.`;
+  const sign = `— ${brand.brandName}`;
+  switch (kind) {
+    case "ORDER_HELD":
+      return {
+        subject: `[${brand.brandName}] Đã giữ chỗ đơn ${payload.maskedOrderCode}`,
+        body: [
+          `Đơn ${payload.maskedOrderCode}${route}${depart} đã được giữ chỗ.`,
+          payload.holdUntil
+            ? `Vui lòng thanh toán trước ${formatWhen(payload.holdUntil)} để không mất chỗ.`
+            : "Vui lòng thanh toán sớm để không mất chỗ.",
+          total,
+          "Mã đặt chỗ đầy đủ chỉ hiển thị khi bạn tra cứu đơn và xác thực OTP.",
+          support,
+          sign,
+        ].join("\n"),
+      };
+    case "HOLD_EXPIRY_REMINDER":
+      return {
+        subject: `[${brand.brandName}] Sắp hết hạn giữ chỗ đơn ${payload.maskedOrderCode}`,
+        body: [
+          `Đơn ${payload.maskedOrderCode}${route}${depart} sắp hết hạn giữ chỗ` +
+            (payload.holdUntil ? ` (${formatWhen(payload.holdUntil)})` : "") +
+            ".",
+          "Thanh toán ngay để giữ chỗ; sau hạn, chỗ sẽ được nhả và không nhắc lại.",
+          total,
+          support,
+          sign,
+        ].join("\n"),
+      };
+    case "ORDER_REJECTED":
+      return {
+        subject: `[${brand.brandName}] Chưa giữ được chỗ đơn ${payload.maskedOrderCode}`,
+        body: [
+          `Rất tiếc, hãng chưa giữ được chỗ cho đơn ${payload.maskedOrderCode}${route}${depart}.`,
+          "Bạn chưa bị thu tiền cho đơn này. Vui lòng chọn chuyến khác.",
+          support,
+          sign,
+        ].join("\n"),
+      };
+    case "ORDER_EXPIRED":
+      return {
+        subject: `[${brand.brandName}] Đơn ${payload.maskedOrderCode} đã hết hạn giữ chỗ`,
+        body: [
+          `Đơn ${payload.maskedOrderCode}${route}${depart} đã hết hạn giữ chỗ và chỗ đã được nhả.`,
+          "Nếu vẫn cần đi, vui lòng đặt lại chuyến mới.",
+          support,
+          sign,
+        ].join("\n"),
+      };
+  }
+}
+
+export function renderOtpMessage(
+  otp: string,
+  brand: BrandWording,
+): { subject: string; body: string } {
+  return {
+    subject: `[${brand.brandName}] Mã OTP tra cứu đơn`,
+    body: [
+      `Mã OTP tra cứu đơn của bạn: ${otp}`,
+      "Mã có hiệu lực 5 phút và chỉ dùng một lần. Không chia sẻ mã này cho bất kỳ ai.",
+      `— ${brand.brandName}`,
+    ].join("\n"),
+  };
+}
+
+/* ---- enqueue (same transaction as the state change) ---- */
+
+interface OrderNotifyRow {
+  order_code: string;
+  contact: { email?: string } | null;
+  offer: { origin?: string; destination?: string; departureAt?: string } | null;
+  total_price_vnd: unknown;
+  hold_until: string | Date | null;
+}
+
+const SELECT_ORDER_FOR_NOTIFY_SQL = `
+  SELECT order_code, contact, offer, total_price_vnd, hold_until
+  FROM orders WHERE id = $1`;
+
+const INSERT_NOTIFICATION_SQL = `
+  INSERT INTO notification_outbox
+    (id, order_id, kind, dedupe_key, channel, destination_encrypted, payload, scheduled_for)
+  VALUES ($1, $2, $3, $4, 'email', $5, $6::jsonb, $7::timestamptz)
+  ON CONFLICT (dedupe_key) DO NOTHING`;
+
+/**
+ * Queue one customer notification for an order event. Must be called
+ * inside the transaction that changed the order. Returns true when a
+ * new row was queued; false when the event was already queued
+ * (dedupe), the order has no contact email, or a reminder would
+ * already be past the hold deadline.
+ */
+export async function enqueueNotification(
+  client: DbClient,
+  orderId: string,
+  kind: NotificationKind,
+  now: Date = new Date(),
+): Promise<boolean> {
+  const { rows } = await client.query<OrderNotifyRow>(SELECT_ORDER_FOR_NOTIFY_SQL, [orderId]);
+  if (rows.length === 0) return false;
+  const row = rows[0];
+  const destinationEncrypted = row.contact?.email ?? "";
+  if (!destinationEncrypted) return false;
+
+  const holdUntil = row.hold_until ? new Date(row.hold_until) : null;
+  let scheduledFor = now;
+  let dedupeKey = `order:${orderId}:${kind}`;
+  if (kind === "HOLD_EXPIRY_REMINDER") {
+    if (!holdUntil || holdUntil.getTime() <= now.getTime()) return false;
+    scheduledFor = new Date(Math.max(now.getTime(), holdUntil.getTime() - REMINDER_LEAD_MS));
+    dedupeKey = `order:${orderId}:${kind}:${holdUntil.toISOString()}`;
+  }
+
+  const payload: NotificationPayload = {
+    maskedOrderCode: maskOrderCode(row.order_code),
+    route:
+      row.offer?.origin && row.offer?.destination
+        ? `${row.offer.origin} → ${row.offer.destination}`
+        : "",
+    departureAt: row.offer?.departureAt ?? null,
+    totalPriceVnd: Number(row.total_price_vnd),
+    holdUntil: holdUntil ? holdUntil.toISOString() : null,
+  };
+  const inserted = await client.query(INSERT_NOTIFICATION_SQL, [
+    randomUUID(),
+    orderId,
+    kind,
+    dedupeKey,
+    destinationEncrypted,
+    JSON.stringify(payload),
+    scheduledFor,
+  ]);
+  return (inserted.rowCount ?? 0) > 0;
+}
+
+/**
+ * Queue the expiry reminder for HELD orders that entered the reminder
+ * window without one (e.g. held before OTA-041 shipped). Dedupe makes
+ * repeated sweeps harmless. Runs in its own transaction.
+ */
+export async function enqueueDueReminders(db: Db, now: Date = new Date()): Promise<number> {
+  const client = await db.connect();
+  try {
+    await client.query("BEGIN");
+    const { rows } = await client.query<{ id: string }>(
+      `SELECT id FROM orders
+       WHERE status = 'HELD' AND hold_until IS NOT NULL
+         AND hold_until > $1::timestamptz
+         AND hold_until <= $2::timestamptz
+       ORDER BY hold_until ASC LIMIT 20`,
+      [now, new Date(now.getTime() + REMINDER_LEAD_MS)],
+    );
+    let queued = 0;
+    for (const r of rows) {
+      if (await enqueueNotification(client, r.id, "HOLD_EXPIRY_REMINDER", now)) queued += 1;
+    }
+    await client.query("COMMIT");
+    return queued;
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+/* ---- sending ---- */
+
+export type NotifyOutcome =
+  | { action: "idle" }
+  | {
+      action: "sent" | "skipped" | "retry" | "failed";
+      notificationId: string;
+      orderId: string;
+      kind: NotificationKind;
+      attempts: number;
+    };
+
+interface NotificationRow {
+  id: string;
+  order_id: string;
+  kind: NotificationKind;
+  channel: string;
+  destination_encrypted: string;
+  payload: NotificationPayload;
+  attempts: number;
+  order_status: string;
+  hold_until: string | Date | null;
+}
+
+const CLAIM_NOTIFICATION_SQL = `
+  SELECT n.id, n.order_id, n.kind, n.channel, n.destination_encrypted,
+         n.payload, n.attempts, o.status AS order_status, o.hold_until
+  FROM notification_outbox n
+  JOIN orders o ON o.id = n.order_id
+  WHERE n.status = 'PENDING'
+    AND n.scheduled_for <= $1::timestamptz
+    AND (n.next_attempt_at IS NULL OR n.next_attempt_at <= $1::timestamptz)
+  ORDER BY n.scheduled_for ASC, n.created_at ASC
+  LIMIT 1
+  FOR UPDATE OF n SKIP LOCKED`;
+
+/**
+ * Send-time guard (TC-30): a notification only goes out while it still
+ * describes the order. In particular the reminder requires HELD +
+ * deadline ahead — expired/ticketed/otherwise-moved orders are never
+ * reminded. Returns a skip reason, or null to send.
+ */
+export function skipReason(
+  kind: NotificationKind,
+  orderStatus: string,
+  holdUntil: Date | null,
+  now: Date,
+): string | null {
+  switch (kind) {
+    case "ORDER_HELD":
+      return orderStatus === "HELD" ? null : `order is ${orderStatus}, no longer HELD`;
+    case "HOLD_EXPIRY_REMINDER":
+      if (orderStatus !== "HELD") return `order is ${orderStatus}, not HELD`;
+      if (!holdUntil || holdUntil.getTime() <= now.getTime()) return "hold deadline passed";
+      return null;
+    case "ORDER_REJECTED":
+      return orderStatus === "REJECTED" ? null : `order is ${orderStatus}, not REJECTED`;
+    case "ORDER_EXPIRED":
+      return orderStatus === "EXPIRED" ? null : `order is ${orderStatus}, not EXPIRED`;
+  }
+}
+
+async function readBrand(client: DbClient): Promise<BrandWording> {
+  const { rows } = await client.query<{ config: Record<string, unknown> }>(
+    `SELECT config FROM "SystemConfig" WHERE id = 'global'`,
+  );
+  const config = rows[0]?.config ?? {};
+  return {
+    brandName: typeof config.brandName === "string" ? config.brandName : "Muse Travel",
+    supportChannelLabel:
+      typeof config.supportChannelLabel === "string" ? config.supportChannelLabel : "Hỗ trợ Muse",
+  };
+}
+
+/**
+ * Process at most one due notification. The claim + outcome update run
+ * in one transaction; the sender call happens inside it (fake sender
+ * is instant; a real provider adapter must claim-commit first, like
+ * the hold path documents). Send errors never touch the order.
+ */
+export async function processNotificationOnce(
+  db: Db,
+  sender: NotificationSender,
+  now: Date = new Date(),
+): Promise<NotifyOutcome> {
+  const client = await db.connect();
+  try {
+    await client.query("BEGIN");
+    const { rows } = await client.query<NotificationRow>(CLAIM_NOTIFICATION_SQL, [now]);
+    if (rows.length === 0) {
+      await client.query("COMMIT");
+      return { action: "idle" };
+    }
+    const row = rows[0];
+    const holdUntil = row.hold_until ? new Date(row.hold_until) : null;
+    const reason = skipReason(row.kind, row.order_status, holdUntil, now);
+    if (reason) {
+      await client.query(
+        `UPDATE notification_outbox
+         SET status = 'SKIPPED', destination_encrypted = '', last_error = $2,
+             updated_at = $3::timestamptz
+         WHERE id = $1`,
+        [row.id, reason, now],
+      );
+      await client.query("COMMIT");
+      return {
+        action: "skipped",
+        notificationId: row.id,
+        orderId: row.order_id,
+        kind: row.kind,
+        attempts: row.attempts,
+      };
+    }
+
+    const attempts = row.attempts + 1;
+    try {
+      const brand = await readBrand(client);
+      const { subject, body } = renderNotification(row.kind, row.payload, brand);
+      await sender.send({
+        kind: row.kind,
+        channel: row.channel,
+        destination: decryptField(row.destination_encrypted),
+        subject,
+        body,
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "send failed";
+      const exhausted = attempts >= MAX_SEND_ATTEMPTS;
+      await client.query(
+        `UPDATE notification_outbox
+         SET status = $2, attempts = $3,
+             next_attempt_at = $4::timestamptz, last_error = $5,
+             destination_encrypted = CASE WHEN $2 = 'FAILED' THEN '' ELSE destination_encrypted END,
+             updated_at = $6::timestamptz
+         WHERE id = $1`,
+        [
+          row.id,
+          exhausted ? "FAILED" : "PENDING",
+          attempts,
+          exhausted ? null : new Date(now.getTime() + sendRetryDelayMs(attempts)),
+          message.slice(0, 500),
+          now,
+        ],
+      );
+      await client.query("COMMIT");
+      return {
+        action: exhausted ? "failed" : "retry",
+        notificationId: row.id,
+        orderId: row.order_id,
+        kind: row.kind,
+        attempts,
+      };
+    }
+
+    await client.query(
+      `UPDATE notification_outbox
+       SET status = 'SENT', attempts = $2, destination_encrypted = '',
+           sent_at = $3::timestamptz, last_error = NULL, updated_at = $3::timestamptz
+       WHERE id = $1`,
+      [row.id, attempts, now],
+    );
+    await client.query("COMMIT");
+    return {
+      action: "sent",
+      notificationId: row.id,
+      orderId: row.order_id,
+      kind: row.kind,
+      attempts,
+    };
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+/* ---- OTA-040 OTP queue, drained through the same seam ---- */
+
+export type OtpOutcome =
+  | { action: "idle" }
+  | { action: "otp-sent" | "otp-expired" | "otp-failed"; outboxId: string; channel: string };
+
+interface OtpRow {
+  id: string;
+  channel: string;
+  destination_encrypted: string;
+  otp_encrypted: string;
+  expires_at: string | Date;
+}
+
+const CLAIM_OTP_SQL = `
+  SELECT id, channel, destination_encrypted, otp_encrypted, expires_at
+  FROM order_lookup_otp_outbox
+  WHERE status = 'PENDING'
+  ORDER BY created_at ASC
+  LIMIT 1
+  FOR UPDATE SKIP LOCKED`;
+
+/**
+ * Deliver at most one queued order-lookup OTP. Expired rows are marked
+ * EXPIRED and never sent; sent/expired/failed rows have their encrypted
+ * destination + OTP cleared. The OTP itself is never logged.
+ */
+export async function processOtpOnce(
+  db: Db,
+  sender: NotificationSender,
+  now: Date = new Date(),
+): Promise<OtpOutcome> {
+  const client = await db.connect();
+  try {
+    await client.query("BEGIN");
+    const { rows } = await client.query<OtpRow>(CLAIM_OTP_SQL);
+    if (rows.length === 0) {
+      await client.query("COMMIT");
+      return { action: "idle" };
+    }
+    const row = rows[0];
+    if (new Date(row.expires_at).getTime() <= now.getTime()) {
+      await client.query(
+        `UPDATE order_lookup_otp_outbox
+         SET status = 'EXPIRED', destination_encrypted = '', otp_encrypted = ''
+         WHERE id = $1`,
+        [row.id],
+      );
+      await client.query("COMMIT");
+      return { action: "otp-expired", outboxId: row.id, channel: row.channel };
+    }
+    try {
+      const brand = await readBrand(client);
+      const { subject, body } = renderOtpMessage(decryptField(row.otp_encrypted), brand);
+      await sender.send({
+        kind: "ORDER_LOOKUP_OTP",
+        channel: row.channel,
+        destination: decryptField(row.destination_encrypted),
+        subject,
+        body,
+      });
+    } catch {
+      // One shot: the OTP lives 5 minutes, a retry queue would mostly
+      // deliver dead codes. The customer can request a new OTP.
+      await client.query(
+        `UPDATE order_lookup_otp_outbox
+         SET status = 'FAILED', destination_encrypted = '', otp_encrypted = ''
+         WHERE id = $1`,
+        [row.id],
+      );
+      await client.query("COMMIT");
+      return { action: "otp-failed", outboxId: row.id, channel: row.channel };
+    }
+    await client.query(
+      `UPDATE order_lookup_otp_outbox
+       SET status = 'SENT', destination_encrypted = '', otp_encrypted = '',
+           sent_at = $2::timestamptz
+       WHERE id = $1`,
+      [row.id, now],
+    );
+    await client.query("COMMIT");
+    return { action: "otp-sent", outboxId: row.id, channel: row.channel };
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw err;
+  } finally {
+    client.release();
+  }
+}

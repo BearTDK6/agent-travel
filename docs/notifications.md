@@ -1,0 +1,62 @@
+# Thông báo giao dịch và nhắc hạn (OTA-041, TC-30)
+
+Gửi thông báo qua **outbox** (`notification_outbox`), khóa trùng theo sự
+kiện, mẫu email ẩn dữ liệu. Chưa có nhà cung cấp email/SMS thật
+(needs:external): `NOTIFY_MODE=fake` (mặc định) chỉ log `kind` + địa chỉ
+đã che. Nhà cung cấp thật sau này chỉ cần implement `NotificationSender`
+(`apps/worker/src/notify.ts`) — outbox/guard/retry không đổi. Đặt
+`NOTIFY_MODE` khác `fake` hiện tại sẽ báo lỗi rõ ràng thay vì gửi lặng lẽ.
+
+## Sự kiện được thông báo
+
+| kind | Khi nào xếp hàng | Điều kiện lúc gửi |
+|---|---|---|
+| `ORDER_HELD` | Worker ghi HELD (giữ trực tiếp hoặc đối soát) | Đơn còn `HELD` |
+| `HOLD_EXPIRY_REMINDER` | Cùng lúc HELD, hẹn `hold_until − 30 phút`; sweep bổ sung cho đơn HELD lọt vào cửa sổ nhắc mà chưa có lịch | Đơn còn `HELD` **và** chưa qua `hold_until` |
+| `ORDER_REJECTED` | Hãng từ chối (trực tiếp hoặc qua đối soát) | Đơn còn `REJECTED` |
+| `ORDER_EXPIRED` | Sweep hết hạn khóa thanh toán/hạn giữ | Đơn còn `EXPIRED` |
+| OTP tra cứu (OTA-040) | `order_lookup_otp_outbox` khi khách yêu cầu OTP | Chưa hết hạn 5 phút |
+
+Xếp hàng **cùng transaction** với thay đổi trạng thái đơn (như
+`order_events` OTA-029): đơn đã commit không bao giờ thiếu thông báo,
+transaction rollback không để lại thông báo mồ côi.
+`dedupe_key` UNIQUE (`order:{id}:{kind}`, nhắc hạn kèm mốc `hold_until`)
+là khóa chống gửi trùng khi đối soát chạy lại hoặc worker restart.
+
+## Điều kiện nghiệm thu TC-30
+
+- **Lỗi gửi không đổi đơn:** đường gửi chỉ `UPDATE notification_outbox`
+  (attempts/backoff 30s→60s→120s→240s, tối đa 5 lần rồi `FAILED`),
+  không bao giờ ghi vào `orders`. Test mock khẳng định không có
+  `UPDATE orders`; probe Postgres thật kiểm chứng trạng thái đơn giữ
+  nguyên khi sender lỗi.
+- **Không nhắc sau hết hạn hoặc đã có vé:** lúc gửi kiểm tra lại trạng
+  thái — nhắc chỉ đi khi đơn còn `HELD` và `hold_until` còn ở tương lai.
+  Đơn `EXPIRED`, đã xuất vé (mọi trạng thái tương lai khác `HELD`) hay
+  đã chuyển trạng thái khác đều bị `SKIPPED` kèm lý do, không gửi.
+  Thông báo khác cũng vậy: chỉ gửi khi còn đúng mô tả đơn.
+- **Mẫu ẩn dữ liệu:** payload chỉ chứa mã đơn đã che (`OTA•••56`),
+  tuyến bay, giờ khởi hành, tổng tiền, hạn giữ. Không PNR, không mã giữ
+  chỗ, không email/SĐT, không tên/ngày sinh khách — mẫu không nhận các
+  trường đó nên không thể rò. Địa chỉ nhận lưu dạng mã hoá `enc:v1:`
+  (copy từ contact đã mã hoá OTA-028), xoá sau khi gửi/skip/fail hẳn.
+  Thương hiệu + kênh hỗ trợ đọc từ `SystemConfig` lúc gửi, không
+  hard-code.
+- **OTP tra cứu:** worker rút hàng đợi OTA-040 qua cùng seam gửi. OTP
+  hết hạn bị đánh `EXPIRED`, không bao giờ gửi; gửi xong/hết hạn/lỗi
+  đều xoá bản mã hoá địa chỉ + OTP. OTP không vào log.
+
+## Vận hành
+
+- Worker mỗi poll xử lý thêm 1 OTP + 1 thông báo đến hạn và sweep nhắc
+  hạn; log chỉ có id/kind/status/attempts.
+- Worker cần `PII_ENCRYPTION_KEY` **giống API** để giải mã địa chỉ/OTP
+  (compose đã truyền; chưa đặt thì cả hai cùng dùng khóa fallback demo).
+- Hàng `FAILED`/`SKIPPED` giữ lại làm dấu vết kiểm toán kèm `last_error`;
+  muốn gửi lại thủ công thì đặt lại `status='PENDING'`, `attempts=0`,
+  `next_attempt_at=NULL` (địa chỉ đã bị xoá ở `FAILED`/`SKIPPED` nên
+  cần xếp hàng lại từ đơn thay vì sửa tay — việc của ops khi có kênh
+  gửi thật).
+- Chưa làm (chờ nhà cung cấp thật/PO): kênh SMS cho thông báo giao dịch
+  (hiện email theo contact; OTP theo kênh khách chọn), mẫu HTML,
+  unsubscribe, theo dõi bounce/open.

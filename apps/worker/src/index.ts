@@ -10,6 +10,13 @@
 import { hostname } from "node:os";
 import { Pool } from "pg";
 import { processOnce, type Db } from "./hold.js";
+import {
+  enqueueDueReminders,
+  processNotificationOnce,
+  processOtpOnce,
+  senderFromEnv,
+  type NotificationSender,
+} from "./notify.js";
 
 export const POLL_INTERVAL_MS = 1_000;
 export const MAX_BACKOFF_MS = 30_000;
@@ -56,7 +63,11 @@ export async function writeHeartbeat(db: Db, id: string): Promise<void> {
   }
 }
 
-export async function runWorker(db: Db, shouldStop: () => boolean): Promise<void> {
+export async function runWorker(
+  db: Db,
+  shouldStop: () => boolean,
+  sender: NotificationSender = senderFromEnv(),
+): Promise<void> {
   let failures = 0;
   const id = workerId();
   let lastHeartbeatAt = 0;
@@ -71,9 +82,26 @@ export async function runWorker(db: Db, shouldStop: () => boolean): Promise<void
         });
       }
       const outcome = await processOnce(db);
+      // OTA-041: drain one OTP + one notification per poll and queue
+      // reminders entering their window. Logs carry ids/kind/status
+      // only — never destination, OTP or order code.
+      const otp = await processOtpOnce(db, sender);
+      if (otp.action !== "idle") {
+        console.log(`[worker] otp ${otp.action} outbox=${otp.outboxId} channel=${otp.channel}`);
+      }
+      await enqueueDueReminders(db);
+      const notice = await processNotificationOnce(db, sender);
+      if (notice.action !== "idle") {
+        console.log(
+          `[worker] notify ${notice.action} kind=${notice.kind} notification=${notice.notificationId} order=${notice.orderId} attempts=${notice.attempts}`,
+        );
+      }
       failures = 0;
-      if (outcome.action === "idle") {
+      if (outcome.action === "idle" && otp.action === "idle" && notice.action === "idle") {
         await sleep(POLL_INTERVAL_MS);
+      } else if (outcome.action === "idle") {
+        // Notification/OTP work happened; yield briefly, then poll again.
+        await sleep(10);
       } else if ("retrieveId" in outcome) {
         // OTA-031: a re-read resolved (retrieved / retrieve-stale /
         // retrieve-skipped) — no hold command involved.

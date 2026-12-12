@@ -46,6 +46,7 @@
  * transaction. The reconcile path below already covers that crash window.
  */
 import { createHash } from "node:crypto";
+import { enqueueNotification } from "./notify.js";
 
 export const HOLD_DURATION_MS = 2 * 60 * 60 * 1000; // hold_until = now + 2h
 export const RECONCILE_AFTER_MS = 5_000; // UNKNOWN -> reconcile after ~5s
@@ -843,6 +844,8 @@ export async function processOnce(db: Db, now: Date = new Date()): Promise<Proce
         null,
         "Hết hạn khóa thanh toán / hạn giữ chỗ mà chưa thanh toán.",
       ]);
+      // OTA-041: expiry notice queued in the same transaction.
+      await enqueueNotification(client, row.order_id, "ORDER_EXPIRED", now);
       await client.query("COMMIT");
       return {
         action: "expired",
@@ -950,6 +953,8 @@ export async function processOnce(db: Db, now: Date = new Date()): Promise<Proce
           null,
           lookup.reason ?? "PROVIDER_REJECTED",
         ]);
+        // OTA-041: rejection notice queued in the same transaction.
+        await enqueueNotification(client, cmd.order_id, "ORDER_REJECTED", now);
         await client.query("COMMIT");
         return {
           action: "rejected",
@@ -991,6 +996,9 @@ export async function processOnce(db: Db, now: Date = new Date()): Promise<Proce
         priceDeltaVnd,
         "Đối soát theo mã tham chiếu: hãng đã giữ chỗ.",
       ]);
+      // OTA-041: held notice + expiry reminder, same transaction.
+      await enqueueNotification(client, cmd.order_id, "ORDER_HELD", now);
+      await enqueueNotification(client, cmd.order_id, "HOLD_EXPIRY_REMINDER", now);
       await client.query("COMMIT");
       return {
         action: "reconciled",
@@ -1094,6 +1102,8 @@ export async function processOnce(db: Db, now: Date = new Date()): Promise<Proce
         null,
         confirm.reason ?? "PROVIDER_REJECTED",
       ]);
+      // OTA-041: rejection notice queued in the same transaction.
+      await enqueueNotification(client, cmd.order_id, "ORDER_REJECTED", now);
       await client.query("COMMIT");
       return {
         action: "rejected",
@@ -1133,6 +1143,9 @@ export async function processOnce(db: Db, now: Date = new Date()): Promise<Proce
       confirm.priceDeltaVnd,
       "Hãng xác nhận giữ chỗ.",
     ]);
+    // OTA-041: held notice + expiry reminder, same transaction.
+    await enqueueNotification(client, cmd.order_id, "ORDER_HELD", now);
+    await enqueueNotification(client, cmd.order_id, "HOLD_EXPIRY_REMINDER", now);
     await client.query("COMMIT");
     return {
       action: "held",
