@@ -5,11 +5,17 @@
  * Tech debt (demo): plain SQL via `pg` instead of TypeORM migrations.
  */
 import { Pool } from "pg";
+import { resolveDbConfig } from "./db-config.js";
 import { runMigrations } from "./schema.js";
 import { redactText } from "./observability.js";
 
 async function main(): Promise<void> {
-  const url = process.env.DATABASE_URL;
+  // OTA-005: production without DATABASE_URL is a failed deploy, not
+  // a successful skip — resolveDbConfig throws and the catch below
+  // exits 1 before the API can start on process memory. Dev without
+  // DATABASE_URL still skips (in-memory local mode). MongoDB config
+  // is not validated here: migrate never connects to it.
+  const { databaseUrl: url } = resolveDbConfig(process.env, { validateMongo: false });
   if (!url) {
     console.warn("[api] migrate: DATABASE_URL not set, skipping (in-memory local mode)");
     return;
