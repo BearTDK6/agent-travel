@@ -525,6 +525,39 @@ export interface PaymentRefundResponse {
   recordedOnly: true;
 }
 
+/**
+ * OTA-058 (#59): minimal read-only payment status for the customer
+ * payment screen — GET /api/v1/orders/:orderId/payment-status
+ * (owning session only, wrong session 404s like the order itself).
+ * Reading needs no gateway mode: it only reports what a verified
+ * result already recorded, so it stays available while collection
+ * is off. Deliberately NO redirectUrl / gatewayTransactionId /
+ * paymentTransactionId here — the redirect is handed out only by
+ * the create/reuse POST, and gateway references stay server-side.
+ * status null = no transaction was ever opened for the order (the
+ * other fields are null too). An OPEN transaction past expiresAt
+ * is reported EXPIRED, derived at read time; the stored row is not
+ * rewritten by a read. serverTime lets the client count down
+ * against the server clock, not the device clock.
+ */
+export interface PaymentStatusSummary {
+  status: PaymentTransactionStatus;
+  /** Server snapshot amount of the transaction, integer VND. */
+  amountVnd: number;
+  currency: "VND";
+  expiresAt: string;
+  /** When the verified result was recorded, else null. */
+  resultAt: string | null;
+}
+export interface PaymentStatusResponse {
+  status: PaymentTransactionStatus | null;
+  amountVnd: number | null;
+  currency: "VND" | null;
+  expiresAt: string | null;
+  resultAt: string | null;
+  serverTime: string;
+}
+
 export interface OrderLookupOrderView {
   orderCode: string;
   status: OrderStatus;
@@ -552,6 +585,10 @@ export interface OrderLookupOrderView {
   scheduleChanged: boolean;
   /** OTA-044: mirrors Order.priceMismatch. */
   priceMismatch: boolean;
+  /** OTA-058: latest payment transaction, read-only summary (same
+   *  minimised shape as payment-status; null = never opened). The
+   *  lookup grant can see it but never pay from here. */
+  paymentStatus: PaymentStatusSummary | null;
   nextStep: string;
   actions: string[];
 }

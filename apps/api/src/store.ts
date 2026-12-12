@@ -1127,6 +1127,16 @@ export interface Store {
   createOrReusePaymentTransaction(
     orderId: string, sessionId: string, nowIso: string,
   ): Promise<CreatePaymentTransactionResult>;
+  /** OTA-058: the order's latest payment transaction (newest
+   *  createdAt, id as tiebreak), or null when none was ever opened.
+   *  Read-only and NOT session-scoped by itself — callers authorise
+   *  first (owning session for payment-status, lookup grant for the
+   *  OTP view) and only then ask. No expiry sweep: an OPEN row past
+   *  expiresAt is returned as stored; deriving EXPIRED for display
+   *  is the caller's job, a read never writes. */
+  latestPaymentTransaction(
+    orderId: string,
+  ): Promise<PaymentTransactionRecord | null>;
   /** OTA-054: apply one signature-verified IPN result (merchant +
    *  signature already checked by the API). Atomically: the first
    *  valid callback for an OPEN, unexpired transaction whose amount/
@@ -1684,6 +1694,22 @@ export class InMemoryStore implements Store {
       expiresAt: transaction.expiresAt,
     });
     return { transaction: { ...transaction }, reused: false };
+  }
+  async latestPaymentTransaction(
+    orderId: string,
+  ): Promise<PaymentTransactionRecord | null> {
+    // OTA-058: newest by createdAt, id tiebreak — same ordering as
+    // the Postgres ORDER BY created_at DESC, id DESC.
+    let latest: PaymentTransactionRecord | null = null;
+    for (const t of this.paymentTransactions) {
+      if (t.orderId !== orderId) continue;
+      if (!latest || t.createdAt > latest.createdAt ||
+          (t.createdAt === latest.createdAt &&
+            t.paymentTransactionId > latest.paymentTransactionId)) {
+        latest = t;
+      }
+    }
+    return latest ? { ...latest } : null;
   }
   /**
    * OTA-054/055 shared apply for both sources. No awaits in this body:
@@ -3089,6 +3115,20 @@ export class PgStore implements Store {
     } finally {
       client.release();
     }
+  }
+  async latestPaymentTransaction(
+    orderId: string,
+  ): Promise<PaymentTransactionRecord | null> {
+    // OTA-058: read-only, no lock, no expiry sweep (see interface).
+    const { rows } = await this.pool.query(
+      `SELECT ${PAYMENT_TRANSACTION_COLUMNS}
+       FROM payment_transactions
+       WHERE order_id = $1
+       ORDER BY created_at DESC, id DESC
+       LIMIT 1`,
+      [orderId],
+    );
+    return rows[0] ? mapPaymentTransaction(rows[0] as Row) : null;
   }
   /**
    * OTA-054/055 shared apply inside the caller's transaction. The

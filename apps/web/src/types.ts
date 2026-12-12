@@ -62,6 +62,32 @@ export interface Order {
   offer?: Offer | null; scenario?: string; nextStep?: string; actions?: string[];
 }
 
+/** OTA-058: payment wire types (mirror @ota/contracts OTA-053/058).
+ *  The create/reuse POST is the only response carrying redirectUrl;
+ *  the payment-status read is minimised on purpose (no redirect, no
+ *  gateway reference, no transaction id). */
+export type PaymentTransactionStatus =
+  | "OPEN" | "EXPIRED" | "PAID" | "FAILED" | "LATE_PAID" | "REFUNDED";
+export interface PaymentTransaction {
+  paymentTransactionId: string; orderId: string;
+  amountVnd: number; currency: "VND";
+  status: PaymentTransactionStatus; gateway: "fake";
+  redirectUrl: string; expiresAt: string; createdAt: string;
+  gatewayTransactionId: string | null; resultAt: string | null;
+  reused: boolean;
+}
+export interface PaymentStatusSummary {
+  status: PaymentTransactionStatus;
+  amountVnd: number; currency: "VND";
+  expiresAt: string; resultAt: string | null;
+}
+export interface PaymentStatusResponse {
+  status: PaymentTransactionStatus | null;
+  amountVnd: number | null; currency: "VND" | null;
+  expiresAt: string | null; resultAt: string | null;
+  serverTime: string;
+}
+
 /** OTA-046: order-lookup wire types (mirror @ota/contracts OTA-040). */
 export interface LookupChallenge { challengeId: string; expiresAt: string; message: string }
 export interface LookupGrant { grant: string; expiresAt: string; scope: "ORDER_READ"; orderCode: string }
@@ -77,6 +103,10 @@ export interface LookupOrderView {
     departureAt: string | null; previousDepartureAt: string | null;
     scheduleChanged: boolean }[];
   paymentBlocked: boolean; scheduleChanged: boolean; priceMismatch: boolean;
+  /** OTA-058: read-only payment summary (null = never opened).
+   *  Optional here so older fixtures/payloads still typecheck; the
+   *  API always sends it. */
+  paymentStatus?: PaymentStatusSummary | null;
   nextStep: string; actions: string[];
 }
 

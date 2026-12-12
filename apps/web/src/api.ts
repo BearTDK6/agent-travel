@@ -1,6 +1,7 @@
 import type {
   Airport, CabinClass, ContactInput, LookupChallenge, LookupGrant, LookupOrderView,
-  Offer, Order, PassengerCounts, PassengerInput, Quote, Scenario, SearchResult,
+  Offer, Order, PassengerCounts, PassengerInput, PaymentStatusResponse,
+  PaymentTransaction, Quote, Scenario, SearchResult,
   SupportNote, SupportOrder, SupportOrderDetail,
 } from "./types.js";
 
@@ -18,12 +19,31 @@ export class ApiError extends Error {
 let csrfToken: string | null = null;
 let csrfRefresh: Promise<string | null> | null = null;
 
+// OTA-058: server-clock offset learned from GET /session (and the
+// payment-status read, which also carries serverTime). Countdowns
+// (payment session expiry) must follow the server clock — a device
+// clock minutes off would otherwise show a live session as expired
+// or, worse, an expired one as payable. Null until first learned;
+// serverNowMs then falls back to the device clock.
+let serverOffsetMs: number | null = null;
+function noteServerTime(data: unknown): void {
+  const serverTime = (data as { serverTime?: unknown } | null)?.serverTime;
+  if (typeof serverTime !== "string") return;
+  const at = new Date(serverTime).getTime();
+  if (!Number.isNaN(at)) serverOffsetMs = at - Date.now();
+}
+/** Current time on the server clock (device clock until learned). */
+export function serverNowMs(): number {
+  return Date.now() + (serverOffsetMs ?? 0);
+}
+
 function refreshCsrfToken(): Promise<string | null> {
   csrfRefresh ??= (async () => {
     try {
       const res = await fetch("/api/v1/session", { credentials: "include" });
       const data = (await res.json().catch(() => null)) as { csrfToken?: string } | null;
       csrfToken = typeof data?.csrfToken === "string" ? data.csrfToken : null;
+      noteServerTime(data);
     } catch {
       csrfToken = null;
     } finally {
@@ -73,7 +93,9 @@ async function request<T>(path: string, init?: RequestInit, csrfRetried = false)
   if (path === "/api/v1/session") {
     const token = (data as { csrfToken?: string } | null)?.csrfToken;
     if (typeof token === "string") csrfToken = token;
+    noteServerTime(data);
   }
+  if (path.endsWith("/payment-status")) noteServerTime(data);
   return data as T;
 }
 
@@ -117,6 +139,23 @@ export const api = {
     }),
   getOrder: (orderId: string) =>
     request<Order>(`/api/v1/orders/${encodeURIComponent(orderId)}`),
+  // OTA-058: open (or reuse) the payment session. Body is empty on
+  // purpose — the amount is the server-side order snapshot, the
+  // client never sends one. Reuse returns the same OPEN transaction
+  // (with its redirectUrl), which is how a reloaded tab gets the
+  // gateway link back.
+  createPaymentTransaction: (orderId: string) =>
+    request<PaymentTransaction>(
+      `/api/v1/orders/${encodeURIComponent(orderId)}/payment-transactions`,
+      { method: "POST", body: "{}" },
+    ),
+  // OTA-058: minimised status read (no redirect/gateway refs). This
+  // server answer is the ONLY thing that may report PAID — a
+  // gateway return URL parameter never does.
+  getPaymentStatus: (orderId: string) =>
+    request<PaymentStatusResponse>(
+      `/api/v1/orders/${encodeURIComponent(orderId)}/payment-status`,
+    ),
   // OTA-046: cross-device lookup over OTA-040. The challenge response
   // is intentionally identical for match/no-match; the grant is a
   // short-lived read-only token the caller keeps in memory only.

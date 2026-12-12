@@ -10,7 +10,7 @@ import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import express, { type Express, type NextFunction, type Request, type Response } from "express";
 import type {
   CabinClass, FlightQuote, Order, OrderLookupOrderView, OrderStatus, PassengerCounts,
-  PaymentRefundReason, Scenario,
+  PaymentRefundReason, PaymentStatusSummary, Scenario,
 } from "@ota/contracts";
 import { fakeOffers, filterOffersByCriteria, orderPresentation, payloadHash, roundToThousand, searchAirports, searchAirlines, isValidAirportCode } from "./domain.js";
 import {
@@ -20,6 +20,7 @@ import {
   StoreError,
   type OrderPriceSnapshot,
   type OrderRecord,
+  type PaymentTransactionRecord,
   type QuoteRecord,
   type SearchRecord,
   type Store,
@@ -304,9 +305,37 @@ function orderView(o: OrderRecord): Order {
   };
 }
 
+/**
+ * OTA-058 (#59): minimised payment status for customer reads
+ * (payment-status endpoint + OTP lookup view). Only status/amount/
+ * currency/expiry/result time — never the redirect URL, the gateway
+ * reference or the transaction id. An OPEN transaction past its
+ * expiry reads as EXPIRED, derived here; the stored row is left
+ * untouched (the next create/reuse POST sweeps it, OTA-053).
+ */
+function paymentStatusSummary(
+  tx: PaymentTransactionRecord | null, nowMs: number,
+): PaymentStatusSummary | null {
+  if (!tx) return null;
+  const status = tx.status === "OPEN" && new Date(tx.expiresAt).getTime() <= nowMs
+    ? "EXPIRED"
+    : tx.status;
+  return {
+    status,
+    amountVnd: tx.amountVnd,
+    currency: tx.currency,
+    expiresAt: tx.expiresAt,
+    resultAt: tx.resultAt,
+  };
+}
+
 /** OTA-040: what a lookup grant may see — no DOB, masked contact, no
- *  write actions. The owning session still gets the full orderView. */
-function lookupOrderView(o: OrderRecord): OrderLookupOrderView {
+ *  write actions. The owning session still gets the full orderView.
+ *  OTA-058: paymentStatus is the read-only summary (or null); the
+ *  caller fetches the latest transaction after the grant check. */
+function lookupOrderView(
+  o: OrderRecord, paymentStatus: PaymentStatusSummary | null,
+): OrderLookupOrderView {
   const scheduleChanged = orderScheduleChanged(o);
   const priceMismatch = orderPriceMismatch(o);
   const paymentBlocked = orderPaymentBlocked(o);
@@ -338,6 +367,7 @@ function lookupOrderView(o: OrderRecord): OrderLookupOrderView {
     paymentBlocked,
     scheduleChanged,
     priceMismatch,
+    paymentStatus,
     nextStep,
     actions: [],
   };
@@ -1015,6 +1045,34 @@ export function createApp(
     res.status(reused ? 200 : 201).json({ ...transaction, reused });
   }));
 
+  // OTA-058 (#59): read the latest payment status — see
+  // docs/payment-screen.md. Unlike the create POST this needs NO
+  // gateway mode: it only reports what a verified IPN/reconciliation
+  // already recorded, so the customer can always check (flag off,
+  // lost tab, gateway return) without any money path opening.
+  // Session-scoped exactly like GET /orders/:id (wrong session 404,
+  // nothing leaked). No transaction yet -> status null. The reply
+  // never carries redirectUrl/gatewayTransactionId/
+  // paymentTransactionId; serverTime anchors the client countdown.
+  app.get("/api/v1/orders/:orderId/payment-status", wrap(async (req, res) => {
+    const sessionId = sessionIdOf(req, res);
+    const orderId = String(req.params.orderId);
+    const order = await store.getOrder(orderId, sessionId);
+    if (!order) throw errNotFound("Đơn hàng");
+    const nowMs = Date.now();
+    const summary = paymentStatusSummary(
+      await store.latestPaymentTransaction(orderId), nowMs,
+    );
+    res.json({
+      status: summary?.status ?? null,
+      amountVnd: summary?.amountVnd ?? null,
+      currency: summary?.currency ?? null,
+      expiresAt: summary?.expiresAt ?? null,
+      resultAt: summary?.resultAt ?? null,
+      serverTime: new Date(nowMs).toISOString(),
+    });
+  }));
+
   // OTA-054 (#55): fake-gateway IPN — see docs/payment-ipn.md.
   // Server-to-server: no session/CSRF (exempted above), the HMAC
   // signature is the authentication. Disabled by default: the same
@@ -1219,7 +1277,11 @@ export function createApp(
         "REQUEST_NEW_OTP", false,
       );
     }
-    res.json(lookupOrderView(order));
+    // OTA-058: read-only payment summary for the granted order.
+    const paymentStatus = paymentStatusSummary(
+      await store.latestPaymentTransaction(order.orderId), Date.now(),
+    );
+    res.json(lookupOrderView(order, paymentStatus));
   }));
 
   // OTA-057 (#58): itinerary behind the signed delivery link

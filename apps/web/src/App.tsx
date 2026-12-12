@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { DEFAULT_SYSTEM_CONFIG, type SystemConfig } from "@ota/contracts";
 import { fetchSystemConfig } from "./systemConfig.js";
 import SupportScreen from "./SupportScreen.js";
-import { ApiError, api, newIdempotencyKey, searchFlights } from "./api.js";
+import { ApiError, api, newIdempotencyKey, searchFlights, serverNowMs } from "./api.js";
 import {
   PASSENGER_LABEL, dateInputValue, dayOffset, formatDateTimeVi, formatDateVi,
   formatDuration, formatTime, formatVnd,
@@ -14,14 +14,17 @@ import {
   formatCountdown, isCompleteLookupOtp, lookupErrorMessage, lookupResendCooldownSeconds,
   maskLookupContactInput, normalizeLookupOtpInput, passengerReviewRows, secondsUntil,
   validateLookupRequest,
-  orderPollDelayMs, orderStatusGuidance, orderTrackingView, passengerTypeList, quoteVersionKey, resultsEmptyState,
+  isFakeGatewayRedirect, orderPollDelayMs, orderStatusGuidance, orderTrackingView, parseOrderIdFromHash,
+  parsePaymentReturnHint, passengerTypeList, paymentCountdownSeconds, paymentScreenState,
+  paymentStatusLabel, quoteVersionKey, resultsEmptyState, validateGatewayRedirect,
   reviewConsentValid, totalPassengers,
   validatePassengerForm, validateSearchCriteria,
   type FieldErrors, type SortMode, type TimeBucket,
 } from "./logic.js";
 import type {
   Airport, CabinClass, FarePackage, LookupOrderView, Offer, Order, PassengerCounts,
-  PassengerInput, PassengerType, Quote, Scenario, SearchResult,
+  PassengerInput, PassengerType, PaymentStatusResponse, PaymentTransaction, Quote,
+  Scenario, SearchResult,
 } from "./types.js";
 
 type Screen = "search" | "results" | "checkout" | "order" | "lookup" | "support";
@@ -46,8 +49,10 @@ const SCENARIOS: { id: Scenario; label: string; hint: string }[] = [
 ];
 
 function orderIdFromHash(): string | null {
-  const m = window.location.hash.match(/^#\/don-hang\/(.+)$/);
-  return m ? decodeURIComponent(m[1]) : null;
+  // OTA-058: tolerates a gateway-return query after the id
+  // (#/don-hang/<id>?payment=success) — the query is stripped and
+  // only ever treated as a reconciliation hint, never as success.
+  return parseOrderIdFromHash(window.location.hash);
 }
 // OTA-046: the lookup hash carries no code/grant — both stay in memory,
 // so a shared/refreshed link can never reopen someone else's order.
@@ -1139,6 +1144,286 @@ function CheckoutScreen(p: {
 
 /* ---------------- Đơn hàng ---------------- */
 
+/* ---------------- Thanh toán (OTA-058) ----------------
+ * The payment box over OTA-053/054/055. Rules (docs/payment-screen.md):
+ * - Flag off (SystemConfig payment=false, the default): the demo
+ *   disabled button, and NO create POST is ever sent. The status
+ *   READ still runs so a result the server already recorded (PAID,
+ *   a live OPEN session) is never hidden by the flag.
+ * - Only a server-reported PAID reads as paid. A gateway return
+ *   (?payment=success) and the "Tôi đã thanh toán" button only start
+ *   polling GET payment-status (~3s, ~2 minutes).
+ * - Amount/expiry come from the server transaction; the countdown
+ *   runs on the server clock (api.serverNowMs), ticking outside any
+ *   aria-live region (OTA-048).
+ * - The gateway link is shown only when validateGatewayRedirect
+ *   passes; the fake .invalid gateway is explained, never linked.
+ *   A reloaded tab recovers the link via the reuse POST (same OPEN
+ *   transaction), since the status read carries no redirectUrl. */
+const PAYMENT_POLL_MS = 3_000;
+const PAYMENT_POLL_WINDOW_MS = 120_000;
+const PAYMENT_TERMINAL = ["PAID", "FAILED", "LATE_PAID", "REFUNDED", "EXPIRED"];
+
+function PaymentBox(p: { config: SystemConfig; order: Order }) {
+  const order = p.order;
+  const [status, setStatus] = useState<PaymentStatusResponse | null>(null);
+  const [loaded, setLoaded] = useState(false);
+  const [tx, setTx] = useState<PaymentTransaction | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [waiting, setWaiting] = useState(false);
+  const [pollNote, setPollNote] = useState<string | null>(null);
+  const [pollUntil, setPollUntil] = useState<number | null>(null);
+  const [pollTick, setPollTick] = useState(0);
+  const [nowMs, setNowMs] = useState(() => serverNowMs());
+  // Gateway-return hint, read once: it only triggers reconciliation
+  // polling below — it is never interpreted as a result.
+  const [returnHint] = useState(() =>
+    parsePaymentReturnHint(window.location.hash) ||
+    parsePaymentReturnHint(window.location.search));
+
+  const applyStatus = useCallback((next: PaymentStatusResponse) => {
+    setStatus(next);
+    setNowMs(serverNowMs());
+    if (next.status && PAYMENT_TERMINAL.includes(next.status)) {
+      setWaiting(false);
+      setPollUntil(null);
+    }
+  }, []);
+
+  // Mount: one status read (lost-tab recovery — an OPEN session
+  // shows again with its countdown). A return hint, or a live OPEN
+  // session, also starts the bounded reconciliation poll.
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const next = await api.getPaymentStatus(order.orderId);
+        if (cancelled) return;
+        applyStatus(next);
+        if (returnHint && !(next.status && PAYMENT_TERMINAL.includes(next.status))) {
+          setWaiting(true);
+          setPollUntil(Date.now() + PAYMENT_POLL_WINDOW_MS);
+        } else if (next.status === "OPEN") {
+          setPollUntil(Date.now() + PAYMENT_POLL_WINDOW_MS);
+        }
+      } catch (e) {
+        if (!cancelled) {
+          setError(e instanceof Error ? e.message : "Chưa kiểm tra được trạng thái thanh toán.");
+        }
+      } finally {
+        if (!cancelled) setLoaded(true);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [order.orderId, returnHint, applyStatus]);
+
+  // Bounded poll: every ~3s for ~2 minutes, stopping on any
+  // terminal server status. Read-only — polling can never pay,
+  // re-book or open a second session.
+  useEffect(() => {
+    if (pollUntil === null) return;
+    if (Date.now() >= pollUntil) {
+      setPollUntil(null);
+      if (waiting) {
+        setWaiting(false);
+        setPollNote("Chưa ghi nhận được kết quả thanh toán. Nếu bạn đã thanh toán, " +
+          "vui lòng không thanh toán lại — bấm kiểm tra đối soát lần nữa sau ít phút " +
+          "hoặc liên hệ hỗ trợ kèm mã đơn.");
+      }
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        try {
+          const next = await api.getPaymentStatus(order.orderId);
+          if (!cancelled) applyStatus(next);
+        } catch {
+          // A failed read keeps polling until the window ends; the
+          // last known server status stays on screen meanwhile.
+        }
+        if (!cancelled) setPollTick((t) => t + 1);
+      })();
+    }, PAYMENT_POLL_MS);
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [pollUntil, pollTick, waiting, order.orderId, applyStatus]);
+
+  // 1s countdown tick while a session is open. The ticking text is
+  // rendered outside any live region (OTA-048).
+  const isOpen = status?.status === "OPEN";
+  useEffect(() => {
+    if (!isOpen) return;
+    setNowMs(serverNowMs());
+    const t = window.setInterval(() => setNowMs(serverNowMs()), 1000);
+    return () => window.clearInterval(t);
+  }, [isOpen]);
+
+  async function openSession() {
+    if (busy) return;
+    setBusy(true); setError(null); setPollNote(null);
+    try {
+      // Empty body: the amount is the server snapshot. Reuse returns
+      // the same OPEN transaction + redirectUrl (lost-tab recovery).
+      const created = await api.createPaymentTransaction(order.orderId);
+      setTx(created);
+      applyStatus({
+        status: created.status,
+        amountVnd: created.amountVnd,
+        currency: created.currency,
+        expiresAt: created.expiresAt,
+        resultAt: created.resultAt,
+        serverTime: new Date(serverNowMs()).toISOString(),
+      });
+      if (created.status === "OPEN") {
+        setPollUntil(Date.now() + PAYMENT_POLL_WINDOW_MS);
+      }
+    } catch (e) {
+      // Includes 422 eligibility errors: show the server message.
+      setError(e instanceof Error ? e.message : "Chưa mở được phiên thanh toán. Vui lòng thử lại.");
+    } finally { setBusy(false); }
+  }
+
+  async function checkReconciliation() {
+    if (busy) return;
+    setBusy(true); setError(null); setPollNote(null);
+    setWaiting(true);
+    try {
+      const next = await api.getPaymentStatus(order.orderId);
+      applyStatus(next);
+      if (!(next.status && PAYMENT_TERMINAL.includes(next.status))) {
+        setPollUntil(Date.now() + PAYMENT_POLL_WINDOW_MS);
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Chưa kiểm tra được đối soát. Vui lòng thử lại.");
+      setPollUntil(Date.now() + PAYMENT_POLL_WINDOW_MS);
+    } finally { setBusy(false); }
+  }
+
+  const screenState = paymentScreenState({
+    paymentFlagEnabled: p.config.featureFlags.payment,
+    payable: true, // rendered only for a fully confirmed HELD order
+    paymentBlocked: order.paymentBlocked,
+    scheduleChanged: order.scheduleChanged,
+    priceMismatch: order.priceMismatch,
+    paymentStatus: status,
+    waitingReconciliation: waiting,
+    nowMs,
+  });
+  const amountVnd = status?.amountVnd ?? tx?.amountVnd ??
+    order.bookedTotalPriceVnd ?? order.totalPriceVnd ?? 0;
+  const supportLine = (
+    <>{p.config.supportChannelLabel}
+      {p.config.supportPhone ? ` · ${p.config.supportPhone}` : ""}
+      {p.config.supportEmail ? ` · ${p.config.supportEmail}` : ""}</>
+  );
+  const countdown = paymentCountdownSeconds(status?.expiresAt, nowMs);
+
+  return (
+    <div className="payment-box">
+      <h3>Thanh toán</h3>
+      {status?.status && (
+        <p className="visually-hidden" role="status">
+          Trạng thái thanh toán: {paymentStatusLabel(status.status)}.
+        </p>
+      )}
+      <p>{status?.amountVnd != null || tx
+        ? <>Số tiền phiên thanh toán (máy chủ ghi nhận): <strong>{formatVnd(amountVnd)}</strong></>
+        : <>Tổng tiền cần thanh toán: <strong>{formatVnd(amountVnd)}</strong>
+            {(order.holdUntil || order.payBy) && (
+              <> trước <strong>{formatDateTimeVi((order.holdUntil ?? order.payBy) as string)}</strong></>
+            )} để xuất vé.</>}
+      </p>
+      {error && <p className="alert error" role="alert">{error}</p>}
+      {pollNote && <p className="alert warn" role="alert">{pollNote}</p>}
+      {!loaded ? (
+        <p role="status">Đang kiểm tra trạng thái thanh toán…</p>
+      ) : screenState === "disabled-flag-off" ? (
+        <>
+          {status?.status && <p>{paymentStatusLabel(status.status)}.</p>}
+          <button type="button" className="btn primary" disabled>
+            Thanh toán (bản demo chưa thu tiền thật)
+          </button>
+        </>
+      ) : screenState === "ready" ? (
+        <button type="button" className="btn primary" disabled={busy}
+          onClick={() => void openSession()}>
+          {busy ? "Đang mở phiên…" : "Mở phiên thanh toán"}
+        </button>
+      ) : screenState === "open-countdown" || screenState === "waiting-reconciliation" ? (
+        <>
+          <p>Phiên thanh toán đang mở
+            {status?.expiresAt && (
+              <> — hết hạn lúc <strong>{formatDateTimeVi(status.expiresAt)}</strong>
+                {" "}(còn <span aria-hidden="true">{formatCountdown(countdown)}</span>)</>
+            )}.</p>
+          {screenState === "waiting-reconciliation" && (
+            <p role="status">Đang đối soát với cổng thanh toán… Kết quả chỉ được ghi nhận
+              khi máy chủ xác nhận — vui lòng không thanh toán lại trong lúc chờ.</p>
+          )}
+          {tx && validateGatewayRedirect(tx.redirectUrl) ? (
+            <p><a className="btn primary" href={tx.redirectUrl}>Tới cổng thanh toán</a></p>
+          ) : tx && isFakeGatewayRedirect(tx.redirectUrl) ? (
+            <p className="alert warn" role="note">Đây là cổng thanh toán giả của bản demo —
+              không có trang thu tiền thật để chuyển tới, và chưa có khoản tiền nào bị trừ.</p>
+          ) : tx ? (
+            <p className="alert warn" role="alert">Đường dẫn cổng thanh toán không hợp lệ nên
+              chưa thể chuyển tới. Vui lòng liên hệ {supportLine} kèm mã đơn.</p>
+          ) : screenState === "open-countdown" && p.config.featureFlags.payment ? (
+            // No redirectUrl on the status read: the reuse POST
+            // returns the same OPEN session with its link. Hidden
+            // while reconciling — never open/pay again mid-check.
+            <p>
+              <button type="button" className="btn primary" disabled={busy}
+                onClick={() => void openSession()}>
+                {busy ? "Đang lấy lại…" : "Lấy lại link thanh toán"}
+              </button>
+            </p>
+          ) : null}
+          <p>
+            <button type="button" className="btn ghost" disabled={busy}
+              onClick={() => void checkReconciliation()}>
+              Tôi đã thanh toán — kiểm tra đối soát
+            </button>
+          </p>
+        </>
+      ) : screenState === "expired" ? (
+        <>
+          <p className="alert warn" role="alert">Phiên thanh toán đã hết hạn.
+            Nếu bạn chưa thanh toán, hãy mở phiên mới trước hạn giữ chỗ.
+            Nếu bạn đã thanh toán trong phiên cũ, vui lòng không thanh toán lại —
+            liên hệ {supportLine} kèm mã đơn để đối soát.</p>
+          <button type="button" className="btn primary" disabled={busy}
+            onClick={() => void openSession()}>
+            {busy ? "Đang mở phiên…" : "Mở lại phiên thanh toán"}
+          </button>
+        </>
+      ) : screenState === "failed-retry" ? (
+        <>
+          <p className="alert warn" role="alert">Thanh toán không thành công và chưa có
+            khoản tiền nào được ghi nhận cho phiên này. Bạn có thể mở phiên mới.</p>
+          <button type="button" className="btn primary" disabled={busy}
+            onClick={() => void openSession()}>
+            {busy ? "Đang mở phiên…" : "Mở phiên thanh toán mới"}
+          </button>
+        </>
+      ) : screenState === "paid" ? (
+        <p className="alert" role="status"><strong>Đã ghi nhận thanh toán, chờ xuất vé.</strong>
+          {status?.resultAt && (
+            <> Ghi nhận lúc <strong>{formatDateTimeVi(status.resultAt)}</strong>.</>
+          )} Vui lòng không thanh toán lại cho đơn này.</p>
+      ) : screenState === "late-refunded-support" ? (
+        <p className="alert warn" role="alert">
+          {paymentStatusLabel(status?.status)}. Vui lòng không thanh toán lại —
+          liên hệ {supportLine} kèm mã đơn để được xử lý.</p>
+      ) : (
+        <p className="alert warn" role="alert">Đơn đang tạm dừng thanh toán để kiểm tra.
+          Vui lòng chưa thanh toán và liên hệ {supportLine} kèm mã đơn.</p>
+      )}
+    </div>
+  );
+}
+
 function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: () => void }) {
   const [order, setOrder] = useState<Order | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -1338,16 +1623,7 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
         <p className="muted">Liên hệ: {order.contact.name} · {order.contact.email} · {order.contact.phone}</p>
       )}
       {tracking.showPayment && (
-        <div className="payment-box">
-          <h3>Thanh toán</h3>
-          <p>Tổng tiền cần thanh toán: <strong>{formatVnd(order.bookedTotalPriceVnd ?? order.totalPriceVnd ?? 0)}</strong>
-            {(order.holdUntil || order.payBy) && (
-              <> trước <strong>{formatDateTimeVi((order.holdUntil ?? order.payBy) as string)}</strong></>
-            )} để xuất vé.</p>
-          <button type="button" className="btn primary" disabled>
-            Thanh toán (bản demo chưa thu tiền thật)
-          </button>
-        </div>
+        <PaymentBox config={p.config} order={order} />
       )}
       <div className="modal-actions">
         <button type="button" className="btn primary" onClick={() => setPollRound((r) => r + 1)}>
@@ -1523,6 +1799,21 @@ function LookupScreen(p: { config: SystemConfig; onNewBooking: () => void }) {
           )}
           <div><dt>Liên hệ</dt><dd>{order.contactMasked}</dd></div>
         </dl>
+        {order.paymentStatus && (
+          <div className="payment-box">
+            <h3>Thanh toán (chỉ xem)</h3>
+            <p>{paymentStatusLabel(order.paymentStatus.status)}
+              {" · "}<strong>{formatVnd(order.paymentStatus.amountVnd)}</strong>
+              {order.paymentStatus.status === "OPEN" && (
+                <> · phiên hết hạn lúc <strong>{formatDateTimeVi(order.paymentStatus.expiresAt)}</strong></>
+              )}
+              {order.paymentStatus.resultAt && (
+                <> · ghi nhận lúc <strong>{formatDateTimeVi(order.paymentStatus.resultAt)}</strong></>
+              )}.</p>
+            <p className="muted">Tra cứu chỉ để xem trạng thái thanh toán — không thanh toán
+              được từ màn hình này.</p>
+          </div>
+        )}
         <h3>Hành trình</h3>
         <OfferSummary offer={order.offer} />
         {order.legs.length > 1 && (

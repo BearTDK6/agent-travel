@@ -1,6 +1,7 @@
 import type { CabinClass } from "@ota/contracts";
 import type {
-  FarePackage, Offer, PassengerCounts, PassengerType, Quote,
+  FarePackage, Offer, PassengerCounts, PassengerType,
+  PaymentStatusResponse, PaymentStatusSummary, Quote,
   SupportAction, SupportOrder, SupportOrderDetail,
 } from "./types.js";
 
@@ -766,4 +767,162 @@ export function orderStatusGuidance(order: {
     doNotRebook: tracking.doNotRebook,
     mayPay: tracking.showPayment,
   };
+}
+
+/** OTA-058 (#59): customer payment screen decisions (docs/
+ *  payment-screen.md). Pure so every state is testable without a
+ *  DOM. Hard rules baked in here:
+ *  - Only a server-reported PAID may ever read as paid. A gateway
+ *    return URL (?payment=success) is a hint to poll the server,
+ *    never a result (parsePaymentReturnHint).
+ *  - The SystemConfig payment flag gates OPENING a session; it
+ *    never hides a result the server already recorded (PAID /
+ *    LATE_PAID / REFUNDED / a live OPEN session stay visible).
+ *  - Blocked orders (OTA-043/044) and non-payable orders never get
+ *    a pay action, whatever the transaction history says — except
+ *    a recorded PAID/LATE_PAID/REFUNDED, which support must see. */
+export type PaymentScreenState =
+  | "disabled-flag-off" // flag off: demo note, no POST, no session
+  | "ready" // payable, no transaction yet: may open a session
+  | "open-countdown" // OPEN session live: amount + countdown + link
+  | "expired" // session expired: may open a fresh one
+  | "waiting-reconciliation" // customer says paid / return hint: poll server
+  | "paid" // server recorded PAID: chờ xuất vé
+  | "failed-retry" // server recorded FAILED: may open a new session
+  | "late-refunded-support" // LATE_PAID / REFUNDED: support owns it
+  | "blocked"; // payment blocked / order not payable
+
+export interface PaymentScreenInput {
+  /** SystemConfig.featureFlags.payment as advertised by the API. */
+  paymentFlagEnabled: boolean;
+  /** orderTrackingView(order).showPayment — fully confirmed HELD. */
+  payable: boolean;
+  paymentBlocked?: boolean;
+  scheduleChanged?: boolean;
+  priceMismatch?: boolean;
+  /** Latest server status; null/undefined = none opened / not read. */
+  paymentStatus?: PaymentStatusSummary | PaymentStatusResponse | null;
+  /** Customer pressed "Tôi đã thanh toán" or arrived via a gateway
+   *  return hint: we are polling the server for the real result. */
+  waitingReconciliation?: boolean;
+  /** Server-clock now (api.serverNowMs) for the expiry decision. */
+  nowMs: number;
+}
+
+export function paymentScreenState(input: PaymentScreenInput): PaymentScreenState {
+  const status = input.paymentStatus?.status ?? null;
+  // Recorded results first: they stay true whatever the flag or a
+  // later block says, and only the server can produce them.
+  if (status === "PAID") return "paid";
+  if (status === "LATE_PAID" || status === "REFUNDED") return "late-refunded-support";
+  const blocked = !input.payable || Boolean(
+    input.paymentBlocked || input.scheduleChanged || input.priceMismatch,
+  );
+  if (blocked) return "blocked";
+  const waiting = Boolean(input.waitingReconciliation);
+  switch (status) {
+    case "OPEN": {
+      const expiresAt = input.paymentStatus?.expiresAt;
+      const expired = !expiresAt || new Date(expiresAt).getTime() <= input.nowMs;
+      if (expired) return input.paymentFlagEnabled ? "expired" : "disabled-flag-off";
+      return waiting ? "waiting-reconciliation" : "open-countdown";
+    }
+    case "EXPIRED":
+      return input.paymentFlagEnabled ? "expired" : "disabled-flag-off";
+    case "FAILED":
+      return input.paymentFlagEnabled ? "failed-retry" : "disabled-flag-off";
+    case null:
+      // A return hint with no transaction on record still waits for
+      // the server read — it must never read as success (or as a
+      // fresh payable session) on the URL's word alone.
+      if (waiting) return "waiting-reconciliation";
+      return input.paymentFlagEnabled ? "ready" : "disabled-flag-off";
+    default:
+      // Unrecognised status: safest reading is blocked, never payable.
+      return "blocked";
+  }
+}
+
+/** Vietnamese label for a server payment status (lookup + order
+ *  screens). Unknown values echo back rather than inventing copy. */
+export function paymentStatusLabel(status: string | null | undefined): string {
+  switch (status) {
+    case "OPEN": return "Đang chờ thanh toán";
+    case "EXPIRED": return "Phiên thanh toán đã hết hạn";
+    case "PAID": return "Đã ghi nhận thanh toán";
+    case "FAILED": return "Thanh toán không thành công";
+    case "LATE_PAID": return "Thanh toán đến muộn — đang chờ hỗ trợ đối soát";
+    case "REFUNDED": return "Đã ghi nhận hoàn tiền";
+    default: return status ?? "Chưa mở phiên thanh toán";
+  }
+}
+
+/** OTA-058: does this hash/search carry a gateway-return hint?
+ *  Accepts a full hash ("#/don-hang/<id>?payment=success"), a bare
+ *  query ("?payment=failed") or a search string. ANY payment* value
+ *  (success, failed, cancel, …) is only a hint to ask the server —
+ *  this function deliberately returns a boolean, never a result,
+ *  so no caller can turn "?payment=success" into "paid". */
+export function parsePaymentReturnHint(hashOrSearch: string): boolean {
+  const qIndex = hashOrSearch.indexOf("?");
+  if (qIndex < 0) return false;
+  const params = new URLSearchParams(hashOrSearch.slice(qIndex + 1));
+  for (const key of params.keys()) {
+    if (/^payment/i.test(key)) return true;
+  }
+  return false;
+}
+
+/** OTA-058: order id from the SPA hash, tolerating a gateway-return
+ *  query after the id ("#/don-hang/<id>?payment=success"). The query
+ *  is stripped, never interpreted — see parsePaymentReturnHint. */
+export function parseOrderIdFromHash(hash: string): string | null {
+  const m = hash.match(/^#\/don-hang\/([^/?&#]+)/);
+  if (!m) return null;
+  try {
+    return decodeURIComponent(m[1]);
+  } catch {
+    return null;
+  }
+}
+
+/** OTA-058: may the UI link to this gateway redirect? Only https,
+ *  no embedded credentials, and never a `.invalid` host (the fake
+ *  gateway of OTA-053 — linking there would strand the customer on
+ *  a name that cannot resolve; the UI explains it is a demo fake
+ *  instead). Anything unparsable is refused. */
+export function validateGatewayRedirect(url: string | null | undefined): boolean {
+  if (!url || url !== url.trim()) return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "https:") return false;
+  if (parsed.username || parsed.password) return false;
+  const host = parsed.hostname.toLowerCase();
+  if (host === "invalid" || host.endsWith(".invalid")) return false;
+  return host.length > 0;
+}
+
+/** True for the OTA-053 fake gateway host — the UI says "cổng giả
+ *  demo" instead of navigating. */
+export function isFakeGatewayRedirect(url: string | null | undefined): boolean {
+  if (!url) return false;
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    return host === "invalid" || host.endsWith(".invalid");
+  } catch {
+    return false;
+  }
+}
+
+/** Whole seconds left in a payment session on the SERVER clock
+ *  (pass api.serverNowMs()); never negative, NaN-safe. */
+export function paymentCountdownSeconds(
+  expiresAt: string | null | undefined, serverNowMsValue: number,
+): number {
+  if (!expiresAt) return 0;
+  return secondsUntil(expiresAt, serverNowMsValue);
 }
