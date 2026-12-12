@@ -777,7 +777,10 @@ export function createApp(
       });
     };
 
+  // Liveness only: the process is up. Deliberately does NOT touch the
+  // database — use /ready for readiness (#133).
   app.get("/health", (_req, res) => {
+    res.setHeader("Cache-Control", "no-store");
     res.json({
       status: "ok",
       providerMode: process.env.PROVIDER_MODE ?? "fake",
@@ -785,6 +788,19 @@ export function createApp(
       // write-errors). No sample content, no customer data here.
       samples: sampleSink.metrics(),
     });
+  });
+
+  // #133 readiness: 200 only when the store answers a ping, else 503.
+  // No error detail leaks (no host/DSN/stack) — orchestrators and the
+  // compose healthcheck only need the status code.
+  app.get("/ready", async (_req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    try {
+      await store.ping();
+      res.json({ status: "ready", database: "ok" });
+    } catch {
+      res.status(503).json({ status: "not_ready", database: "unavailable" });
+    }
   });
 
   // OTA-027: per-route latency (p50/p95/p99), provider-error counters,

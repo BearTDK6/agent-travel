@@ -6,3 +6,4 @@
 User-agent: *
 Disallow: /api/
 Disallow: /health
+Disallow: /ready

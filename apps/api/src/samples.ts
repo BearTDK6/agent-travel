@@ -12,6 +12,10 @@
  * Guarantees:
  * - A sample sink never throws and never blocks the booking flow:
  *   `record()` always resolves; the API calls it fire-and-forget.
+ *   WARNING (#133): never `await record()` on a request path — when
+ *   MongoDB is unreachable it can take ~2s (server-selection timeout)
+ *   to resolve, even though it never rejects. A 60s cooldown after a
+ *   failed write keeps later calls cheap until Mongo recovers.
  *   MongoDB down (or unset MONGO_URL) degrades to the in-memory sink
  *   and booking on the fake provider keeps working (acceptance: "Tắt
  *   MongoDB vẫn đặt được trên fake").

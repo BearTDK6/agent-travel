@@ -3,7 +3,7 @@
 #
 # Checks (HTTP 2xx/3xx required):
 #   web : http://<host>:<web-port>/          (default localhost:3000)
-#   api : http://<host>:<api-port>/health    (default localhost:3001)
+#   api : http://<host>:<api-port>/ready    (default localhost:3001)
 #
 # Usage:
 #   scripts/smoke-demo.sh [--host HOST] [--web-port N] [--api-port N]
@@ -25,7 +25,7 @@ usage() {
   cat <<'EOF'
 Usage: scripts/smoke-demo.sh [--host HOST] [--web-port N] [--api-port N]
                              [--timeout SECONDS] [--interval SECONDS]
-Waits for web http://HOST:WEB_PORT/ and api http://HOST:API_PORT/health.
+Waits for web http://HOST:WEB_PORT/ and api http://HOST:API_PORT/ready.
 Defaults: host=localhost web-port=3000 api-port=3001 timeout=120 interval=2.
 Env overrides: DEMO_HOST WEB_PORT API_PORT SMOKE_TIMEOUT SMOKE_INTERVAL.
 Exit: 0 both OK, 1 timeout/not OK, 2 bad usage.
@@ -67,7 +67,7 @@ else
 fi
 
 WEB_URL="http://${HOST}:${WEB_PORT}/"
-API_URL="http://${HOST}:${API_PORT}/health"
+API_URL="http://${HOST}:${API_PORT}/ready"
 
 echo "Smoke demo: web ${WEB_URL}  api ${API_URL}  (timeout ${TIMEOUT}s, every ${INTERVAL}s)"
 

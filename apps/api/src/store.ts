@@ -1253,6 +1253,11 @@ function sameRefundPayload(
 }
 
 export interface Store {
+  /** #133 readiness probe: resolves only when the backing store can
+   *  serve queries (PgStore: `SELECT 1`); rejects on outage/timeout.
+   *  Must stay cheap and side-effect free — compose healthchecks and
+   *  orchestrators call it every few seconds. */
+  ping(): Promise<void>;
   getSystemConfig(): Promise<SystemConfig>;
   createSearch(rec: SearchRecord): Promise<void>;
   getSearch(searchId: string, sessionId: string): Promise<SearchRecord | null>;
@@ -1538,6 +1543,9 @@ export class InMemoryStore implements Store {
 
   constructor(private systemConfig: SystemConfig = DEFAULT_SYSTEM_CONFIG) {}
 
+  async ping(): Promise<void> {
+    // In-memory store is ready whenever the process is.
+  }
   async getSystemConfig(): Promise<SystemConfig> {
     return this.systemConfig;
   }
@@ -2643,6 +2651,19 @@ function mapTicketingAttempt(
 export class PgStore implements Store {
   constructor(private pool: Pool) {}
 
+  async ping(): Promise<void> {
+    // #133: bounded so a hung/dead Postgres fails the readiness probe
+    // fast instead of piling up healthcheck waits (covers both
+    // pool-acquire and query time; the pool itself stays bounded).
+    const query = this.pool.query("SELECT 1");
+    query.catch(() => undefined); // race loser must not reject unhandled
+    await Promise.race([
+      query,
+      new Promise<never>((_resolve, reject) =>
+        setTimeout(() => reject(new Error("database ping timed out")), 2000),
+      ),
+    ]);
+  }
   async getSystemConfig(): Promise<SystemConfig> {
     const { rows } = await this.pool.query(`SELECT config FROM "SystemConfig" WHERE id = 'global'`);
     return rows[0] ? (rows[0].config as SystemConfig) : DEFAULT_SYSTEM_CONFIG;

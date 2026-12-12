@@ -19,7 +19,7 @@ nối DB ở OTA-004/OTA-005.
 | `packages/contracts` | Type dùng chung FE/BE, gồm `SystemConfig` + mặc định Muse |
 
 Hạ tầng local qua Docker Compose: PostgreSQL (nguồn sự thật đơn hàng),
-Redis (phiên tìm kiếm/OTP), MongoDB (mẫu lỗi kỹ thuật đã lọc).
+MongoDB (mẫu lỗi kỹ thuật đã lọc). Không có Redis: chưa code path nào dùng (#133).
 
 Phiên bản đã cài và kiểm chứng trên máy dev: Node 24, pnpm 12.28.0,
 React/ReactDOM 19.3.1, Vite 8.4.2, TypeScript 6.0.3 (bản 7.0.2 chưa tương thích peer của typescript-eslint 8.75.0, yêu cầu <6.1), Express 5.3.0,
@@ -32,7 +32,7 @@ cp .env.example .env          # giá trị giả local, không secret thật
 # CHỈ dựng hạ tầng dữ liệu: `docker compose up -d` (không kèm tên service)
 # sẽ dựng cả api/web trong Docker, api đó chiếm cổng 3001 và đụng
 # `pnpm dev` ở bước dưới.
-docker compose up -d postgres redis mongo
+docker compose up -d postgres mongo
 pnpm install --frozen-lockfile
 pnpm build                    # contracts phải build trước api/web
 pnpm dev                      # web :5173, api :3001, worker
@@ -69,7 +69,7 @@ pull request, và bấm chạy tay được ở tab Actions (`workflow_dispatch`
 - Không cần cài Node/pnpm trên server — mọi thứ build trong Docker.
 - Server cần **ra được internet lần build đầu** để pull image nền
   (`node:24-alpine`, `nginx:1.27-alpine`, `postgres:16-alpine`,
-  `redis:7-alpine`, `mongo:7`) và tải package npm. Các lần build sau dùng
+  `mongo:7`) và tải package npm. Các lần build sau dùng
   cache nên nhanh hơn nhiều.
 - Cổng **3000** trống trên server (đổi bằng `WEB_PORT` trong `.env` nếu bận).
 
@@ -117,7 +117,7 @@ Mở trình duyệt:
 - Ngay trên server: <http://localhost:3000>
 - Từ máy khác trong LAN: `http://<IP-của-server>:3000` (web bind
   `0.0.0.0:3000` nên truy cập được từ máy khác; nhớ mở firewall cổng 3000
-  trên server nếu có). API (3001) và DB/Redis/Mongo chỉ bind localhost —
+  trên server nếu có). API (3001) và DB/Mongo chỉ bind localhost —
   trình duyệt gọi API qua web cùng origin (`/api/...`), không cần mở thêm cổng.
 
 Kiểm tra nhanh từ terminal trên server:
@@ -125,6 +125,7 @@ Kiểm tra nhanh từ terminal trên server:
 ```bash
 curl http://localhost:3000/health        # {"status":"ok","providerMode":"fake"}
 curl http://localhost:3001/health        # API trực tiếp (chỉ trên server)
+curl http://localhost:3001/ready         # readiness: 200 khi DB trả lời, 503 khi không
 # Cấu hình thương hiệu/vận hành FE đang dùng (qua web cùng origin):
 curl http://localhost:3000/api/v1/system-config
 docker compose logs -f api worker web    # xem log khi cần (Ctrl+C để thoát)
@@ -135,8 +136,10 @@ docker compose logs -f api worker web    # xem log khi cần (Ctrl+C để thoá
 `WEB_PORT=3002 scripts/smoke-demo.sh` hoặc `--web-port 3002`. Chỉ mở
 trình duyệt demo khi smoke báo `PASS`.
 
-Thứ tự khởi động tự động: PostgreSQL/Redis/MongoDB (chờ healthcheck) →
-API (tự chạy migrate/seed rồi mới listen) → worker → web. Không cần chạy
+Thứ tự khởi động tự động: PostgreSQL/MongoDB (chờ healthcheck) →
+API (tự chạy migrate/seed rồi mới listen; healthcheck dùng `GET /ready`
+— 503 khi Postgres không trả lời, còn `GET /health` chỉ là liveness) →
+worker → web. Không cần chạy
 lệnh migrate/seed thủ công. Mọi service có `restart: unless-stopped` nên
 server reboot xong demo tự lên lại (Docker service phải bật autostart).
 

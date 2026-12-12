@@ -1,4 +1,7 @@
-# Full demo stack: `docker compose up --build` then open http://localhost:3000
+# Full demo stack (#133: no Redis service — no code path uses it;
+# re-add only with a real cache/queue need. API healthcheck hits
+# /ready, so worker/web start only once Postgres answers):
+# `docker compose up --build` then open http://localhost:3000
 # Defaults below are safe for an internal demo only — override via .env for
 # any real deployment. No real secrets, provider is always fake in demo.
 x-logging: &default-logging
@@ -27,20 +30,6 @@ services:
     restart: unless-stopped
     logging: *default-logging
 
-  redis:
-    image: redis:7-alpine
-    ports:
-      - "127.0.0.1:6379:6379"
-    volumes:
-      - redis-data:/data
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 5s
-      timeout: 3s
-      retries: 12
-    networks: [data]
-    restart: unless-stopped
-    logging: *default-logging
 
   mongo:
     image: mongo:7
@@ -66,7 +55,6 @@ services:
       API_PORT: 3001
       PROVIDER_MODE: ${PROVIDER_MODE:-fake}
       DATABASE_URL: postgres://${POSTGRES_USER:-ota}:${POSTGRES_PASSWORD:-ota}@postgres:5432/${POSTGRES_DB:-ota_dev}
-      REDIS_URL: redis://redis:6379
       MONGO_URL: mongodb://mongo:27017/ota_dev
       SESSION_SECRET: ${SESSION_SECRET:-demo-local-only-change-me}
       # OTA-057: itinerary-link signing secret; unset -> falls back to
@@ -91,10 +79,9 @@ services:
       - "127.0.0.1:3001:3001"
     depends_on:
       postgres: { condition: service_healthy }
-      redis: { condition: service_healthy }
       mongo: { condition: service_healthy }
     healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 5s
       timeout: 3s
       retries: 24
@@ -122,11 +109,9 @@ services:
       ITINERARY_LINK_SECRET: ${ITINERARY_LINK_SECRET:-}
       ITINERARY_LINK_BASE_URL: ${ITINERARY_LINK_BASE_URL:-}
       DATABASE_URL: postgres://${POSTGRES_USER:-ota}:${POSTGRES_PASSWORD:-ota}@postgres:5432/${POSTGRES_DB:-ota_dev}
-      REDIS_URL: redis://redis:6379
       MONGO_URL: mongodb://mongo:27017/ota_dev
     depends_on:
       postgres: { condition: service_healthy }
-      redis: { condition: service_healthy }
       mongo: { condition: service_healthy }
       api: { condition: service_healthy }
     networks: [data]
@@ -152,7 +137,6 @@ services:
 
 volumes:
   postgres-data:
-  redis-data:
   mongo-data:
 networks:
   data:

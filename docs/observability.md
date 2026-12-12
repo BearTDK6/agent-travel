@@ -119,5 +119,6 @@ services:
       - OBSERVABILITY_ERROR_RATE=0.05
 ```
 
-Chạy `docker compose up --build -d`, kiểm tra `GET /health` rồi
+Chạy `docker compose up --build -d`, kiểm tra `GET /ready` (readiness:
+200 khi DB trả lời, 503 khi không; `GET /health` chỉ là liveness) rồi
 `GET /api/v1/observability` trước khi mở cho người dùng thử.
