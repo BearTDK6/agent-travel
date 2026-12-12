@@ -14,9 +14,9 @@
  *   the same traceId in the `x-trace-id` response header and in every
  *   error body `{code, message, traceId, ...}`, and the access log is
  *   keyed by that same id. No passenger data is needed to find it.
- * - Quota is observed, not enforced: exceeding SEARCH_QUOTA_PER_MIN
- *   raises an alert in the snapshot; searches are never rejected for it
- *   (rate limiting is a separate decision, OTA-049).
+ * - Quota is observed, not enforced here: exceeding
+ *   SEARCH_QUOTA_PER_MIN raises an alert in the snapshot. Enforcement
+ *   is the per-IP rate limit in rate-limit.ts (OTA-049).
  */
 import { randomUUID } from "node:crypto";
 import type { NextFunction, Request, Response } from "express";

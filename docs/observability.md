@@ -56,8 +56,8 @@ chỉ mở trong mạng nội bộ):
   `SOLD_OUT`, `PRICE_CHANGED`, `lost-response`… (xem thêm
   `docs/airdata-adapter.md` cho các mã lỗi của Airdata).
 - `quota`: số lượt tìm trong 60 giây gần nhất so với giới hạn. **Chỉ quan
-  sát, không chặn**: vượt quota chỉ bật cảnh báo, không từ chối tìm kiếm
-  (chống lạm dụng thật sự thuộc OTA-049).
+  sát, không chặn**: vượt quota chỉ bật cảnh báo. Chặn thật sự là giới
+  hạn theo IP của OTA-049 (xem mục dưới).
 - `alerts`: `SLOW_P95` (p95 vượt ngưỡng), `HIGH_ERROR_RATE` (tỉ lệ lỗi
   vượt ngưỡng), `SEARCH_QUOTA_EXCEEDED`. Hai cảnh báo đầu chỉ bật khi
   route đã có ≥ 5 mẫu, để không báo nhiễu lúc mới khởi động.
@@ -74,6 +74,25 @@ Giá trị không hợp lệ (không phải số, ≤ 0, tỉ lệ lỗi ngoài 
 rơi về mặc định. Thống kê giữ trong bộ nhớ của từng tiến trình API
 (tối đa 1000 mẫu/route); restart API là reset — đủ cho staging/demo,
 chưa phải hệ quan sát tập trung (thuộc S2, OTA-039).
+
+## Giới hạn chống lạm dụng theo IP (OTA-049)
+
+`apps/api/src/rate-limit.ts` — cửa sổ cố định trong bộ nhớ tiến trình
+(một instance API; nhiều instance cần kho chung như Redis trước khi
+tin vào con số tuyệt đối):
+
+| Endpoint | Mặc định | Vượt giới hạn |
+| --- | --- | --- |
+| `POST /flight-searches` | 60/phút/IP (`SEARCH_RATE_LIMIT_PER_MIN`) | `429 RATE_LIMITED` + `Retry-After` |
+| `POST /order-lookup/challenges` | 30/15 phút/IP (`LOOKUP_MAX_CHALLENGES_PER_IP`) | Vẫn 202 chung, không gửi OTP |
+| `POST /order-lookup/verify` | 60/15 phút/IP (`LOOKUP_MAX_VERIFIES_PER_IP`) | Vẫn 401 chung như OTP sai |
+
+Đặt biến = `0` để tắt một giới hạn (chỉ load test nội bộ). IP khách
+lấy từ socket, trừ khi `TRUST_PROXY=true` (API chỉ vào được qua
+reverse proxy của mình — compose bật sẵn vì nginx web đứng trước và
+cổng API là loopback) thì lấy phần tử **cuối** của `X-Forwarded-For`
+(phần proxy tự thêm, khách không giả được). API lộ trực tiếp ra ngoài
+mà bật `TRUST_PROXY` thì kẻ tấn công giả header để né giới hạn.
 
 ## Log che dữ liệu nhạy cảm
 

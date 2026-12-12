@@ -71,6 +71,12 @@ import {
   type SupportStaff,
 } from "./support.js";
 import type { SupportAuditAction } from "./store.js";
+import {
+  clientIp,
+  FixedWindowRateLimiter,
+  rateLimitConfigFromEnv,
+  type RateLimitConfig,
+} from "./rate-limit.js";
 
 const QUOTE_TTL_MS = 15 * 60_000;
 /** OTA-018: search-cache lifetime. A search older than this is stale:
@@ -327,8 +333,22 @@ function supportOrderView(o: OrderRecord, assignee: string | null) {
 export function createApp(
   store: Store = new InMemoryStore(),
   sampleSink: SampleSink = createSampleSink(),
-  options: { otpSender?: OtpSender; paymentCapability?: PaymentCapability } = {},
+  options: {
+    otpSender?: OtpSender;
+    paymentCapability?: PaymentCapability;
+    rateLimit?: Partial<RateLimitConfig>;
+  } = {},
 ): Express {
+  // OTA-049: per-IP abuse limits (search quota, OTP bombing/guessing).
+  const rateLimit: RateLimitConfig = { ...rateLimitConfigFromEnv(), ...options.rateLimit };
+  const searchLimiter = new FixedWindowRateLimiter(rateLimit.searchPerMin, 60_000);
+  const lookupChallengeLimiter = new FixedWindowRateLimiter(
+    rateLimit.lookupChallengesPerIp, LOOKUP_WINDOW_MS,
+  );
+  const lookupVerifyLimiter = new FixedWindowRateLimiter(
+    rateLimit.lookupVerifiesPerIp, LOOKUP_WINDOW_MS,
+  );
+  const ipOf = (req: Request): string => clientIp(req, rateLimit.trustProxy);
   // OTA-040: default OTP delivery queues into the store outbox (encrypted
   // in Postgres) for OTA-041 / a real email-SMS provider to send. The OTP
   // is never returned by the API and never logged.
@@ -437,6 +457,17 @@ export function createApp(
   });
 
   app.post("/api/v1/flight-searches", wrap(async (req, res) => {
+    // OTA-049: per-IP search cap, checked before any provider work so
+    // spam cannot burn the provider quota (OTA-027 only alerts).
+    const decision = searchLimiter.hit(ipOf(req));
+    if (!decision.allowed) {
+      res.setHeader("Retry-After", String(decision.retryAfterSeconds));
+      return fail(
+        res, 429, "RATE_LIMITED",
+        "Bạn tìm kiếm quá nhiều lần. Vui lòng chờ một lát rồi thử lại.",
+        "RETRY_LATER", true,
+      );
+    }
     const sessionId = sessionIdOf(req, res);
     const body = req.body as unknown;
     if (!isRecord(body)) return badRequest(res, "Nội dung tìm kiếm không hợp lệ.");
@@ -831,7 +862,10 @@ export function createApp(
       requestKeyHash, sessionId, new Date(now - LOOKUP_WINDOW_MS).toISOString(),
     );
     if (counts.byKey >= LOOKUP_MAX_CHALLENGES_PER_KEY ||
-        counts.bySession >= LOOKUP_MAX_CHALLENGES_PER_SESSION) {
+        counts.bySession >= LOOKUP_MAX_CHALLENGES_PER_SESSION ||
+        // OTA-049: per-IP cap stops OTP bombing across many
+        // orders/contacts with rotated sessions; same decoy answer.
+        !lookupChallengeLimiter.hit(ipOf(req)).allowed) {
       return generic(randomUUID()); // send limit: same answer, nothing sent
     }
     const candidates = await store.findOrdersByLookupCode(code);
@@ -885,6 +919,15 @@ export function createApp(
     }
     const now = Date.now();
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(body.challengeId)) {
+      return fail(
+        res, 401, "LOOKUP_FAILED",
+        "Mã OTP không đúng hoặc đã hết hạn. Vui lòng yêu cầu mã mới.",
+        "REQUEST_NEW_OTP", false,
+      );
+    }
+    // OTA-049: per-IP verify cap; the answer is the same generic 401
+    // as a wrong OTP, so the limit itself reveals nothing.
+    if (!lookupVerifyLimiter.hit(ipOf(req)).allowed) {
       return fail(
         res, 401, "LOOKUP_FAILED",
         "Mã OTP không đúng hoặc đã hết hạn. Vui lòng yêu cầu mã mới.",

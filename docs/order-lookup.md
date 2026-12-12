@@ -24,8 +24,12 @@ Cả hai POST vẫn cần phiên khách + CSRF như mọi POST khác (OTA-007); 
   khớp, nên bước 2 thất bại giống hệt OTP sai.
 - OTP 6 số, hạn 5 phút, tối đa 5 lần thử, dùng 1 lần (tiêu thụ nguyên
   tử trong transaction), gửi lại thì OTP cũ mất hiệu lực. Giới hạn gửi:
-  3 thử thách/15 phút cho cùng mã+liên hệ, 10/15 phút cho cùng phiên —
-  vượt giới hạn vẫn trả 202 chung, chỉ là không gửi nữa.
+  3 thử thách/15 phút cho cùng mã+liên hệ, 10/15 phút cho cùng phiên,
+  và từ OTA-049 thêm 30/15 phút cho cùng IP khách (chống dội OTP qua
+  nhiều đơn/liên hệ bằng cách xoay phiên) — vượt giới hạn vẫn trả 202
+  chung, chỉ là không gửi nữa. Bước thử OTP cũng bị giới hạn
+  60 lần/15 phút/IP, vượt thì vẫn 401 chung như OTP sai (xem
+  `docs/observability.md`).
 - OTP không bao giờ nằm trong phản hồi API hay log; bảng thử thách chỉ
   giữ bản băm HMAC (`OTP_HASH_SECRET`, mặc định `SESSION_SECRET`).
 
