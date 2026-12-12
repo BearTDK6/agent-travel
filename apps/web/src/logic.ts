@@ -1,5 +1,5 @@
 import type { CabinClass } from "@ota/contracts";
-import type { FarePackage, Offer, PassengerCounts, PassengerType } from "./types.js";
+import type { FarePackage, Offer, PassengerCounts, PassengerType, Quote } from "./types.js";
 
 /** OTA-021: the search form never allows more than 9 travellers in total
  *  (the API rejects larger groups with the same limit). */
@@ -196,7 +196,9 @@ export interface PassengerFormInput {
   departureDate: string;
   /** Traveller confirmed the display names shown on the form. */
   namesConfirmed: boolean;
-  acceptedTerms: boolean;
+  /** OTA-034: omit while validating the form before the review screen;
+   *  consent is collected there, bound to the quote version. */
+  acceptedTerms?: boolean;
   /** Injectable for tests; defaults to today (local). */
   today?: string;
 }
@@ -265,7 +267,7 @@ export function validatePassengerForm(input: PassengerFormInput): FieldErrors {
     errors["contact.phone"] = "Số điện thoại liên hệ chưa đúng (9–12 chữ số).";
   if (!input.namesConfirmed)
     errors.namesConfirmed = "Vui lòng xác nhận tên hiển thị của hành khách là đúng như giấy tờ.";
-  if (!input.acceptedTerms)
+  if (input.acceptedTerms === false)
     errors.acceptedTerms = "Vui lòng tick chấp thuận điều khoản và điều kiện vé.";
   return errors;
 }
@@ -276,4 +278,44 @@ export function firstErrorField(errors: FieldErrors, passengerCount: number): st
     order.push(`p${i}.lastName`, `p${i}.firstName`, `p${i}.dateOfBirth`, `p${i}.associatedAdult`);
   order.push("contact.name", "contact.email", "contact.phone", "namesConfirmed", "acceptedTerms");
   return order.find((k) => errors[k]) ?? Object.keys(errors)[0] ?? null;
+}
+
+/** OTA-034 (docs/final-review.md): identity of the exact quote version the
+ *  customer reviewed — quote id, total, service fee, expiry and the terms
+ *  version shown next to the consent tick. Any quote change (a re-quote,
+ *  an accepted price change, a terms update) yields a different key, so a
+ *  consent recorded for the old key no longer counts. */
+export function quoteVersionKey(quote: Quote, termsVersion: string): string {
+  return [quote.quoteId, quote.totalPriceVnd, quote.serviceFeeVnd,
+    quote.expiresAt, termsVersion].join(":");
+}
+/** OTA-034 acceptance: the hold button is usable only while the recorded
+ *  consent matches the current quote version, the quote is ACTIVE and it
+ *  has not expired. `nowMs` is injectable for tests. */
+export function reviewConsentValid(
+  acceptedForKey: string | null, quote: Quote, termsVersion: string,
+  nowMs: number = Date.now(),
+): boolean {
+  return acceptedForKey !== null &&
+    acceptedForKey === quoteVersionKey(quote, termsVersion) &&
+    quote.status === "ACTIVE" &&
+    new Date(quote.expiresAt).getTime() > nowMs;
+}
+export interface PassengerReviewRow {
+  index: number; type: PassengerType;
+  /** Fare for this one passenger before the service fee, from the
+   *  package breakdown the API returned; null when the breakdown has no
+   *  line for the type (the UI then shows the group total only). */
+  fareVnd: number | null;
+}
+/** OTA-034: per-passenger fare rows for the final review, expanded from
+ *  the selected package's priceBreakdown (BE-priced; FE never re-prices).
+ *  Rows follow the passenger list order. */
+export function passengerReviewRows(
+  passengers: { type: PassengerType }[], pkg: FarePackage,
+): PassengerReviewRow[] {
+  const unit = new Map(pkg.priceBreakdown.map((l) => [l.passengerType, l.unitPriceVnd]));
+  return passengers.map((x, index) => ({
+    index, type: x.type, fareVnd: unit.get(x.type) ?? null,
+  }));
 }

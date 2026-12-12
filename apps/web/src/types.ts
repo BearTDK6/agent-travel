@@ -25,6 +25,9 @@ export interface Offer {
    *  filters on it, so the web type keeps it instead of dropping it. */
   cabinClass?: CabinClass;
   farePackages: FarePackage[];
+  /** OTA-034: on quote/order snapshots, the package as priced by the
+   *  quote (after a price change this differs from the search package). */
+  selectedPackage?: FarePackage;
 }
 export interface SearchResult { searchId: string; status: string; offers: Offer[] }
 export interface Quote {

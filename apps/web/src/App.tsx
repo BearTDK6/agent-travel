@@ -8,8 +8,9 @@ import {
 } from "./format.js";
 import {
   CABIN_LABELS, CABIN_OPTIONS, TIME_BUCKETS,
-  comparePackages, displayName, filterAndSortOffers, firstErrorField, passengerTypeList,
-  resultsEmptyState, totalPassengers, validatePassengerForm, validateSearchCriteria,
+  comparePackages, displayName, filterAndSortOffers, firstErrorField, passengerReviewRows,
+  passengerTypeList, quoteVersionKey, resultsEmptyState, reviewConsentValid, totalPassengers,
+  validatePassengerForm, validateSearchCriteria,
   type FieldErrors, type SortMode, type TimeBucket,
 } from "./logic.js";
 import type {
@@ -186,7 +187,8 @@ export default function App() {
             onBack={() => setScreen("search")} onChoose={choosePackage} />
         )}
         {screen === "checkout" && quote && selected && (
-          <CheckoutScreen config={config} quote={quote} offer={selected.offer} pkg={selected.pkg}
+          <CheckoutScreen config={config} quote={quote} offer={selected.offer}
+            pkg={quote.offer?.selectedPackage ?? selected.pkg}
             counts={counts} departureDate={departureDate}
             draft={checkoutDraft} onDraftChange={setCheckoutDraft}
             onBack={() => setScreen("results")} onHeld={goOrder} />
@@ -644,7 +646,9 @@ interface CheckoutDraft {
   passengers: PassengerInput[];
   contact: { name: string; email: string; phone: string };
   namesConfirmed: boolean;
-  accepted: boolean;
+  /** OTA-034: quoteVersionKey the consent tick was given for; a changed
+   *  quote makes it stale and the tick must be given again. */
+  acceptedForQuote: string | null;
 }
 const FIELD_ID: Record<string, string> = {
   "contact.name": "c-name", "contact.email": "c-email", "contact.phone": "c-phone",
@@ -679,7 +683,22 @@ function CheckoutScreen(p: {
     })));
   const [contact, setContact] = useState(restored?.contact ?? { name: "", email: "", phone: "" });
   const [namesConfirmed, setNamesConfirmed] = useState(restored?.namesConfirmed ?? false);
-  const [accepted, setAccepted] = useState(restored?.accepted ?? false);
+  // OTA-034: consent is bound to the exact quote version reviewed. A
+  // draft tick from an earlier quote (back -> pick another package, or an
+  // accepted price change) is dropped, never silently carried over.
+  const currentQuoteKey = quoteVersionKey(p.quote, p.config.termsVersion);
+  const [acceptedForQuote, setAcceptedForQuote] = useState<string | null>(
+    restored?.acceptedForQuote === currentQuoteKey ? restored.acceptedForQuote : null);
+  const [phase, setPhase] = useState<"form" | "review">("form");
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    if (phase !== "review") return;
+    const t = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(t);
+  }, [phase]);
+  const consentValid = reviewConsentValid(acceptedForQuote, p.quote, p.config.termsVersion, nowMs);
+  const quoteExpired = new Date(p.quote.expiresAt).getTime() <= nowMs;
+  const consentStale = acceptedForQuote !== null && acceptedForQuote !== currentQuoteKey;
   const [errors, setErrors] = useState<FieldErrors>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -688,8 +707,8 @@ function CheckoutScreen(p: {
   const createdOrderId = useRef<string | null>(null);
   const { onDraftChange } = p;
   useEffect(() => {
-    onDraftChange({ passengers, contact, namesConfirmed, accepted });
-  }, [passengers, contact, namesConfirmed, accepted, onDraftChange]);
+    onDraftChange({ passengers, contact, namesConfirmed, acceptedForQuote });
+  }, [passengers, contact, namesConfirmed, acceptedForQuote, onDraftChange]);
 
   function clearError(key: string) {
     setErrors((prev) => {
@@ -704,21 +723,39 @@ function CheckoutScreen(p: {
     // Editing a name invalidates the earlier display-name confirmation.
     if (patch.firstName !== undefined || patch.lastName !== undefined) setNamesConfirmed(false);
   }
-  async function hold() {
-    if (submitting) return;
+  function validateForm(): boolean {
     // OTA-033 (TC-13): age is judged at the selected leg's departure
     // date, errors point at the exact field and focus the first one.
+    // OTA-034: consent is collected on the review screen, not here.
     const errs = validatePassengerForm({
       passengers, contact,
       departureDate: p.offer.departureAt.slice(0, 10),
-      namesConfirmed, acceptedTerms: accepted, today: dateInputValue(0),
+      namesConfirmed, today: dateInputValue(0),
     });
     setErrors(errs); setSubmitError(null);
     if (Object.keys(errs).length) {
       const first = firstErrorField(errs, passengers.length);
       if (first) document.getElementById(fieldId(first))?.focus();
+      return false;
+    }
+    return true;
+  }
+  function goReview() {
+    if (!validateForm()) return;
+    setNowMs(Date.now());
+    setPhase("review"); window.scrollTo({ top: 0 });
+  }
+  async function hold() {
+    if (submitting) return;
+    // OTA-034 acceptance: never create the order unless the consent on
+    // record matches the current quote version and the quote is live.
+    if (!reviewConsentValid(acceptedForQuote, p.quote, p.config.termsVersion)) {
+      setSubmitError(quoteExpired
+        ? "Báo giá đã hết hạn giữ giá. Vui lòng quay lại chọn chuyến để nhận báo giá mới."
+        : "Báo giá đã thay đổi kể từ lần xác nhận trước. Vui lòng rà soát lại và tick đồng ý cho báo giá hiện tại.");
       return;
     }
+    if (!validateForm()) { setPhase("form"); return; }
     setSubmitting(true);
     try {
       let orderId = createdOrderId.current;
@@ -756,6 +793,138 @@ function CheckoutScreen(p: {
     const name = displayName(x.lastName, x.firstName);
     return `${PASSENGER_LABEL[x.type]} ${counters[x.type]}${name ? ` — ${name}` : ""}`;
   };
+
+  // OTA-034: final review — per-passenger totals, package conditions,
+  // flight/quote times and the consent tick bound to this quote version.
+  const summaryCard = (
+      <aside className="card summary-card">
+        <h2>Tóm tắt chuyến bay</h2>
+        <OfferSummary offer={p.offer} />
+        <p><strong>Gói {p.pkg.name}</strong> · Hạng {p.pkg.bookingClass}<br />
+          Xách tay {p.pkg.cabinBaggageKg}kg · Ký gửi {p.pkg.baggageKg > 0 ? `${p.pkg.baggageKg}kg` : "không gồm"}<br />
+          {p.pkg.conditions.refundable ? "Hoàn vé được" : "Không hoàn vé"} · {p.pkg.conditions.changeable ? "Đổi lịch được" : "Không đổi lịch"}
+          {p.pkg.conditions.description && <><br /><span className="muted">{p.pkg.conditions.description}</span></>}
+        </p>
+        {p.pkg.priceBreakdown?.length > 0 && (
+          <ul className="breakdown">
+            {p.pkg.priceBreakdown.map((line) => (
+              <li key={line.passengerType}>
+                {PASSENGER_LABEL[line.passengerType] ?? line.passengerType} × {line.count}: {formatVnd(line.totalVnd)}
+              </li>
+            ))}
+          </ul>
+        )}
+        {p.config.serviceFeeDisplay === "separate" && p.quote.serviceFeeVnd > 0 && (
+          <p className="fee-line">Trong đó phí dịch vụ: {formatVnd(p.quote.serviceFeeVnd)}</p>
+        )}
+        <p className="total-line">
+          <span>Tổng cho {totalPassengers(p.counts)} khách</span>
+          <strong>{formatVnd(p.quote.totalPriceVnd)}</strong>
+        </p>
+        <p className="muted">Báo giá giữ tới {formatDateTimeVi(p.quote.expiresAt)}.</p>
+        {phase === "form" ? (
+          <>
+            <p className="muted">Bước tiếp theo là màn rà soát cuối: kiểm tra tổng theo từng khách,
+              điều kiện gói và tick đồng ý trước khi tạo đơn giữ chỗ.</p>
+            <button type="button" className="btn primary big" disabled={submitting} onClick={goReview}>
+              Rà soát trước khi giữ chỗ
+            </button>
+            <button type="button" className="btn ghost" disabled={submitting} onClick={p.onBack}>
+              Quay lại chọn chuyến
+            </button>
+          </>
+        ) : (
+          <>
+            {consentStale && (
+              <p className="alert warn" role="alert">Báo giá đã thay đổi kể từ lần xác nhận trước —
+                xác nhận cũ không còn hiệu lực. Vui lòng rà soát lại và tick đồng ý cho báo giá hiện tại.</p>
+            )}
+            {quoteExpired && (
+              <p className="alert error" role="alert">Báo giá đã hết hạn giữ giá lúc {formatDateTimeVi(p.quote.expiresAt)}.
+                Vui lòng quay lại chọn chuyến để nhận báo giá mới.</p>
+            )}
+            <label className="terms">
+              <input id="terms-accepted" type="checkbox" disabled={quoteExpired}
+                checked={acceptedForQuote === currentQuoteKey}
+                onChange={(e) => setAcceptedForQuote(e.target.checked ? currentQuoteKey : null)} />
+              <span>Tôi đã đọc và chấp thuận điều khoản đặt vé (phiên bản {p.config.termsVersion}) cùng điều kiện của gói cước đã chọn,
+                với tổng {formatVnd(p.quote.totalPriceVnd)} cho {totalPassengers(p.counts)} khách như rà soát ở trên.
+                Đây là bản demo dữ liệu giả lập, không phát sinh đặt vé thật.</span>
+            </label>
+            {submitError && <p className="alert error" role="alert">{submitError}</p>}
+            <button type="button" className="btn primary big"
+              disabled={submitting || !consentValid} onClick={hold}>
+              {submitting ? "Đang gửi yêu cầu giữ chỗ…" : "Giữ chỗ ngay"}
+            </button>
+            {!consentValid && !quoteExpired && (
+              <p className="muted">Tick đồng ý ở trên để bật nút giữ chỗ.</p>
+            )}
+            <button type="button" className="btn ghost" disabled={submitting}
+              onClick={() => setPhase("form")}>
+              Quay lại sửa thông tin
+            </button>
+            <button type="button" className="btn ghost" disabled={submitting} onClick={p.onBack}>
+              Quay lại chọn chuyến
+            </button>
+          </>
+        )}
+      </aside>
+  );
+  if (phase === "review") {
+    const rows = passengerReviewRows(passengers, p.pkg);
+    const remainSec = Math.max(0, Math.floor((new Date(p.quote.expiresAt).getTime() - nowMs) / 1000));
+    return (
+      <section className="checkout-grid">
+        <div className="card">
+          <h2>Rà soát cuối trước khi giữ chỗ</h2>
+          <p className="muted">Kiểm tra kỹ chuyến bay, hành khách và tổng tiền. Đơn chỉ được tạo
+            khi bạn tick đồng ý cho đúng báo giá này; nếu báo giá thay đổi, xác nhận cũ mất hiệu lực.</p>
+          <OfferSummary offer={p.offer} />
+          <p>Khởi hành: <strong>{formatDateTimeVi(p.offer.departureAt)}</strong> ({p.offer.origin}) ·
+            Đến: <strong>{formatDateTimeVi(p.offer.arrivalAt)}</strong> ({p.offer.destination}) ·
+            Thời lượng {formatDuration(p.offer.durationMinutes)} ·
+            {p.offer.stops === 0 ? " Bay thẳng" : ` ${p.offer.stops} điểm dừng`}</p>
+          <p><strong>Gói {p.pkg.name}</strong> · Hạng {p.pkg.bookingClass} ·
+            Xách tay {p.pkg.cabinBaggageKg}kg · Ký gửi {p.pkg.baggageKg > 0 ? `${p.pkg.baggageKg}kg` : "không gồm"} ·
+            {p.pkg.conditions.refundable ? " Hoàn vé được" : " Không hoàn vé"} ·
+            {p.pkg.conditions.changeable ? " Đổi lịch được" : " Không đổi lịch"}
+            {p.pkg.conditions.description && <><br /><span className="muted">{p.pkg.conditions.description}</span></>}
+          </p>
+          <div className="compare">
+            <table className="compare-table">
+              <caption>Tổng theo từng hành khách (giá vé trước phí dịch vụ)</caption>
+              <thead><tr><th scope="col">Hành khách</th><th scope="col">Loại</th><th scope="col">Giá vé</th></tr></thead>
+              <tbody>
+                {rows.map((r) => (
+                  <tr key={r.index}>
+                    <th scope="row">{labelOf(r.index)}
+                      {passengers[r.index].type === "INF" &&
+                        passengers[r.index].associatedAdultIndex !== null &&
+                        passengers[r.index].associatedAdultIndex !== undefined &&
+                        <small> · đi cùng {labelOf(passengers[r.index].associatedAdultIndex as number)}</small>}
+                    </th>
+                    <td>{PASSENGER_LABEL[r.type]}</td>
+                    <td>{r.fareVnd === null ? "—" : formatVnd(r.fareVnd)}</td>
+                  </tr>
+                ))}
+                {p.config.serviceFeeDisplay === "separate" && p.quote.serviceFeeVnd > 0 && (
+                  <tr><th scope="row">Phí dịch vụ</th><td /><td>{formatVnd(p.quote.serviceFeeVnd)}</td></tr>
+                )}
+                <tr><th scope="row">Tổng cho {totalPassengers(p.counts)} khách</th><td />
+                  <td><strong>{formatVnd(p.quote.totalPriceVnd)}</strong></td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p>Liên hệ nhận thông tin đơn: <strong>{contact.name.trim()}</strong> · {contact.email.trim()} · {contact.phone.trim()}</p>
+          <p className="muted" aria-live="polite">Báo giá giữ tới {formatDateTimeVi(p.quote.expiresAt)}
+            {quoteExpired ? " (đã hết hạn)" :
+              ` (còn ${Math.floor(remainSec / 60)} phút ${String(remainSec % 60).padStart(2, "0")} giây)`}.
+            Điều khoản phiên bản {p.config.termsVersion}.</p>
+        </div>
+        {summaryCard}
+      </section>
+    );
+  }
   return (
     <section className="checkout-grid">
       <div>
@@ -860,47 +1029,7 @@ function CheckoutScreen(p: {
           </div>
         </div>
       </div>
-      <aside className="card summary-card">
-        <h2>Tóm tắt chuyến bay</h2>
-        <OfferSummary offer={p.offer} />
-        <p><strong>Gói {p.pkg.name}</strong> · Hạng {p.pkg.bookingClass}<br />
-          Xách tay {p.pkg.cabinBaggageKg}kg · Ký gửi {p.pkg.baggageKg > 0 ? `${p.pkg.baggageKg}kg` : "không gồm"}<br />
-          {p.pkg.conditions.refundable ? "Hoàn vé được" : "Không hoàn vé"} · {p.pkg.conditions.changeable ? "Đổi lịch được" : "Không đổi lịch"}
-          {p.pkg.conditions.description && <><br /><span className="muted">{p.pkg.conditions.description}</span></>}
-        </p>
-        {p.pkg.priceBreakdown?.length > 0 && (
-          <ul className="breakdown">
-            {p.pkg.priceBreakdown.map((line) => (
-              <li key={line.passengerType}>
-                {PASSENGER_LABEL[line.passengerType] ?? line.passengerType} × {line.count}: {formatVnd(line.totalVnd)}
-              </li>
-            ))}
-          </ul>
-        )}
-        {p.config.serviceFeeDisplay === "separate" && p.quote.serviceFeeVnd > 0 && (
-          <p className="fee-line">Trong đó phí dịch vụ: {formatVnd(p.quote.serviceFeeVnd)}</p>
-        )}
-        <p className="total-line">
-          <span>Tổng cho {totalPassengers(p.counts)} khách</span>
-          <strong>{formatVnd(p.quote.totalPriceVnd)}</strong>
-        </p>
-        <p className="muted">Báo giá giữ tới {formatDateTimeVi(p.quote.expiresAt)}.</p>
-        <label className="terms">
-          <input id="terms-accepted" type="checkbox" checked={accepted}
-            aria-invalid={!!errors.acceptedTerms}
-            aria-describedby={errors.acceptedTerms ? "err-acceptedTerms" : undefined}
-            onChange={(e) => { setAccepted(e.target.checked); clearError("acceptedTerms"); }} />
-          <span>Tôi đã đọc và chấp thuận điều khoản đặt vé (phiên bản {p.config.termsVersion}) cùng điều kiện của gói cước đã chọn.
-            Đây là bản demo dữ liệu giả lập, không phát sinh đặt vé thật.</span>
-        </label>
-        <FieldError id="err-acceptedTerms" message={errors.acceptedTerms} />
-        <button type="button" className="btn primary big" disabled={submitting} onClick={hold}>
-          {submitting ? "Đang gửi yêu cầu giữ chỗ…" : "Giữ chỗ ngay"}
-        </button>
-        <button type="button" className="btn ghost" disabled={submitting} onClick={p.onBack}>
-          Quay lại chọn chuyến
-        </button>
-      </aside>
+      {summaryCard}
     </section>
   );
 }

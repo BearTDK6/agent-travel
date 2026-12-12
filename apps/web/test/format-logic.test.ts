@@ -3,11 +3,12 @@ import { dateInputValue, dayOffset, formatDateVi, formatDuration, formatVnd } fr
 import {
   CABIN_LABELS, MAX_PASSENGERS, ageWarning, bucketOf, comparePackages, displayName,
   filterAndSortOffers, firstErrorField, isValidPair, pairAfterOutboundChange, pairTotalVnd,
-  passengerTypeList, resultsEmptyState, validatePair, validatePassengerForm,
+  passengerReviewRows, passengerTypeList, quoteVersionKey, resultsEmptyState,
+  reviewConsentValid, validatePair, validatePassengerForm,
   validateSearchCriteria,
   type PairSelection, type SelectedLeg,
 } from "../src/logic.js";
-import type { Offer } from "../src/types.js";
+import type { FarePackage, Offer, Quote } from "../src/types.js";
 
 function offer(partial: Partial<Offer>): Offer {
   return {
@@ -317,5 +318,53 @@ describe("OTA-033 passenger form (TC-13/TC-14)", () => {
         dateOfBirth: "2025-07-01", associatedAdultIndex: 0 },
     ] });
     expect(twoInfants["p4.associatedAdult"]).toBeTruthy();
+  });
+});
+
+describe("OTA-034 final review consent", () => {
+  const quote: Quote = {
+    quoteId: "q1", status: "ACTIVE", totalPriceVnd: 1_500_000, serviceFeeVnd: 50_000,
+    expiresAt: "2026-12-12T09:15:00.000Z",
+  };
+  const now = new Date("2026-12-12T09:00:00.000Z").getTime();
+  it("consent is valid only for the exact quote version reviewed", () => {
+    const key = quoteVersionKey(quote, "2026-12-10");
+    expect(reviewConsentValid(key, quote, "2026-12-10", now)).toBe(true);
+    expect(reviewConsentValid(null, quote, "2026-12-10", now)).toBe(false);
+    // A changed quote (new id / new total / new expiry) voids the old tick.
+    expect(reviewConsentValid(key, { ...quote, quoteId: "q2" }, "2026-12-10", now)).toBe(false);
+    expect(reviewConsentValid(key, { ...quote, totalPriceVnd: 1_620_000 }, "2026-12-10", now)).toBe(false);
+    expect(reviewConsentValid(key, { ...quote, serviceFeeVnd: 60_000 }, "2026-12-10", now)).toBe(false);
+    expect(reviewConsentValid(key,
+      { ...quote, expiresAt: "2026-12-12T09:30:00.000Z" }, "2026-12-10", now)).toBe(false);
+    // A terms-version change voids it too.
+    expect(reviewConsentValid(key, quote, "2027-01-01", now)).toBe(false);
+  });
+  it("expired or non-ACTIVE quotes never accept consent", () => {
+    const key = quoteVersionKey(quote, "2026-12-10");
+    const after = new Date("2026-12-12T09:15:00.000Z").getTime();
+    expect(reviewConsentValid(key, quote, "2026-12-10", after)).toBe(false);
+    expect(reviewConsentValid(key, { ...quote, status: "PRICE_CHANGED" }, "2026-12-10", now))
+      .toBe(false);
+  });
+  it("per-passenger rows expand the BE breakdown in passenger order", () => {
+    const pkg: FarePackage = {
+      packageId: "p1", name: "Eco", bookingClass: "Y", baggageKg: 0, cabinBaggageKg: 7,
+      totalPriceVnd: 2_675_000, serviceFeeVnd: 100_000,
+      priceBreakdown: [
+        { passengerType: "ADT", count: 2, unitPriceVnd: 990_000, totalVnd: 1_980_000 },
+        { passengerType: "CHD", count: 1, unitPriceVnd: 495_000, totalVnd: 495_000 },
+        { passengerType: "INF", count: 1, unitPriceVnd: 100_000, totalVnd: 100_000 },
+      ],
+      conditions: { refundable: false, changeable: true },
+    };
+    const rows = passengerReviewRows(
+      [{ type: "ADT" }, { type: "ADT" }, { type: "CHD" }, { type: "INF" }], pkg);
+    expect(rows.map((r) => r.fareVnd)).toEqual([990_000, 990_000, 495_000, 100_000]);
+    expect(rows.reduce((sum, r) => sum + (r.fareVnd ?? 0), 0) + pkg.serviceFeeVnd)
+      .toBe(pkg.totalPriceVnd);
+    // Missing breakdown line -> null fare, never an invented price.
+    expect(passengerReviewRows([{ type: "CHD" }],
+      { ...pkg, priceBreakdown: [] })[0].fareVnd).toBeNull();
   });
 });
