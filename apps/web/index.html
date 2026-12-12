@@ -3,6 +3,13 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <!-- OTA-070: generic service description only — the brand itself
+         comes from SystemConfig at runtime, so no brand is asserted
+         here. Robots starts indexable for the public landing; JS
+         flips it to noindex on private hash screens (order, lookup,
+         support). No canonical/sitemap until a real domain exists. -->
+    <meta name="description" content="Tìm và đặt vé máy bay nội địa Việt Nam: so sánh chuyến bay và gói cước, giữ chỗ, thanh toán và nhận vé điện tử." />
+    <meta name="robots" content="index, follow" />
     <title>Muse Travel — Vé máy bay nội địa</title>
   </head>
   <body>

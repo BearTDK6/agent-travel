@@ -110,6 +110,11 @@ import {
   verifyItineraryToken,
 } from "./itinerary.js";
 import { assertPiiKeyConfigured } from "./pii.js";
+import {
+  AnalyticsCounters,
+  analyticsRateLimitFromEnv,
+  validateAnalyticsEvent,
+} from "./analytics.js";
 import type { ItineraryRecord } from "./store.js";
 
 const QUOTE_TTL_MS = 15 * 60_000;
@@ -627,6 +632,9 @@ export function createApp(
     /** OTA-056: injectable fake provider for tests (scenarios). */
     ticketingProvider?: TicketingProvider;
     rateLimit?: Partial<RateLimitConfig>;
+    /** OTA-070: injectable for tests; default reads
+     *  ANALYTICS_RATE_LIMIT_PER_MIN (per-IP funnel-event cap). */
+    analyticsRateLimitPerMin?: number;
   } = {},
 ): Express {
   // OTA-053: fake payment gateway is opt-in only and refused in
@@ -678,6 +686,13 @@ export function createApp(
     rateLimit.lookupVerifiesPerIp, LOOKUP_WINDOW_MS,
   );
   const ipOf = (req: Request): string => clientIp(req, rateLimit.trustProxy);
+  // OTA-070: anonymous funnel counters (in-memory aggregates, see
+  // analytics.ts) + their own per-IP cap so counter spam cannot
+  // ride the search quota.
+  const analyticsCounters = new AnalyticsCounters();
+  const analyticsLimiter = new FixedWindowRateLimiter(
+    options.analyticsRateLimitPerMin ?? analyticsRateLimitFromEnv(), 60_000,
+  );
   // OTA-040: default OTP delivery queues into the store outbox (encrypted
   // in Postgres) for OTA-041 / a real email-SMS provider to send. The OTP
   // is never returned by the API and never logged.
@@ -722,6 +737,14 @@ export function createApp(
     // /payment-gateway/ is exempt, and with the gateway disabled the
     // handler still answers the plain 404.
     if (req.url === "/payment-gateway/ipn" || req.url.startsWith("/payment-gateway/ipn?")) {
+      return next();
+    }
+    // OTA-070: the anonymous funnel-event beacon carries no cookie
+    // and acts on no session/order — it only increments aggregate
+    // counters behind a strict allowlist + per-IP rate limit, so
+    // CSRF (a cookie attack) does not apply. Exact path only; the
+    // staff-only funnel read below is a GET and needs no exemption.
+    if (req.url === "/analytics/events" || req.url.startsWith("/analytics/events?")) {
       return next();
     }
     const sessionId = existingSessionId(req);
@@ -1550,6 +1573,44 @@ export function createApp(
     paymentGatewayEnabled: paymentGatewayEnabled(),
     ticketingEnabled: ticketingMode === "fake",
   });
+
+  // OTA-070 (#71): anonymous first-party funnel analytics.
+  // POST is unauthenticated by design (no cookie, no session, no
+  // identifier in the payload) but fenced three ways: per-IP rate
+  // limit, a tiny body cap, and the strict allowlist validator —
+  // any extra field (id/PII/money/URL) rejects the event. The body
+  // is never logged. The dashboard read is staff-only (same bearer
+  // auth as the support console): aggregate counts are not public,
+  // unlike the OTA-027 observability snapshot.
+  app.post("/api/v1/analytics/events", wrap(async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("X-Robots-Tag", "noindex, nofollow, noarchive");
+    const decision = analyticsLimiter.hit(ipOf(req));
+    if (!decision.allowed) {
+      res.setHeader("Retry-After", String(decision.retryAfterSeconds));
+      return fail(
+        res, 429, "RATE_LIMITED",
+        "Quá nhiều sự kiện thống kê. Vui lòng chờ một lát rồi thử lại.",
+        "RETRY_LATER", true,
+      );
+    }
+    const contentLength = Number(req.header("content-length") ?? 0);
+    if (Number.isFinite(contentLength) && contentLength > 2048) {
+      return fail(res, 413, "PAYLOAD_TOO_LARGE", "Sự kiện thống kê quá lớn.", "NONE", false);
+    }
+    const event = validateAnalyticsEvent(req.body);
+    if (!event) return badRequest(res, "Sự kiện thống kê không hợp lệ.");
+    analyticsCounters.record(event);
+    res.status(202).json({ accepted: true });
+  }));
+
+  app.get("/api/v1/analytics/funnel", wrap(async (req, res) => {
+    const staff = await requireSupport(req, res);
+    if (!staff) return;
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("X-Robots-Tag", "noindex, nofollow, noarchive");
+    res.json(analyticsCounters.snapshot());
+  }));
 
   app.get("/api/v1/support/orders", wrap(async (req, res) => {
     const staff = await requireSupport(req, res);

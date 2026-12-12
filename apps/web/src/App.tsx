@@ -36,6 +36,9 @@ class SupportChunkBoundary extends Component<
 }
 import { ApiError, api, newIdempotencyKey, searchFlights, serverNowMs } from "./api.js";
 import {
+  applyRobotsMeta, funnelAnalytics, leadDaysBand, passengerBand,
+} from "./analytics.js";
+import {
   PASSENGER_LABEL, dateInputValue, dayOffset, formatDateTimeVi, formatDateVi,
   formatDuration, formatTime, formatVnd,
 } from "./format.js";
@@ -138,14 +141,25 @@ export default function App() {
 
   useEffect(() => {
     const onHash = () => {
+      // OTA-070: private hash screens (order/lookup/support) are
+      // noindex; the public search landing stays indexable.
+      applyRobotsMeta(window.location.hash);
       const id = orderIdFromHash();
       if (id) { setOrderId(id); setScreen("order"); }
       else if (isLookupHash()) setScreen("lookup");
       else if (isSupportHash()) setScreen("support");
     };
+    onHash();
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
+
+  // OTA-070: screen changes that set the hash synchronously (goOrder
+  // & friends) update robots meta immediately, without waiting for
+  // the hashchange event.
+  useEffect(() => {
+    applyRobotsMeta(window.location.hash);
+  }, [screen]);
 
   const goOrder = useCallback((id: string) => {
     window.location.hash = `/don-hang/${encodeURIComponent(id)}`;
@@ -181,6 +195,15 @@ export default function App() {
         origin: origin.code, destination: destination.code, departureDate, passengers: counts, scenario,
         cabinClass, directOnly,
       });
+      // OTA-070: anonymous funnel step — outcome + coarse bands
+      // only, never the route, date, or any id.
+      funnelAnalytics.track({
+        event: "search_completed",
+        outcome: res.offers.length > 0 ? "results" : "no_results",
+        cabin: cabinClass,
+        passengerBand: passengerBand(totalPassengers(counts)),
+        leadDaysBand: leadDaysBand(departureDate),
+      });
       setResult(res); setScreen("results"); window.scrollTo({ top: 0 });
     } catch (e) {
       setSearchError(e instanceof Error ? e.message : "Tìm chuyến thất bại. Vui lòng thử lại.");
@@ -190,8 +213,23 @@ export default function App() {
   async function choosePackage(offer: Offer, pkg: FarePackage) {
     if (!result || quoteBusy) return;
     setQuoteBusy(pkg.packageId); setSearchError(null);
+    // OTA-070: selection counts even if quoting then fails (sold
+    // out) — that drop is exactly what the funnel should show.
+    funnelAnalytics.track({
+      event: "offer_selected", outcome: "selected",
+      cabin: offer.cabinClass,
+      passengerBand: passengerBand(totalPassengers(counts)),
+      leadDaysBand: leadDaysBand(departureDate),
+    });
     try {
       const q = await api.createQuote({ searchId: result.searchId, offerId: offer.offerId, packageId: pkg.packageId });
+      funnelAnalytics.track({
+        event: "quote_created",
+        outcome: q.status === "PRICE_CHANGED" ? "price_changed" : "active",
+        cabin: offer.cabinClass,
+        passengerBand: passengerBand(totalPassengers(counts)),
+        leadDaysBand: leadDaysBand(departureDate),
+      });
       setSelected({ offer: q.offer ?? offer, pkg });
       if (q.status === "PRICE_CHANGED") setPriceChange(q);
       else { setQuote(q); setScreen("checkout"); window.scrollTo({ top: 0 }); }
@@ -952,6 +990,10 @@ function CheckoutScreen(p: {
       }
       try { await api.bookOrder(orderId, bookKey.current); }
       catch { /* mất phản hồi khi book: sang màn đơn theo dõi trạng thái, không gửi lại */ }
+      // OTA-070: hold_created itself is emitted by the order screen
+      // when HELD is actually observed; this flag only lets that
+      // first observation count (a reload never sets it).
+      funnelAnalytics.markHoldSubmitted();
       p.onHeld(orderId);
     } catch (e) {
       setSubmitError(e instanceof Error ? e.message : "Không tạo được đơn giữ chỗ. Vui lòng thử lại.");
@@ -1250,14 +1292,23 @@ function PaymentBox(p: { config: SystemConfig; order: Order }) {
     parsePaymentReturnHint(window.location.hash) ||
     parsePaymentReturnHint(window.location.search));
 
+  // OTA-070: previous payment status observed in this page session,
+  // so payment_completed fires only on an observed transition into
+  // PAID — a first read already PAID (reload) counts nothing.
+  const prevPaymentStatus = useRef<string | null>(null);
   const applyStatus = useCallback((next: PaymentStatusResponse) => {
+    funnelAnalytics.observePaymentStatus(prevPaymentStatus.current, next.status, {
+      cabin: order.offer?.cabinClass,
+      passengerBand: passengerBand(order.passengers?.length ?? 0),
+    });
+    prevPaymentStatus.current = next.status;
     setStatus(next);
     setNowMs(serverNowMs());
     if (next.status && PAYMENT_TERMINAL.includes(next.status)) {
       setWaiting(false);
       setPollUntil(null);
     }
-  }, []);
+  }, [order.offer?.cabinClass, order.passengers?.length]);
 
   // Mount: one status read (lost-tab recovery — an OPEN session
   // shows again with its countdown). A return hint, or a live OPEN
@@ -1592,6 +1643,11 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
   const [error, setError] = useState<string | null>(null);
   const [pollRound, setPollRound] = useState(0);
   const [polling, setPolling] = useState(true);
+  // OTA-070: previous order status observed in this page session —
+  // hold_created/ticket_issued fire only on observed transitions
+  // (plus the checkout-submitted flag), so reloading a HELD or
+  // TICKETED order page never recounts a milestone.
+  const prevOrderStatus = useRef<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -1605,6 +1661,11 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
       try {
         const o = await api.getOrder(p.orderId);
         if (cancelled) return;
+        funnelAnalytics.observeOrderStatus(prevOrderStatus.current, o.status, {
+          cabin: o.offer?.cabinClass,
+          passengerBand: passengerBand(o.passengers?.length ?? 0),
+        });
+        prevOrderStatus.current = o.status;
         setOrder(o); setError(null);
         if ((orderTrackingView(o).shouldPoll ||
             confirmationView(o.confirmation)?.shouldPoll) &&

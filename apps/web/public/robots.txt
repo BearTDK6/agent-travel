@@ -1,0 +1,8 @@
+# OTA-070: the public landing is indexable; the API and health
+# endpoint are not content and must never be indexed. Private
+# screens live in hash routes (never sent to crawlers) and carry a
+# dynamic noindex meta; /api/ also sends X-Robots-Tag via nginx.
+# No Sitemap line until a real production domain exists.
+User-agent: *
+Disallow: /api/
+Disallow: /health
