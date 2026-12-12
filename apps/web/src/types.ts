@@ -138,8 +138,74 @@ export interface LookupOrderView {
 
 /** OTA-047: support console wire types (mirror the OTA-042 masked view
  *  in docs/support-console.md). Everything here is already masked by
- *  the API; `actions` only ever contains claim/note/sync/release. */
-export type SupportAction = "claim" | "note" | "sync" | "release";
+ *  the API.
+ *
+ *  OTA-060: `operations` is derived by the SERVER (queues, discrepancy
+ *  reasons, collected/refunded amounts, ticketing state, masked
+ *  documents); the FE renders it and the `actions` the server offers
+ *  — record-refund / issue-ticket / reconcile-ticketing appear only
+ *  while the matching fake mode is enabled and the order is eligible,
+ *  and the transaction/attempt id rides along only with its action.
+ *  No gateway reference, redirect URL, raw refund evidence or full
+ *  document number ever reaches this type. */
+export type SupportAction =
+  | "claim" | "note" | "sync" | "release"
+  | "record-refund" | "issue-ticket" | "reconcile-ticketing";
+export type SupportQueue = "paid-not-ticketed" | "discrepancy";
+export type SupportDiscrepancyReason =
+  | "LATE_PAID" | "PARTIAL_REFUND" | "PRICE_MISMATCH"
+  | "SCHEDULE_CHANGED" | "PAYMENT_BLOCKED" | "TICKETING_UNKNOWN"
+  | "TICKETING_FAILED" | "PAID_NOT_TICKETABLE" | "DUPLICATE_PAYMENT"
+  | "REFUNDED_AFTER_TICKETING";
+export interface SupportOperations {
+  queues: SupportQueue[];
+  discrepancyReasons: SupportDiscrepancyReason[];
+  payment: {
+    state: "none" | "open" | "expired" | "failed"
+      | "paid" | "late-paid" | "partially-refunded" | "refunded";
+    paidAmountVnd: number;
+    refundedTotalVnd: number;
+    refundableVnd: number;
+    resultAt: string | null;
+    /** Only with the record-refund action. */
+    paymentTransactionId?: string;
+  };
+  ticketing: {
+    state: "not-started" | "issuing" | "unknown" | "failed" | "ticketed";
+    documents: TicketDocumentSummary[];
+    /** Only with the reconcile-ticketing action. */
+    attemptId?: string;
+    /** Only with the issue-ticket action. */
+    paymentTransactionId?: string;
+  };
+}
+export type SupportRefundReason =
+  | "LATE_PAYMENT" | "CUSTOMER_REQUEST" | "DUPLICATE_PAYMENT"
+  | "SERVICE_FAILURE" | "OTHER";
+/** OTA-055 refund recording response (recordedOnly: no money moves).
+ *  The refund echo carries the evidenceRef staff just typed; the
+ *  console never renders it back. */
+export interface SupportRefundResponse {
+  refund: {
+    refundId: string; paymentTransactionId: string; orderId: string;
+    amountVnd: number; currency: "VND"; reason: SupportRefundReason;
+    recordedBy: string; createdAt: string;
+  };
+  duplicate: boolean;
+  transactionStatus: PaymentTransactionStatus;
+  refundedTotalVnd: number;
+  recordedOnly: true;
+}
+/** OTA-056 fake-ticketing response; documents masked ***last4. */
+export interface SupportTicketingResponse {
+  attemptId: string; orderId: string; paymentTransactionId: string;
+  status: "ISSUING" | "UNKNOWN" | "TICKETED" | "FAILED";
+  provider: "fake";
+  documents: TicketDocumentSummary[];
+  duplicate: boolean;
+  nextAction: "NONE" | "RECONCILE" | "RETRY_WITH_NEW_KEY";
+  createdAt: string; updatedAt: string;
+}
 export interface SupportOrder {
   orderId: string; orderCode: string; status: string;
   route: { origin: string; destination: string };
@@ -160,6 +226,8 @@ export interface SupportOrder {
   priceDeltaVnd: number | null;
   assignee: string | null;
   createdAt: string; supportEscalatedAt: string | null;
+  /** OTA-060: server-derived operations state (API always sends it). */
+  operations: SupportOperations;
   actions: string[];
 }
 export interface SupportNote {

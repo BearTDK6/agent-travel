@@ -3,7 +3,8 @@ import type {
   FarePackage, Offer, OrderConfirmationStage, OrderConfirmationSummary,
   PassengerCounts, PassengerType,
   PaymentStatusResponse, PaymentStatusSummary, Quote,
-  SupportAction, SupportOrder, SupportOrderDetail,
+  SupportAction, SupportOrder, SupportOrderDetail, SupportQueue,
+  SupportRefundReason,
 } from "./types.js";
 
 /** OTA-021: the search form never allows more than 9 travellers in total
@@ -510,19 +511,31 @@ export function maskLookupContactInput(contact: string): string {
 
 /** OTA-047: internal support console (FE over the OTA-042 API,
  *  docs/support-console.md). The staff token lives only in component
- *  memory — never localStorage/sessionStorage/cookie/URL — and the
- *  console deliberately has NO money/ticket/re-book action: even if a
- *  future API payload listed one, allowedSupportActions drops it, so
- *  the UI can never render a collect-payment or issue-ticket button. */
-export const SUPPORT_ACTIONS: SupportAction[] = ["claim", "note", "sync", "release"];
+ *  memory — never localStorage/sessionStorage/cookie/URL.
+ *
+ *  OTA-060: the console renders ONLY the actions the server offers.
+ *  record-refund (evidence recording, no money moves) and
+ *  issue-ticket / reconcile-ticketing (fake provider) join the
+ *  allowlist, but the server only lists them while the matching fake
+ *  mode is enabled and the order is eligible — and allowedSupportActions
+ *  still drops anything else (pay, collect, book, real refund…), so a
+ *  hostile/buggy payload can never surface a collect-payment or
+ *  re-book button. */
+export const SUPPORT_ACTIONS: SupportAction[] = [
+  "claim", "note", "sync", "release",
+  "record-refund", "issue-ticket", "reconcile-ticketing",
+];
 export const SUPPORT_ACTION_LABELS: Record<SupportAction, string> = {
   claim: "Nhận việc",
   note: "Ghi chú",
   sync: "Đồng bộ với hãng",
   release: "Trả việc",
+  "record-refund": "Ghi nhận hoàn tiền",
+  "issue-ticket": "Xuất vé giả",
+  "reconcile-ticketing": "Đối soát xuất vé",
 };
-/** Keep only the four support actions, in canonical order, de-duped.
- *  Anything else (pay, book, ticket, refund…) is dropped, never shown. */
+/** Keep only the allowlisted support actions, in canonical order,
+ *  de-duped. Anything else is dropped, never shown. */
 export function allowedSupportActions(actions: string[] | undefined): SupportAction[] {
   const present = new Set(actions ?? []);
   return SUPPORT_ACTIONS.filter((a) => present.has(a));
@@ -551,25 +564,38 @@ export interface SupportFilters {
   assignee: "" | "me" | "unassigned";
   createdFrom: string; // YYYY-MM-DD or ""
   createdTo: string; // YYYY-MM-DD or ""
+  /** OTA-060 operations queue; "" = every case. */
+  queue: "" | SupportQueue;
 }
 /** Default queue: unassigned cases — the API requires ≥1 criterion, so
  *  the console never fires an unfiltered search. */
 export const DEFAULT_SUPPORT_FILTERS: SupportFilters = {
   code: "", status: "", assignee: "unassigned", createdFrom: "", createdTo: "",
+  queue: "",
 };
+/** OTA-060 queue tabs ("" = all cases, the two server queues). */
+export const SUPPORT_QUEUES: { id: "" | SupportQueue; label: string }[] = [
+  { id: "", label: "Tất cả ca" },
+  { id: "paid-not-ticketed", label: "Đã thu chưa xuất" },
+  { id: "discrepancy", label: "Chênh lệch" },
+];
 /** Client-side mirror of the API rules: ≥1 criterion, code ≤64 chars,
- *  createdFrom ≤ createdTo. Returns the Vietnamese error or null. */
+ *  queue is a fixed enum, createdFrom ≤ createdTo. Returns the
+ *  Vietnamese error or null. */
 export function validateSupportFilters(f: SupportFilters): string | null {
   const hasCriterion = Boolean(
-    f.code.trim() || f.status || f.assignee || f.createdFrom || f.createdTo);
+    f.code.trim() || f.status || f.assignee || f.createdFrom || f.createdTo ||
+    f.queue);
   if (!hasCriterion)
-    return "Cần ít nhất một tiêu chí lọc (mã đơn/PNR, trạng thái, người phụ trách hoặc khoảng ngày tạo).";
+    return "Cần ít nhất một tiêu chí lọc (mã đơn/PNR, trạng thái, người phụ trách, hàng chờ vận hành hoặc khoảng ngày tạo).";
   if (f.code.trim().length > 64) return "Mã đơn/PNR quá dài (tối đa 64 ký tự).";
+  if (f.queue && !SUPPORT_QUEUES.some((q) => q.id === f.queue))
+    return "Hàng chờ vận hành không hợp lệ.";
   if (f.createdFrom && f.createdTo && f.createdFrom > f.createdTo)
     return "Ngày tạo từ không được sau ngày tạo đến.";
   return null;
 }
-/** Query string for GET /api/v1/support/orders — only the five criteria
+/** Query string for GET /api/v1/support/orders — only the six criteria
  *  the API allows, empties omitted, code trimmed. */
 export function buildSupportQuery(f: SupportFilters): string {
   const params = new URLSearchParams();
@@ -578,6 +604,7 @@ export function buildSupportQuery(f: SupportFilters): string {
   if (f.assignee) params.set("assignee", f.assignee);
   if (f.createdFrom) params.set("createdFrom", f.createdFrom);
   if (f.createdTo) params.set("createdTo", f.createdTo);
+  if (f.queue) params.set("queue", f.queue);
   return params.toString();
 }
 
@@ -646,6 +673,8 @@ export function supportTimeline(detail: SupportOrderDetail): SupportTimelineEven
     if (validTimeMs(at) !== null) events.push({ at: at as string, label, detail: detailText });
   };
   push(detail.createdAt, "Tạo đơn");
+  // OTA-060: when the collected result was recorded (server fact).
+  push(detail.operations?.payment.resultAt ?? null, "Đã ghi nhận thu tiền");
   push(detail.supportEscalatedAt, "Chuyển bộ phận hỗ trợ");
   push(supportLastCheckedAt(detail), "Kiểm tra cuối với hãng");
   push(detail.holdUntil, "Hạn giữ chỗ");
@@ -666,6 +695,131 @@ export function validateSupportNote(body: string): string | null {
   return null;
 }
 
+/** OTA-060: Vietnamese labels for the server-derived operations
+ *  state. Unknown values pass through unchanged (never hidden), the
+ *  same rule as supportStatusLabel. */
+const SUPPORT_PAYMENT_STATE_LABELS: Record<string, string> = {
+  none: "Chưa thu tiền",
+  open: "Đang chờ thanh toán",
+  expired: "Phiên thanh toán đã hết hạn",
+  failed: "Thanh toán thất bại",
+  paid: "Đã thu tiền",
+  "late-paid": "Thu tiền muộn (sau hết hạn)",
+  "partially-refunded": "Đã ghi hoàn một phần",
+  refunded: "Đã ghi hoàn đủ",
+};
+export function supportPaymentStateLabel(state: string): string {
+  return SUPPORT_PAYMENT_STATE_LABELS[state] ?? state;
+}
+const SUPPORT_TICKETING_STATE_LABELS: Record<string, string> = {
+  "not-started": "Chưa xuất vé",
+  issuing: "Đang xuất vé",
+  unknown: "Xuất vé chưa rõ kết quả",
+  failed: "Xuất vé thất bại (chưa xuất)",
+  ticketed: "Đã xuất vé",
+};
+export function supportTicketingStateLabel(state: string): string {
+  return SUPPORT_TICKETING_STATE_LABELS[state] ?? state;
+}
+const SUPPORT_DISCREPANCY_LABELS: Record<string, string> = {
+  LATE_PAID: "Thu tiền muộn cần xử lý",
+  PARTIAL_REFUND: "Hoàn một phần, còn tiền đang giữ",
+  PRICE_MISMATCH: "Giá hãng xác nhận chênh lệch",
+  SCHEDULE_CHANGED: "Giờ bay đã thay đổi",
+  PAYMENT_BLOCKED: "Đang chặn thanh toán (giữ một phần)",
+  TICKETING_UNKNOWN: "Xuất vé chưa rõ kết quả — đối soát trước",
+  TICKETING_FAILED: "Xuất vé thất bại, tiền vẫn đang giữ",
+  PAID_NOT_TICKETABLE: "Đã thu nhưng chưa đủ điều kiện xuất vé",
+  DUPLICATE_PAYMENT: "Thu tiền trùng nhiều giao dịch",
+  REFUNDED_AFTER_TICKETING: "Đã ghi hoàn đủ nhưng vé đã xuất",
+};
+export function supportDiscrepancyReasonLabel(reason: string): string {
+  return SUPPORT_DISCREPANCY_LABELS[reason] ?? reason;
+}
+
+/** OTA-060 refund-evidence form (OTA-055 recording). Staff type the
+ *  amount as plain digits; the server caps the cumulative total at
+ *  the paid amount, the FE mirrors that cap against refundableVnd so
+ *  an over-cap entry is caught before sending. evidenceRef is an
+ *  opaque evidence code (same charset the API enforces) — it must
+ *  never carry customer PII. */
+export const SUPPORT_REFUND_REASONS: { id: SupportRefundReason; label: string }[] = [
+  { id: "LATE_PAYMENT", label: "Thu tiền muộn" },
+  { id: "CUSTOMER_REQUEST", label: "Khách yêu cầu" },
+  { id: "DUPLICATE_PAYMENT", label: "Thu trùng" },
+  { id: "SERVICE_FAILURE", label: "Không cung cấp được dịch vụ" },
+  { id: "OTHER", label: "Lý do khác" },
+];
+export interface SupportRefundForm {
+  amountVnd: string;
+  reason: string;
+  evidenceRef: string;
+}
+export const EMPTY_SUPPORT_REFUND_FORM: SupportRefundForm = {
+  amountVnd: "", reason: "CUSTOMER_REQUEST", evidenceRef: "",
+};
+/** Parsed positive integer VND, or null when the text is not plain
+ *  digits (separators/signs/decimals are rejected, never guessed). */
+export function parseSupportRefundAmount(text: string): number | null {
+  const trimmed = text.trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const value = Number(trimmed);
+  return Number.isSafeInteger(value) && value > 0 ? value : null;
+}
+export function validateSupportRefund(
+  form: SupportRefundForm, refundableVnd: number,
+): string | null {
+  const amount = parseSupportRefundAmount(form.amountVnd);
+  if (amount === null)
+    return "Số tiền hoàn phải là số nguyên dương (chỉ nhập chữ số, ví dụ 500000).";
+  if (amount > refundableVnd)
+    return "Số tiền hoàn vượt quá số tiền còn có thể ghi hoàn của giao dịch này.";
+  if (!SUPPORT_REFUND_REASONS.some((r) => r.id === form.reason))
+    return "Vui lòng chọn lý do hoàn.";
+  if (!/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/.test(form.evidenceRef.trim()))
+    return "Mã bằng chứng phải dài 1..128 ký tự an toàn (chữ, số, . _ : / -), không chứa thông tin cá nhân của khách.";
+  return null;
+}
+
+/**
+ * OTA-060: Idempotency-Key keeper for deliberate staff writes.
+ * Retrying the SAME form content (double-tap, network retry after an
+ * unclear failure) reuses the key, so the server replays instead of
+ * double-recording; editing the content mints a fresh key; clear()
+ * after success makes the next deliberate identical action a new
+ * recording, not a replay. Keys live only in component memory.
+ */
+export class SupportIdempotencyKeeper {
+  private entry: { fingerprint: string; key: string } | null = null;
+  constructor(
+    private readonly generate: () => string = () =>
+      typeof crypto !== "undefined" && "randomUUID" in crypto
+        ? crypto.randomUUID()
+        : `key-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`,
+  ) {}
+  keyFor(fingerprint: string): string {
+    if (this.entry?.fingerprint !== fingerprint) {
+      this.entry = { fingerprint, key: this.generate() };
+    }
+    return this.entry.key;
+  }
+  clear(): void {
+    this.entry = null;
+  }
+}
+export function supportRefundFingerprint(
+  orderId: string, paymentTransactionId: string,
+  amountVnd: number, reason: string, evidenceRef: string,
+): string {
+  return ["refund", orderId, paymentTransactionId, amountVnd, reason,
+    evidenceRef.trim()].join("|");
+}
+export function supportTicketingFingerprint(
+  orderId: string, paymentTransactionId: string,
+): string {
+  return ["issue-ticket", orderId, paymentTransactionId].join("|");
+}
+
 /** Map a support API failure to clear Vietnamese copy. The staff token
  *  is never part of any message; unknown failures use the caller's
  *  generic fallback rather than raw server text. */
@@ -675,15 +829,25 @@ export function supportErrorMessage(
   if (status === 401 || code === "SUPPORT_UNAUTHORIZED")
     return "Mã xác thực nhân viên chưa đúng hoặc đã bị thu hồi. Vui lòng đăng nhập lại bằng mã được cấp.";
   if (status === 403 || code === "SUPPORT_FORBIDDEN")
-    return "Ca này đang do nhân viên khác phụ trách. Chỉ người phụ trách hoặc trưởng ca mới ghi chú/đồng bộ/trả việc được.";
+    return "Ca này đang do nhân viên khác phụ trách. Chỉ người phụ trách hoặc trưởng ca mới ghi chú/đồng bộ/trả việc/ghi hoàn/xuất vé được.";
+  if (code === "TICKETING_ALREADY_INITIATED")
+    return "Đơn này đã có lượt xuất vé đang xử lý hoặc đã xuất. Không khởi tạo lượt thứ hai — hãy đối soát lượt hiện tại trước.";
+  if (code === "IDEMPOTENCY_CONFLICT")
+    return "Yêu cầu này trùng mã chống gửi lặp với nội dung khác. Vui lòng tải lại chi tiết ca rồi thử lại.";
   if (status === 409 || code === "SUPPORT_CASE_CLAIMED")
     return "Ca này vừa được nhân viên khác nhận. Vui lòng tải lại danh sách để xem người phụ trách hiện tại.";
   if (status === 503 || code === "SUPPORT_NOT_CONFIGURED")
     return "Bàn hỗ trợ nội bộ chưa được cấu hình trên máy chủ (thiếu SUPPORT_STAFF). Liên hệ quản trị hệ thống.";
+  if (code === "PAYMENT_REFUND_EXCEEDS_PAID")
+    return "Tổng số tiền ghi hoàn vượt quá số tiền đã thu của giao dịch. Vui lòng kiểm tra lại số tiền.";
+  if (code === "PAYMENT_REFUND_NOT_ALLOWED")
+    return "Giao dịch này không ghi hoàn được (chưa thu, đã hoàn đủ, hoặc vé đã xuất). Vui lòng tải lại chi tiết ca.";
+  if (code === "TICKETING_NOT_ALLOWED" || code === "TICKETING_PAYMENT_NOT_PAID")
+    return "Đơn chưa đủ điều kiện xuất vé (giữ chỗ/chặn thanh toán/hạn giữ/giao dịch đã thu). Vui lòng tải lại chi tiết ca.";
   if (status === 422)
     return "Đơn chưa gửi yêu cầu giữ chỗ nên chưa đồng bộ với hãng được.";
   if (status === 404)
-    return "Không tìm thấy đơn này. Mã đơn có thể đã thay đổi — vui lòng tải lại danh sách.";
+    return "Không tìm thấy đơn này, hoặc thao tác chưa được bật trên máy chủ. Vui lòng tải lại danh sách/chi tiết ca.";
   if (status === 400)
     return "Tiêu chí lọc hoặc nội dung gửi lên chưa hợp lệ. Vui lòng kiểm tra lại.";
   if (status === 0)

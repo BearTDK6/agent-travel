@@ -1,24 +1,36 @@
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { ApiError, supportApi } from "./api.js";
 import { PASSENGER_LABEL, formatDateTimeVi, formatDateVi, formatVnd } from "./format.js";
 import {
-  DEFAULT_SUPPORT_FILTERS, SUPPORT_NOTE_MAX_CHARS, SUPPORT_STATUSES,
-  allowedSupportActions, buildSupportQuery, sortSupportCasesByDeadline,
-  supportDeadline, supportDeadlineState, supportErrorMessage,
-  supportLastCheckedAt, supportStatusLabel, supportTimeline,
-  validateSupportFilters, validateSupportNote,
-  type SupportFilters,
+  DEFAULT_SUPPORT_FILTERS, EMPTY_SUPPORT_REFUND_FORM, SUPPORT_NOTE_MAX_CHARS,
+  SUPPORT_QUEUES, SUPPORT_REFUND_REASONS, SUPPORT_STATUSES,
+  SupportIdempotencyKeeper, allowedSupportActions, buildSupportQuery,
+  parseSupportRefundAmount, sortSupportCasesByDeadline, supportDeadline,
+  supportDeadlineState, supportDiscrepancyReasonLabel, supportErrorMessage,
+  supportLastCheckedAt, supportPaymentStateLabel, supportRefundFingerprint,
+  supportStatusLabel, supportTicketingFingerprint, supportTicketingStateLabel,
+  supportTimeline, validateSupportFilters, validateSupportNote,
+  validateSupportRefund,
+  type SupportFilters, type SupportRefundForm,
 } from "./logic.js";
-import type { SupportOrder, SupportOrderDetail } from "./types.js";
+import type {
+  SupportOrder, SupportOrderDetail, SupportQueue, SupportRefundReason,
+} from "./types.js";
 
 /** OTA-047 (#48): minimal internal support console over the OTA-042 API
  *  (docs/support-console.md). The staff token is kept ONLY in this
  *  component's memory — never localStorage/sessionStorage/cookie/URL —
  *  so leaving the screen or reloading drops it. Cases are listed by
  *  nearest deadline, with filters, a timeline from real API timestamps,
- *  notes, claim/release and provider sync. There is deliberately NO
- *  collect-payment, issue-ticket or re-book action anywhere here:
- *  allowedSupportActions() drops anything but claim/note/sync/release. */
+ *  notes, claim/release and provider sync.
+ *
+ *  OTA-060 (#61): operations queues (đã thu chưa xuất / chênh lệch),
+ *  server-derived money/ticket state, refund-evidence recording and
+ *  fake-ticket issue/reconcile — rendered ONLY from the `actions` the
+ *  server offers (allowedSupportActions allowlist), which exist only
+ *  while the matching fake mode is enabled. Recording a refund moves
+ *  no money and issuing is the fake provider; there is still no
+ *  collect-payment or re-book action anywhere here. */
 export default function SupportScreen(p: { onExit: () => void }) {
   const [tokenInput, setTokenInput] = useState("");
   const [token, setToken] = useState<string | null>(null);
@@ -26,13 +38,24 @@ export default function SupportScreen(p: { onExit: () => void }) {
   const [cases, setCases] = useState<SupportOrder[] | null>(null);
   const [detail, setDetail] = useState<SupportOrderDetail | null>(null);
   const [noteBody, setNoteBody] = useState("");
+  const [refundForm, setRefundForm] =
+    useState<SupportRefundForm>(EMPTY_SUPPORT_REFUND_FORM);
+  /** Inline confirmation for fake-ticket issue/reconcile (OTA-060). */
+  const [confirmOps, setConfirmOps] = useState<"issue" | "reconcile" | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  // OTA-060: one Idempotency-Key per deliberate form content — a retry
+  // of the same content reuses it (server replays), an edit mints a
+  // new one, success clears it. Memory only, like the token.
+  const refundKeys = useRef(new SupportIdempotencyKeeper());
+  const issueKeys = useRef(new SupportIdempotencyKeeper());
 
   const logout = useCallback((message?: string) => {
     setToken(null); setTokenInput("");
     setCases(null); setDetail(null); setNoteBody("");
+    setRefundForm(EMPTY_SUPPORT_REFUND_FORM); setConfirmOps(null);
+    refundKeys.current.clear(); issueKeys.current.clear();
     setFilters(DEFAULT_SUPPORT_FILTERS);
     setNotice(null);
     setError(message ?? null);
@@ -83,23 +106,60 @@ export default function SupportScreen(p: { onExit: () => void }) {
     finally { setBusy(null); }
   }
 
+  /** OTA-060 queue tab: switch queue, keep the other criteria
+   *  (assignee/code/status/dates), reload immediately. */
+  async function applyQueue(queue: "" | SupportQueue) {
+    if (!token || busy) return;
+    const next = { ...filters, queue };
+    setFilters(next);
+    setBusy("search"); setError(null); setNotice(null);
+    try { await loadCases(token, next); }
+    catch (e) { fail(e, "Chưa tải được danh sách ca. Vui lòng thử lại."); }
+    finally { setBusy(null); }
+  }
+
   async function openCase(orderId: string) {
     if (!token || busy) return;
     setBusy(`open:${orderId}`); setError(null); setNotice(null);
     try {
       setDetail(await supportApi.get(token, orderId));
       setNoteBody("");
+      setRefundForm(EMPTY_SUPPORT_REFUND_FORM);
+      setConfirmOps(null);
+      refundKeys.current.clear(); issueKeys.current.clear();
     } catch (e) { fail(e, "Chưa mở được chi tiết ca. Vui lòng thử lại."); }
     finally { setBusy(null); }
   }
 
-  /** claim/release/sync/note, then re-read detail + list so assignee,
-   *  notes and "lần kiểm tra cuối" always show server truth. */
-  async function act(kind: "claim" | "release" | "sync" | "note") {
+  /** claim/release/sync/note plus OTA-060 record-refund / issue-ticket /
+   *  reconcile-ticketing, then re-read detail + list so assignee,
+   *  notes, operations state and "lần kiểm tra cuối" always show
+   *  server truth. Writes stay assignee-or-lead server-side; a 403/409
+   *  surfaces through supportErrorMessage. */
+  async function act(
+    kind: "claim" | "release" | "sync" | "note" | "refund" | "issue" | "reconcile",
+  ) {
     if (!token || !detail || busy) return;
     if (kind === "note") {
       const invalid = validateSupportNote(noteBody);
       if (invalid) { setError(invalid); return; }
+    }
+    if (kind === "refund") {
+      const invalid = validateSupportRefund(
+        refundForm, detail.operations.payment.refundableVnd);
+      if (invalid) { setError(invalid); return; }
+      if (!detail.operations.payment.paymentTransactionId) {
+        setError("Máy chủ chưa mở ghi nhận hoàn cho ca này. Vui lòng tải lại chi tiết.");
+        return;
+      }
+    }
+    if (kind === "issue" && !detail.operations.ticketing.paymentTransactionId) {
+      setError("Máy chủ chưa mở xuất vé giả cho ca này. Vui lòng tải lại chi tiết.");
+      return;
+    }
+    if (kind === "reconcile" && !detail.operations.ticketing.attemptId) {
+      setError("Máy chủ chưa mở đối soát xuất vé cho ca này. Vui lòng tải lại chi tiết.");
+      return;
     }
     setBusy(kind); setError(null); setNotice(null);
     try {
@@ -115,10 +175,51 @@ export default function SupportScreen(p: { onExit: () => void }) {
         const r = await supportApi.sync(token, detail.orderId);
         setNotice(`Đã xếp hàng đồng bộ ca ${detail.orderCode} với hãng (trạng thái: ${r.status}). `
           + "Bấm “Tải lại chi tiết” sau ít phút để xem lần kiểm tra cuối mới.");
-      } else {
+      } else if (kind === "note") {
         await supportApi.addNote(token, detail.orderId, noteBody.trim());
         setNoteBody("");
         setNotice(`Đã thêm ghi chú vào ca ${detail.orderCode}.`);
+      } else if (kind === "refund") {
+        const paymentTransactionId =
+          detail.operations.payment.paymentTransactionId as string;
+        const amountVnd = parseSupportRefundAmount(refundForm.amountVnd) as number;
+        const key = refundKeys.current.keyFor(supportRefundFingerprint(
+          detail.orderId, paymentTransactionId, amountVnd,
+          refundForm.reason, refundForm.evidenceRef));
+        const r = await supportApi.recordRefund(token, detail.orderId, {
+          paymentTransactionId, amountVnd,
+          reason: refundForm.reason as SupportRefundReason,
+          evidenceRef: refundForm.evidenceRef.trim(),
+        }, key);
+        refundKeys.current.clear();
+        setRefundForm(EMPTY_SUPPORT_REFUND_FORM);
+        setNotice(r.duplicate
+          ? `Bằng chứng hoàn ca ${detail.orderCode} đã được ghi trước đó (không ghi trùng). Chỉ ghi nhận — hệ thống không chuyển tiền.`
+          : `Đã ghi nhận bằng chứng hoàn ${formatVnd(amountVnd)} cho ca ${detail.orderCode} (tổng đã ghi hoàn: ${formatVnd(r.refundedTotalVnd)}). Chỉ ghi nhận — hệ thống không chuyển tiền.`);
+      } else if (kind === "issue") {
+        const paymentTransactionId =
+          detail.operations.ticketing.paymentTransactionId as string;
+        const key = issueKeys.current.keyFor(supportTicketingFingerprint(
+          detail.orderId, paymentTransactionId));
+        const r = await supportApi.issueTicket(
+          token, detail.orderId, paymentTransactionId, key);
+        issueKeys.current.clear();
+        setConfirmOps(null);
+        setNotice(r.status === "TICKETED"
+          ? `Đã xuất vé giả cho ca ${detail.orderCode} (chứng từ đã che ở chi tiết). Đây là vé giả của môi trường thử, không phải vé thật.`
+          : r.status === "UNKNOWN"
+            ? `Xuất vé giả ca ${detail.orderCode} chưa rõ kết quả. Không xuất lại — hãy đối soát lượt này trước.`
+            : `Xuất vé giả ca ${detail.orderCode} chưa thành công (chưa xuất). Kiểm tra lại điều kiện rồi mới thử lượt mới.`);
+      } else {
+        const r = await supportApi.reconcileTicketing(
+          token, detail.orderId,
+          detail.operations.ticketing.attemptId as string);
+        setConfirmOps(null);
+        setNotice(r.status === "TICKETED"
+          ? `Đối soát xong: ca ${detail.orderCode} đã có vé giả (chứng từ đã che ở chi tiết).`
+          : r.status === "FAILED"
+            ? `Đối soát xong: ca ${detail.orderCode} chưa được xuất vé, có thể khởi tạo lượt xuất vé giả mới.`
+            : `Đối soát ca ${detail.orderCode} vẫn chưa rõ kết quả. Không xuất lại — đối soát lại sau.`);
       }
       setDetail(await supportApi.get(token, detail.orderId));
       await loadCases(token, filters).catch(() => { /* list refresh is best-effort */ });
@@ -131,9 +232,11 @@ export default function SupportScreen(p: { onExit: () => void }) {
     return (
       <section className="card">
         <h2>Bàn hỗ trợ nội bộ</h2>
-        <p className="muted">Dành cho nhân viên hỗ trợ: xem ca theo hạn chót, nhận việc,
-          ghi chú và đồng bộ trạng thái với hãng. Bàn hỗ trợ không thu tiền,
-          không xuất vé và không đặt lại vé.</p>
+        <p className="muted">Dành cho nhân viên hỗ trợ: xem ca theo hạn chót, hàng chờ
+          đã thu chưa xuất / chênh lệch, nhận việc, ghi chú, đồng bộ với hãng,
+          ghi bằng chứng hoàn và xuất vé giả khi máy chủ mở thao tác. Bàn hỗ trợ
+          không thu tiền thật, không hoàn tiền thật, không xuất vé thật và không
+          đặt lại vé.</p>
         {error && <p className="alert error" role="alert">{error}</p>}
         <form onSubmit={(e) => { e.preventDefault(); void login(); }} noValidate>
           <div className="field">
@@ -164,7 +267,7 @@ export default function SupportScreen(p: { onExit: () => void }) {
       <div className="card summary-bar">
         <div>
           <strong>Bàn hỗ trợ nội bộ</strong>
-          <small>Ca sắp xếp theo hạn chót gần nhất trước · không thu tiền / xuất vé / đặt lại vé tại đây</small>
+          <small>Ca sắp xếp theo hạn chót gần nhất trước · chỉ ghi nhận hoàn + xuất vé giả khi máy chủ mở · không thu/hoàn/xuất vé thật, không đặt lại vé</small>
         </div>
         <button type="button" className="btn ghost" disabled={!!busy}
           onClick={() => logout()}>
@@ -174,6 +277,16 @@ export default function SupportScreen(p: { onExit: () => void }) {
 
       <form className="card support-filters"
         onSubmit={(e) => { e.preventDefault(); void applyFilters(); }} noValidate>
+        <div className="support-queues" role="group" aria-label="Hàng chờ vận hành">
+          {SUPPORT_QUEUES.map((q) => (
+            <button key={q.id || "all"} type="button"
+              className="btn ghost" disabled={!!busy}
+              aria-pressed={filters.queue === q.id}
+              onClick={() => void applyQueue(q.id)}>
+              {q.label}
+            </button>
+          ))}
+        </div>
         <div className="field">
           <label htmlFor="sf-code">Mã đơn hoặc PNR (khớp đúng)</label>
           <input id="sf-code" value={filters.code} autoComplete="off"
@@ -215,7 +328,7 @@ export default function SupportScreen(p: { onExit: () => void }) {
         </button>
       </form>
 
-      {notice && <p className="alert warn" role="status">{notice}</p>}
+      {notice && <p className="alert warn" role="status" aria-live="polite">{notice}</p>}
       {error && <p className="alert error" role="alert">{error}</p>}
 
       <div className="support-grid">
@@ -255,6 +368,27 @@ export default function SupportScreen(p: { onExit: () => void }) {
                     <small>Lần kiểm tra cuối: {lastChecked
                       ? formatDateTimeVi(lastChecked)
                       : "chưa kiểm tra với hãng"}</small>
+                    <small>
+                      Tiền: {supportPaymentStateLabel(c.operations.payment.state)}
+                      {c.operations.payment.paidAmountVnd > 0
+                        ? ` · đã thu ${formatVnd(c.operations.payment.paidAmountVnd)}`
+                        : ""}
+                      {c.operations.payment.refundedTotalVnd > 0
+                        ? ` · đã ghi hoàn ${formatVnd(c.operations.payment.refundedTotalVnd)}`
+                        : ""}
+                      {" · Vé: "}
+                      {supportTicketingStateLabel(c.operations.ticketing.state)}
+                      {c.operations.ticketing.documents.length > 0
+                        ? ` (${c.operations.ticketing.documents
+                            .map((d) => d.documentMasked).join(", ")})`
+                        : ""}
+                    </small>
+                    {c.operations.discrepancyReasons.length > 0 && (
+                      <small className="support-flags">
+                        Chênh lệch: {c.operations.discrepancyReasons
+                          .map(supportDiscrepancyReasonLabel).join(" · ")}
+                      </small>
+                    )}
                     {(c.paymentBlocked || c.scheduleChanged || c.priceMismatch) && (
                       <small className="support-flags">
                         {c.scheduleChanged ? "Giờ bay đã đổi. " : ""}
@@ -302,6 +436,39 @@ export default function SupportScreen(p: { onExit: () => void }) {
                   : "Chưa kiểm tra với hãng"}</dd></div>
                 <div><dt>Người phụ trách</dt><dd>{detail.assignee ?? "Chưa ai nhận"}</dd></div>
               </dl>
+              <h4>Vận hành tiền / vé</h4>
+              <dl className="order-facts">
+                <div><dt>Tiền</dt><dd>
+                  {supportPaymentStateLabel(detail.operations.payment.state)}
+                  {detail.operations.payment.resultAt
+                    ? ` · ghi nhận ${formatDateTimeVi(detail.operations.payment.resultAt)}`
+                    : ""}
+                </dd></div>
+                <div><dt>Đã thu</dt><dd>{formatVnd(detail.operations.payment.paidAmountVnd)}</dd></div>
+                <div><dt>Đã ghi hoàn</dt><dd>{formatVnd(detail.operations.payment.refundedTotalVnd)}</dd></div>
+                <div><dt>Còn có thể ghi hoàn</dt><dd>{formatVnd(detail.operations.payment.refundableVnd)}</dd></div>
+                <div><dt>Vé</dt><dd>{supportTicketingStateLabel(detail.operations.ticketing.state)}</dd></div>
+                {detail.operations.ticketing.documents.length > 0 && (
+                  <div><dt>Chứng từ (đã che)</dt><dd>
+                    {detail.operations.ticketing.documents
+                      .map((d) => `${d.direction === "return" ? "Chiều về" : "Chiều đi"} khách ${d.passengerIndex + 1}: ${d.documentMasked}`)
+                      .join(" · ")}
+                  </dd></div>
+                )}
+                {detail.operations.queues.length > 0 && (
+                  <div><dt>Hàng chờ</dt><dd>
+                    {detail.operations.queues
+                      .map((q) => SUPPORT_QUEUES.find((x) => x.id === q)?.label ?? q)
+                      .join(" · ")}
+                  </dd></div>
+                )}
+              </dl>
+              {detail.operations.discrepancyReasons.length > 0 && (
+                <p className="alert warn" role="alert">
+                  Chênh lệch cần xử lý: {detail.operations.discrepancyReasons
+                    .map(supportDiscrepancyReasonLabel).join(" · ")}.
+                </p>
+              )}
               {(detail.paymentBlocked || detail.scheduleChanged || detail.priceMismatch) && (
                 <p className="alert warn" role="alert">
                   {detail.scheduleChanged ? "Giờ bay đã thay đổi. " : ""}
@@ -372,6 +539,76 @@ export default function SupportScreen(p: { onExit: () => void }) {
                 </div>
               )}
 
+              {actions.includes("record-refund") && (
+                <fieldset className="support-ops-form">
+                  <legend>Ghi bằng chứng hoàn tiền</legend>
+                  <p className="muted">Chỉ ghi nhận bằng chứng hoàn đã xử lý ngoài
+                    hệ thống — thao tác này <strong>không chuyển tiền</strong>.
+                    Còn có thể ghi hoàn: {formatVnd(detail.operations.payment.refundableVnd)}.
+                    Mã bằng chứng là mã mờ đối chiếu nội bộ, không ghi thông tin
+                    cá nhân của khách.</p>
+                  <div className="field">
+                    <label htmlFor="support-refund-amount">Số tiền hoàn (VND)</label>
+                    <input id="support-refund-amount" inputMode="numeric"
+                      autoComplete="off" value={refundForm.amountVnd}
+                      onChange={(e) => setRefundForm(
+                        { ...refundForm, amountVnd: e.target.value })}
+                      placeholder="Ví dụ: 500000" />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="support-refund-reason">Lý do hoàn</label>
+                    <select id="support-refund-reason" value={refundForm.reason}
+                      onChange={(e) => setRefundForm(
+                        { ...refundForm, reason: e.target.value })}>
+                      {SUPPORT_REFUND_REASONS.map((r) => (
+                        <option key={r.id} value={r.id}>{r.label}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="field">
+                    <label htmlFor="support-refund-evidence">Mã bằng chứng</label>
+                    <input id="support-refund-evidence" autoComplete="off"
+                      autoCapitalize="off" spellCheck={false}
+                      value={refundForm.evidenceRef}
+                      onChange={(e) => setRefundForm(
+                        { ...refundForm, evidenceRef: e.target.value })}
+                      placeholder="Ví dụ: EV-2026-001" />
+                    <small className="muted">Biên bản/chứng từ đã loại dữ liệu nhạy
+                      cảm; chỉ nhập mã đối chiếu, không nhập nội dung chứa thông
+                      tin khách.</small>
+                  </div>
+                  <button type="button" className="btn primary" disabled={!!busy}
+                    onClick={() => void act("refund")}>
+                    {busy === "refund" ? "Đang ghi nhận…" : "Ghi nhận hoàn (không chuyển tiền)"}
+                  </button>
+                </fieldset>
+              )}
+
+              {confirmOps && (
+                <div className="alert warn" role="alertdialog"
+                  aria-label={confirmOps === "issue"
+                    ? "Xác nhận xuất vé giả" : "Xác nhận đối soát xuất vé giả"}>
+                  <p>{confirmOps === "issue"
+                    ? "Xuất vé giả cho ca này bằng nhà cung cấp giả của môi trường thử? Đây không phải vé thật, không gọi hãng/BGT thật. Chỉ một người được khởi tạo; nếu chưa rõ kết quả phải đối soát, không xuất lại."
+                    : "Đối soát lượt xuất vé giả chưa rõ kết quả với nhà cung cấp giả? Đối soát chỉ truy vấn kết quả, không xuất vé mới."}</p>
+                  <div className="modal-actions">
+                    <button type="button" className="btn primary" disabled={!!busy}
+                      autoFocus
+                      onClick={() => void act(confirmOps)}>
+                      {busy === confirmOps
+                        ? "Đang xử lý…"
+                        : confirmOps === "issue"
+                          ? "Xác nhận xuất vé giả"
+                          : "Xác nhận đối soát"}
+                    </button>
+                    <button type="button" className="btn ghost" disabled={!!busy}
+                      onClick={() => setConfirmOps(null)}>
+                      Huỷ
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <div className="modal-actions">
                 {actions.includes("claim") && (
                   <button type="button" className="btn primary" disabled={!!busy}
@@ -397,13 +634,27 @@ export default function SupportScreen(p: { onExit: () => void }) {
                     {busy === "release" ? "Đang trả…" : "Trả việc"}
                   </button>
                 )}
+                {actions.includes("issue-ticket") && (
+                  <button type="button" className="btn primary" disabled={!!busy}
+                    onClick={() => setConfirmOps("issue")}>
+                    Xuất vé giả
+                  </button>
+                )}
+                {actions.includes("reconcile-ticketing") && (
+                  <button type="button" className="btn primary" disabled={!!busy}
+                    onClick={() => setConfirmOps("reconcile")}>
+                    Đối soát xuất vé
+                  </button>
+                )}
                 <button type="button" className="btn ghost" disabled={!!busy}
                   onClick={() => void openCase(detail.orderId)}>
                   Tải lại chi tiết
                 </button>
               </div>
               <p className="muted">Chỉ người phụ trách hoặc trưởng ca mới ghi chú/đồng bộ/trả
-                việc được. Bàn hỗ trợ không có lệnh thu tiền, xuất vé hay đặt lại vé.</p>
+                việc/ghi hoàn/xuất vé được; mỗi ca chỉ một người nhận xử lý. Ghi hoàn
+                chỉ ghi nhận bằng chứng, xuất vé là vé giả — bàn hỗ trợ không thu/hoàn
+                tiền thật, không xuất vé thật và không đặt lại vé.</p>
             </>
           )}
         </div>

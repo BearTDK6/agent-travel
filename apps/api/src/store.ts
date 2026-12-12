@@ -24,6 +24,10 @@ import type {
   TicketingAttemptStatus,
   PriceBreakdownLine,
   Scenario,
+  SupportDiscrepancyReason,
+  SupportPaymentState,
+  SupportQueue,
+  SupportTicketingState,
   SystemConfig,
 } from "@ota/contracts";
 import type { Pool, PoolClient } from "pg";
@@ -357,11 +361,22 @@ export interface SupportSearchCriteria {
   /** ISO instants, inclusive; caller normalises dates. */
   createdFrom?: string;
   createdTo?: string;
+  /**
+   * OTA-060: operations queue (contracts SupportQueue). Classification
+   * happens in the store/query BEFORE the limit — never by filtering
+   * the first page in the API layer, which would hide queue members
+   * behind newer non-members. `nowIso` is the caller's clock for the
+   * ticketing-eligibility deadline inside the derivation.
+   */
+  queue?: SupportQueue;
+  nowIso?: string;
   limit: number;
 }
 export interface SupportOrderSummary {
   order: OrderRecord;
   assignee: string | null;
+  /** OTA-060: server-derived operations state (see below). */
+  operations: DerivedSupportOperations;
 }
 export interface SupportNote {
   id: string;
@@ -374,6 +389,63 @@ export interface SupportCase {
   order: OrderRecord;
   assignee: string | null;
   notes: SupportNote[];
+  /** OTA-060: server-derived operations state (see below). */
+  operations: DerivedSupportOperations;
+}
+
+/**
+ * OTA-060 (#61): raw operations facts for one order, as read by each
+ * store. Deliberately carries NO gateway reference, redirect URL,
+ * refund evidenceRef/reason/recordedBy or full document number — the
+ * ids here are internal handles the API only re-exposes when the
+ * matching staff action is actually offered (docs/support-console.md).
+ */
+export interface SupportOperationsFacts {
+  transactions: {
+    paymentTransactionId: string;
+    status: PaymentTransactionStatus;
+    amountVnd: number;
+    currency: string;
+    /** Cumulative recorded refunds against this transaction. */
+    refundedTotalVnd: number;
+    resultAt: string | null;
+    expiresAt: string;
+    createdAt: string;
+  }[];
+  /** Latest ticketing attempt, or null when never initiated. */
+  ticketing: {
+    attemptId: string;
+    status: TicketingAttemptStatus;
+    /** Masked documents; populated only for a TICKETED attempt. */
+    documents: TicketDocument[];
+  } | null;
+}
+
+/**
+ * OTA-060: operations classification derived from recorded facts by
+ * deriveSupportOperations — the ONE derivation both stores and the
+ * API view share, so list, detail and queue membership can never
+ * disagree. The *TransactionId / reconcileAttemptId fields are
+ * eligibility candidates regardless of fake-mode switches; the API
+ * turns them into actions (and only then exposes the id) when the
+ * matching mode is enabled.
+ */
+export interface DerivedSupportOperations {
+  queues: SupportQueue[];
+  discrepancyReasons: SupportDiscrepancyReason[];
+  paymentState: SupportPaymentState;
+  paidAmountVnd: number;
+  refundedTotalVnd: number;
+  refundableVnd: number;
+  resultAt: string | null;
+  ticketingState: SupportTicketingState;
+  documents: TicketDocument[];
+  /** PAID/LATE_PAID with refundable remainder, order not TICKETED. */
+  refundTransactionId: string | null;
+  /** PAID transaction passing OTA-056 eligibility, no active attempt. */
+  ticketingTransactionId: string | null;
+  /** Latest attempt UNKNOWN — reconcile before anything else. */
+  reconcileAttemptId: string | null;
 }
 export type SupportAuditAction =
   | "SEARCH" | "VIEW" | "CLAIM" | "REASSIGN" | "RELEASE" | "NOTE" | "SYNC"
@@ -780,6 +852,156 @@ function checkTicketingEligibility(input: {
     throw errTicketingPaymentNotPaid();
   }
   return directions;
+}
+
+/**
+ * OTA-060 (#61): derive the operations classification for one order
+ * from recorded facts only. Queue rules (mirrored in SQL by PgStore —
+ * keep the two in step):
+ * - paid-not-ticketed: collected money (PAID/LATE_PAID/REFUNDED rows)
+ *   not yet fully refunded, order not TICKETED, latest attempt not
+ *   TICKETED. ISSUING/UNKNOWN attempts are still "not ticketed".
+ * - discrepancy: any reason below. Fully-refunded late/failed cases
+ *   are resolved and drop out; a partial refund never does.
+ * PAID_NOT_TICKETABLE is the catch-all for collected PAID money that
+ * cannot be issued as-is (not HELD, deadline passed, legs incomplete,
+ * amount mismatch, refund already recorded...) when no more specific
+ * reason already explains it and no attempt is in flight — an
+ * eligible PAID order waiting for staff is normal queue work, not a
+ * discrepancy.
+ */
+export function deriveSupportOperations(
+  order: Pick<OrderRecord,
+    "status" | "pnr" | "holdUntil" | "payBy" | "totalPriceVnd" |
+    "scheduleChangedAt" | "priceMismatchAt" | "legs" | "passengers">,
+  facts: SupportOperationsFacts,
+  nowIso: string,
+): DerivedSupportOperations {
+  const scheduleChanged =
+    order.scheduleChangedAt !== null || order.legs.some((l) => l.scheduleChanged);
+  const priceMismatch = order.priceMismatchAt !== null;
+  const collected = facts.transactions.filter(
+    (t) => t.status === "PAID" || t.status === "LATE_PAID" || t.status === "REFUNDED",
+  );
+  const paidAmountVnd = collected.reduce((sum, t) => sum + t.amountVnd, 0);
+  const refundedTotalVnd = facts.transactions.reduce(
+    (sum, t) => sum + t.refundedTotalVnd, 0,
+  );
+  const refundableVnd = Math.max(0, paidAmountVnd - refundedTotalVnd);
+  const latePaidOpen = collected.some(
+    (t) => t.status === "LATE_PAID" && t.refundedTotalVnd < t.amountVnd,
+  );
+  const fullyRefunded = paidAmountVnd > 0 && refundedTotalVnd >= paidAmountVnd;
+  const latestTx = [...facts.transactions].sort(
+    (a, b) => a.createdAt.localeCompare(b.createdAt) ||
+      a.paymentTransactionId.localeCompare(b.paymentTransactionId),
+  ).at(-1);
+  const paymentState: SupportPaymentState =
+    fullyRefunded ? "refunded"
+    : refundedTotalVnd > 0 ? "partially-refunded"
+    : latePaidOpen ? "late-paid"
+    : collected.some((t) => t.status === "PAID") ? "paid"
+    : latestTx === undefined ? "none"
+    : latestTx.status === "OPEN"
+      // Read-time derivation like OTA-058: an OPEN row past its
+      // expiry reads EXPIRED; the stored row is never rewritten here.
+      ? (latestTx.expiresAt <= nowIso ? "expired" : "open")
+      : latestTx.status.toLowerCase() as SupportPaymentState;
+  const resultAt = collected
+    .map((t) => t.resultAt)
+    .filter((x): x is string => x !== null)
+    .sort()
+    .at(-1) ?? null;
+
+  const attempt = facts.ticketing;
+  const ticketingState: SupportTicketingState =
+    attempt === null ? "not-started"
+    : attempt.status === "ISSUING" ? "issuing"
+    : attempt.status === "UNKNOWN" ? "unknown"
+    : attempt.status === "TICKETED" ? "ticketed"
+    : "failed";
+  const ticketed = order.status === "TICKETED" || ticketingState === "ticketed";
+
+  // Refund candidate: latest collected transaction still holding
+  // money. A TICKETED order never offers it (OTA-056: no refund
+  // recording without a void flow). REFUNDED rows hold nothing.
+  const refundCandidate = ticketed ? undefined : [...collected]
+    .filter((t) => (t.status === "PAID" || t.status === "LATE_PAID") &&
+      t.refundedTotalVnd < t.amountVnd)
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt) ||
+      a.paymentTransactionId.localeCompare(b.paymentTransactionId))
+    .at(-1);
+
+  // Ticketing candidate: the exact OTA-056 eligibility check the
+  // claim endpoint runs, so an offered action is never a dead end.
+  // An ISSUING/UNKNOWN/TICKETED attempt blocks a fresh initiation.
+  let ticketingTransactionId: string | null = null;
+  if (attempt === null || attempt.status === "FAILED") {
+    for (const tx of collected) {
+      if (tx.status !== "PAID") continue;
+      try {
+        checkTicketingEligibility({
+          status: order.status,
+          scheduleChanged,
+          priceMismatch,
+          pnr: order.pnr,
+          holdUntil: order.holdUntil,
+          payBy: order.payBy,
+          passengerCount: order.passengers.length,
+          legs: order.legs,
+          totalPriceVnd: order.totalPriceVnd,
+          transaction: tx,
+          refundedTotalVnd: tx.refundedTotalVnd,
+          nowIso,
+        });
+        ticketingTransactionId = tx.paymentTransactionId;
+        break;
+      } catch {
+        // Not eligible on this transaction; try the next PAID one.
+      }
+    }
+  }
+
+  const reasons: SupportDiscrepancyReason[] = [];
+  if (latePaidOpen) reasons.push("LATE_PAID");
+  if (refundedTotalVnd > 0 && !fullyRefunded) reasons.push("PARTIAL_REFUND");
+  if (priceMismatch) reasons.push("PRICE_MISMATCH");
+  if (scheduleChanged) reasons.push("SCHEDULE_CHANGED");
+  if (order.status === "PARTIAL") reasons.push("PAYMENT_BLOCKED");
+  if (ticketingState === "unknown") reasons.push("TICKETING_UNKNOWN");
+  if (ticketingState === "failed" && refundableVnd > 0) {
+    reasons.push("TICKETING_FAILED");
+  }
+  if (collected.filter((t) => t.refundedTotalVnd < t.amountVnd).length > 1) {
+    reasons.push("DUPLICATE_PAYMENT");
+  }
+  if (ticketed && fullyRefunded) reasons.push("REFUNDED_AFTER_TICKETING");
+  const paidNotTicketed = refundableVnd > 0 && !ticketed;
+  if (paidNotTicketed && ticketingTransactionId === null &&
+      ticketingState !== "issuing" && ticketingState !== "unknown" &&
+      reasons.length === 0) {
+    reasons.push("PAID_NOT_TICKETABLE");
+  }
+
+  const queues: SupportQueue[] = [];
+  if (paidNotTicketed) queues.push("paid-not-ticketed");
+  if (reasons.length > 0) queues.push("discrepancy");
+
+  return {
+    queues,
+    discrepancyReasons: reasons,
+    paymentState,
+    paidAmountVnd,
+    refundedTotalVnd,
+    refundableVnd,
+    resultAt,
+    ticketingState,
+    documents: ticketingState === "ticketed" && attempt ? attempt.documents : [],
+    refundTransactionId: refundCandidate?.paymentTransactionId ?? null,
+    ticketingTransactionId,
+    reconcileAttemptId:
+      attempt?.status === "UNKNOWN" ? attempt.attemptId : null,
+  };
 }
 
 /**
@@ -1561,8 +1783,41 @@ export class InMemoryStore implements Store {
   lookupOutboxCount(): number {
     return this.lookupOutbox.length;
   }
+  /** OTA-060: operations facts from the in-memory mirrors. Refund
+   *  evidence/reason/recordedBy and gateway refs never enter here. */
+  private supportOperationsFacts(orderId: string): SupportOperationsFacts {
+    const attempt = this.ticketingAttempts
+      .filter((a) => a.orderId === orderId)
+      .at(-1);
+    return {
+      transactions: this.paymentTransactions
+        .filter((t) => t.orderId === orderId)
+        .map((t) => ({
+          paymentTransactionId: t.paymentTransactionId,
+          status: t.status,
+          amountVnd: t.amountVnd,
+          currency: t.currency,
+          refundedTotalVnd: this.paymentRefunds
+            .filter((r) => r.paymentTransactionId === t.paymentTransactionId)
+            .reduce((sum, r) => sum + r.amountVnd, 0),
+          resultAt: t.resultAt,
+          expiresAt: t.expiresAt,
+          createdAt: t.createdAt,
+        })),
+      ticketing: attempt
+        ? {
+            attemptId: attempt.attemptId,
+            status: attempt.status,
+            documents: attempt.status === "TICKETED"
+              ? publicTicketDocuments(attempt.verifiedDocuments)
+              : [],
+          }
+        : null,
+    };
+  }
   async supportSearchOrders(criteria: SupportSearchCriteria): Promise<SupportOrderSummary[]> {
     const code = criteria.code?.toUpperCase();
+    const nowIso = criteria.nowIso ?? new Date().toISOString();
     return [...this.orders.values()]
       .filter((o) => {
         if (code && o.orderCode.toUpperCase() !== code && (o.pnr ?? "").toUpperCase() !== code) return false;
@@ -1576,11 +1831,19 @@ export class InMemoryStore implements Store {
         return true;
       })
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-      .slice(0, criteria.limit)
+      // OTA-060: queue classification BEFORE the limit, exactly like
+      // the PgStore SQL predicate — a queue member older than the
+      // first page of non-members must still be found.
       .map((order) => ({
         order,
         assignee: this.supportCases.get(order.orderId)?.assignee ?? null,
-      }));
+        operations: deriveSupportOperations(
+          order, this.supportOperationsFacts(order.orderId), nowIso,
+        ),
+      }))
+      .filter((r) => criteria.queue === undefined ||
+        r.operations.queues.includes(criteria.queue))
+      .slice(0, criteria.limit);
   }
   async getSupportCase(orderId: string): Promise<SupportCase | null> {
     const order = this.orders.get(orderId);
@@ -1589,6 +1852,10 @@ export class InMemoryStore implements Store {
       order,
       assignee: this.supportCases.get(orderId)?.assignee ?? null,
       notes: this.supportNotes.filter((n) => n.orderId === orderId),
+      operations: deriveSupportOperations(
+        order, this.supportOperationsFacts(orderId),
+        new Date().toISOString(),
+      ),
     };
   }
   /** OTA-042: the assignee/lead scope check shared by note/sync/release. */
@@ -2889,6 +3156,51 @@ export class PgStore implements Store {
       },
     };
   }
+  /** OTA-060: operations facts for one order (see the interface).
+   *  Gateway refs, redirect URLs and refund evidence never selected. */
+  private async supportOperationsFacts(
+    orderId: string,
+  ): Promise<SupportOperationsFacts> {
+    const txRows = await this.pool.query(
+      `SELECT t.id, t.status, t.amount_vnd, t.currency, t.result_at,
+              t.expires_at, t.created_at,
+              COALESCE(SUM(r.amount_vnd), 0) AS refunded_total
+       FROM payment_transactions t
+       LEFT JOIN payment_refunds r ON r.payment_transaction_id = t.id
+       WHERE t.order_id = $1
+       GROUP BY t.id
+       ORDER BY t.created_at ASC, t.id ASC`,
+      [orderId],
+    );
+    const attemptRows = await this.pool.query(
+      `SELECT id, status FROM ticketing_attempts
+       WHERE order_id = $1
+       ORDER BY created_at DESC, id DESC LIMIT 1`,
+      [orderId],
+    );
+    const attempt = attemptRows.rows[0] as Row | undefined;
+    return {
+      transactions: (txRows.rows as Row[]).map((r) => ({
+        paymentTransactionId: String(r.id),
+        status: r.status as PaymentTransactionStatus,
+        amountVnd: Number(r.amount_vnd),
+        currency: String(r.currency),
+        refundedTotalVnd: Number(r.refunded_total),
+        resultAt: iso(r.result_at),
+        expiresAt: iso(r.expires_at) as string,
+        createdAt: iso(r.created_at) as string,
+      })),
+      ticketing: attempt
+        ? {
+            attemptId: String(attempt.id),
+            status: attempt.status as TicketingAttemptStatus,
+            documents: attempt.status === "TICKETED"
+              ? await this.ticketDocumentsFor(this.pool, String(attempt.id))
+              : [],
+          }
+        : null,
+    };
+  }
   async supportSearchOrders(criteria: SupportSearchCriteria): Promise<SupportOrderSummary[]> {
     const where: string[] = [];
     const params: unknown[] = [];
@@ -2905,10 +3217,126 @@ export class PgStore implements Store {
     else if (criteria.assignee !== undefined) add("c.assignee = ?", criteria.assignee);
     if (criteria.createdFrom) add("o.created_at >= ?", criteria.createdFrom);
     if (criteria.createdTo) add("o.created_at <= ?", criteria.createdTo);
+    const nowIso = criteria.nowIso ?? new Date().toISOString();
+    // OTA-060: queue classification in SQL, BEFORE the LIMIT, mirroring
+    // deriveSupportOperations exactly (keep the two in step). The
+    // lateral aggregates only run their joins for queue searches.
+    let queueJoins = "";
+    if (criteria.queue !== undefined) {
+      queueJoins = `
+       LEFT JOIN LATERAL (
+         SELECT COUNT(*) AS passenger_count
+         FROM order_passengers p WHERE p.order_id = o.id
+       ) pax ON true
+       LEFT JOIN LATERAL (
+         SELECT
+           EXISTS (SELECT 1 FROM order_pnrs l
+                   WHERE l.order_id = o.id AND l.schedule_changed)
+             AS leg_schedule_changed,
+           COUNT(*) FILTER (
+             WHERE l.direction NOT IN ('outbound', 'return')
+                OR l.status <> 'HELD'
+                OR l.passenger_count <> pax.passenger_count
+           ) AS bad_leg_count
+         FROM order_pnrs l WHERE l.order_id = o.id
+       ) legs ON true
+       LEFT JOIN LATERAL (
+         SELECT
+           COALESCE(SUM(t.amount_vnd) FILTER (
+             WHERE t.status IN ('PAID', 'LATE_PAID', 'REFUNDED')), 0)
+             AS paid_amount,
+           COALESCE((SELECT SUM(r.amount_vnd) FROM payment_refunds r
+                     WHERE r.order_id = o.id), 0) AS refunded_total,
+           EXISTS (
+             SELECT 1 FROM payment_transactions lt
+             WHERE lt.order_id = o.id AND lt.status = 'LATE_PAID'
+               AND COALESCE((SELECT SUM(r.amount_vnd)
+                             FROM payment_refunds r
+                             WHERE r.payment_transaction_id = lt.id), 0)
+                   < lt.amount_vnd
+           ) AS late_paid_open,
+           (SELECT COUNT(*) FROM payment_transactions ct
+            WHERE ct.order_id = o.id
+              AND ct.status IN ('PAID', 'LATE_PAID', 'REFUNDED')
+              AND COALESCE((SELECT SUM(r.amount_vnd)
+                            FROM payment_refunds r
+                            WHERE r.payment_transaction_id = ct.id), 0)
+                  < ct.amount_vnd
+           ) AS open_collected_count,
+           EXISTS (
+             SELECT 1 FROM payment_transactions pt
+             WHERE pt.order_id = o.id AND pt.status = 'PAID'
+               AND pt.amount_vnd = o.total_price_vnd
+               AND pt.currency = 'VND'
+               AND NOT EXISTS (SELECT 1 FROM payment_refunds r
+                               WHERE r.payment_transaction_id = pt.id)
+           ) AS has_clean_paid
+         FROM payment_transactions t WHERE t.order_id = o.id
+       ) pay ON true
+       LEFT JOIN LATERAL (
+         SELECT a.status AS ticketing_status
+         FROM ticketing_attempts a WHERE a.order_id = o.id
+         ORDER BY a.created_at DESC, a.id DESC LIMIT 1
+       ) att ON true`;
+      const scheduleChanged =
+        "(o.schedule_changed_at IS NOT NULL OR legs.leg_schedule_changed)";
+      const fullyRefunded =
+        "(pay.paid_amount > 0 AND pay.refunded_total >= pay.paid_amount)";
+      const refundable = "(pay.paid_amount - pay.refunded_total > 0)";
+      // COALESCE: no attempt yet -> ticketing_status is NULL, and
+      // NOT (false OR NULL) would silently drop the order.
+      const ticketed =
+        "(o.status = 'TICKETED' OR COALESCE(att.ticketing_status, '') = 'TICKETED')";
+      const paidNotTicketed = `(${refundable} AND NOT ${ticketed})`;
+      if (criteria.queue === "paid-not-ticketed") {
+        where.push(paidNotTicketed);
+      } else {
+        // The clock parameter is only bound for the discrepancy
+        // predicate (the only place eligibility is evaluated in SQL);
+        // an unreferenced parameter makes Postgres reject the query.
+        params.push(nowIso);
+        const nowParam = `$${params.length}::timestamptz`;
+        // OTA-056 eligibility, SQL mirror of checkTicketingEligibility
+        // plus the single-initiator attempt block. No order_pnrs rows =
+        // the synthesized outbound leg (fetchOrder), which passes
+        // exactly when the order is HELD for the full party.
+        const ticketingEligible = `(
+          o.status = 'HELD'
+          AND o.pnr IS NOT NULL AND o.pnr <> ''
+          AND COALESCE(o.hold_until, o.pay_by) > ${nowParam}
+          AND NOT ${scheduleChanged}
+          AND o.price_mismatch_at IS NULL
+          AND pax.passenger_count > 0
+          AND legs.bad_leg_count = 0
+          AND (att.ticketing_status IS NULL
+               OR att.ticketing_status = 'FAILED')
+          AND pay.has_clean_paid
+        )`;
+        // discrepancy = any specific reason, or PAID money that
+        // cannot be ticketed as-is (deriveSupportOperations adds
+        // PAID_NOT_TICKETABLE only when no specific reason exists;
+        // the union below is the same set).
+        where.push(`(
+          pay.late_paid_open
+          OR (pay.refunded_total > 0 AND NOT ${fullyRefunded})
+          OR o.price_mismatch_at IS NOT NULL
+          OR ${scheduleChanged}
+          OR o.status = 'PARTIAL'
+          OR att.ticketing_status = 'UNKNOWN'
+          OR (att.ticketing_status = 'FAILED' AND ${refundable})
+          OR pay.open_collected_count > 1
+          OR (${ticketed} AND ${fullyRefunded})
+          OR (${paidNotTicketed} AND NOT ${ticketingEligible}
+              AND COALESCE(att.ticketing_status, '')
+                  NOT IN ('ISSUING', 'UNKNOWN'))
+        )`);
+      }
+    }
     params.push(criteria.limit);
     const { rows } = await this.pool.query(
       `SELECT o.id, c.assignee FROM orders o
        LEFT JOIN support_cases c ON c.order_id = o.id
+       ${queueJoins}
        ${where.length > 0 ? `WHERE ${where.join(" AND ")}` : ""}
        ORDER BY o.created_at DESC LIMIT $${params.length}`,
       params,
@@ -2916,7 +3344,15 @@ export class PgStore implements Store {
     const summaries: SupportOrderSummary[] = [];
     for (const r of rows as Row[]) {
       const order = await this.fetchOrder(this.pool, String(r.id), null);
-      if (order) summaries.push({ order, assignee: (r.assignee as string | null) ?? null });
+      if (order) {
+        summaries.push({
+          order,
+          assignee: (r.assignee as string | null) ?? null,
+          operations: deriveSupportOperations(
+            order, await this.supportOperationsFacts(order.orderId), nowIso,
+          ),
+        });
+      }
     }
     return summaries;
   }
@@ -2938,6 +3374,10 @@ export class PgStore implements Store {
         id: String(r.id), orderId: String(r.order_id), author: String(r.author),
         body: String(r.body), createdAt: iso(r.created_at) as string,
       })),
+      operations: deriveSupportOperations(
+        order, await this.supportOperationsFacts(orderId),
+        new Date().toISOString(),
+      ),
     };
   }
   /**

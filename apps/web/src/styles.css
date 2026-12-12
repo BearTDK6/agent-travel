@@ -229,6 +229,24 @@ textarea:focus { outline: 2px solid var(--primary); outline-offset: 2px; }
 .support-notes li { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }
 .support-notes small { color: var(--muted); }
 .support-notes p { margin: 4px 0 0; white-space: pre-wrap; }
+/* OTA-060: operations queue tabs + refund-evidence form. Buttons keep
+   the shared >=44px touch target (.btn min-height 46px). */
+.support-queues {
+  grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px;
+}
+.support-queues .btn { flex: 1 1 auto; }
+.support-queues .btn[aria-pressed="true"] {
+  background: var(--primary); color: #fff; border-color: var(--primary);
+}
+.support-ops-form {
+  border: 1px solid var(--border); border-radius: 12px;
+  padding: 14px; margin: 16px 0; display: flex; flex-direction: column; gap: 12px;
+}
+.support-ops-form legend { font-weight: 700; padding: 0 6px; }
+.support-ops-form .btn { align-self: flex-start; }
+@media (max-width: 640px) {
+  .support-ops-form .btn { width: 100%; }
+}
 @media (min-width: 768px) {
   .support-filters { grid-template-columns: repeat(3, 1fr); }
 }

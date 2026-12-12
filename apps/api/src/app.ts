@@ -12,6 +12,7 @@ import type {
   CabinClass, FlightQuote, Order, OrderLookupOrderView, OrderStatus, PassengerCounts,
   OrderConfirmationStage, OrderConfirmationSummary,
   PaymentRefundReason, PaymentStatusSummary, Scenario,
+  SupportAction, SupportOperations, SupportQueue,
 } from "@ota/contracts";
 import { fakeOffers, filterOffersByCriteria, orderPresentation, payloadHash, roundToThousand, searchAirports, searchAirlines, isValidAirportCode } from "./domain.js";
 import {
@@ -19,6 +20,7 @@ import {
   errSearchExpired,
   InMemoryStore,
   StoreError,
+  type DerivedSupportOperations,
   type OrderConfirmationState,
   type OrderPriceSnapshot,
   type OrderRecord,
@@ -506,10 +508,57 @@ const SUPPORT_NOTE_MAX_CHARS = 2000;
 
 /**
  * OTA-042: what staff may see — masked PNR/contact/passenger names, no
- * date of birth, and a fixed action list that NEVER contains "book":
+ * date of birth, and an action list that NEVER contains "book":
  * support can claim/note/sync/release a case, never re-book it.
+ *
+ * OTA-060: the view also carries the server-derived operations state
+ * (queues, discrepancy reasons, collected/refunded amounts, ticketing
+ * state, masked documents). Actions grow only while the matching
+ * fake mode is enabled AND the store derivation found an eligible
+ * candidate — record-refund (fake gateway), issue-ticket /
+ * reconcile-ticketing (TICKETING_MODE=fake); with a mode off the
+ * action is absent and its endpoint stays 404. The transaction /
+ * attempt id is included ONLY alongside its action: it is the handle
+ * the authenticated, assignee-scoped write requires, and on its own
+ * it authorises nothing (every write re-checks staff scope in the
+ * store). Gateway references, redirect URLs, raw refund evidence and
+ * full PNR/document numbers never enter this view.
  */
-function supportOrderView(o: OrderRecord, assignee: string | null) {
+function supportOrderView(
+  o: OrderRecord,
+  assignee: string | null,
+  derived: DerivedSupportOperations,
+  modes: { paymentGatewayEnabled: boolean; ticketingEnabled: boolean },
+) {
+  const actions: SupportAction[] = ["claim", "note", "sync", "release"];
+  const operations: SupportOperations = {
+    queues: derived.queues,
+    discrepancyReasons: derived.discrepancyReasons,
+    payment: {
+      state: derived.paymentState,
+      paidAmountVnd: derived.paidAmountVnd,
+      refundedTotalVnd: derived.refundedTotalVnd,
+      refundableVnd: derived.refundableVnd,
+      resultAt: derived.resultAt,
+    },
+    ticketing: {
+      state: derived.ticketingState,
+      documents: derived.documents,
+    },
+  };
+  if (modes.paymentGatewayEnabled && derived.refundTransactionId) {
+    actions.push("record-refund");
+    operations.payment.paymentTransactionId = derived.refundTransactionId;
+  }
+  if (modes.ticketingEnabled && derived.ticketingTransactionId) {
+    actions.push("issue-ticket");
+    operations.ticketing.paymentTransactionId =
+      derived.ticketingTransactionId;
+  }
+  if (modes.ticketingEnabled && derived.reconcileAttemptId) {
+    actions.push("reconcile-ticketing");
+    operations.ticketing.attemptId = derived.reconcileAttemptId;
+  }
   return {
     orderId: o.orderId,
     orderCode: o.orderCode,
@@ -549,7 +598,8 @@ function supportOrderView(o: OrderRecord, assignee: string | null) {
     assignee,
     createdAt: o.createdAt,
     supportEscalatedAt: o.supportEscalatedAt,
-    actions: ["claim", "note", "sync", "release"],
+    operations,
+    actions,
   };
 }
 
@@ -1441,15 +1491,25 @@ export function createApp(
     }
   }
 
+  // OTA-055/056/060: fake-mode switches shared by the operations
+  // actions in the view and the write endpoints below. Off = the
+  // action is not offered and the endpoint is a plain 404.
+  const paymentGatewayEnabled = (): boolean =>
+    paymentGatewayMode === "fake" && paymentGatewayIpn !== null;
+  const supportModes = () => ({
+    paymentGatewayEnabled: paymentGatewayEnabled(),
+    ticketingEnabled: ticketingMode === "fake",
+  });
+
   app.get("/api/v1/support/orders", wrap(async (req, res) => {
     const staff = await requireSupport(req, res);
     if (!staff) return;
-    const allowed = ["code", "status", "assignee", "createdFrom", "createdTo"];
+    const allowed = ["code", "status", "assignee", "createdFrom", "createdTo", "queue"];
     const present = Object.keys(req.query);
     // Only the allowed criteria: anything else (email, phone, name...)
     // is rejected so support search can never become a PII lookup.
     if (present.some((k) => !allowed.includes(k))) {
-      return badRequest(res, "Tiêu chí tìm kiếm không được phép. Chỉ dùng code/status/assignee/createdFrom/createdTo.");
+      return badRequest(res, "Tiêu chí tìm kiếm không được phép. Chỉ dùng code/status/assignee/createdFrom/createdTo/queue.");
     }
     const criteria: Record<string, string> = {};
     for (const key of allowed) {
@@ -1459,7 +1519,7 @@ export function createApp(
       if (value.trim()) criteria[key] = value.trim();
     }
     if (Object.keys(criteria).length === 0) {
-      return badRequest(res, "Cần ít nhất một tiêu chí tìm kiếm (code/status/assignee/createdFrom/createdTo).");
+      return badRequest(res, "Cần ít nhất một tiêu chí tìm kiếm (code/status/assignee/createdFrom/createdTo/queue).");
     }
     const code = criteria.code?.toUpperCase();
     if (code !== undefined && code.length > 64) return badRequest(res, "Mã đơn/PNR quá dài.");
@@ -1488,8 +1548,18 @@ export function createApp(
     if (createdFrom && createdTo && createdFrom > createdTo) {
       return badRequest(res, "createdFrom không được sau createdTo.");
     }
+    // OTA-060: operations queue — fixed enum only, combinable with
+    // every other criterion; classification runs in the store/query
+    // before the limit. Audit below records the criterion TYPE only.
+    const queue = criteria.queue as SupportQueue | undefined;
+    if (queue !== undefined &&
+        queue !== "paid-not-ticketed" && queue !== "discrepancy") {
+      return badRequest(res, "queue chỉ nhận paid-not-ticketed hoặc discrepancy.");
+    }
     const results = await store.supportSearchOrders({
-      code, status, assignee, createdFrom, createdTo, limit: SUPPORT_SEARCH_LIMIT,
+      code, status, assignee, createdFrom, createdTo, queue,
+      nowIso: new Date().toISOString(),
+      limit: SUPPORT_SEARCH_LIMIT,
     });
     // Audit criteria TYPES + code hash + count — never the raw code.
     await store.supportAudit(staff.id, "SEARCH", null, {
@@ -1498,7 +1568,8 @@ export function createApp(
       resultCount: results.length,
     });
     res.json({
-      orders: results.map((r) => supportOrderView(r.order, r.assignee)),
+      orders: results.map((r) =>
+        supportOrderView(r.order, r.assignee, r.operations, supportModes())),
       count: results.length,
     });
   }));
@@ -1511,7 +1582,10 @@ export function createApp(
     if (!supportCase) throw errNotFound("Đơn hàng");
     await store.supportAudit(staff.id, "VIEW", orderId, {});
     res.json({
-      ...supportOrderView(supportCase.order, supportCase.assignee),
+      ...supportOrderView(
+        supportCase.order, supportCase.assignee,
+        supportCase.operations, supportModes(),
+      ),
       notes: supportCase.notes.map((n) => ({
         id: n.id, author: n.author, body: n.body, createdAt: n.createdAt,
       })),
@@ -1587,9 +1661,6 @@ export function createApp(
   // is deliberately NO payment-gateway return route: the browser
   // return URL never changes state, only a signature-verified result
   // (IPN or this signed query result) records an outcome.
-  const paymentGatewayEnabled = (): boolean =>
-    paymentGatewayMode === "fake" && paymentGatewayIpn !== null;
-
   app.post("/api/v1/support/orders/:orderId/payment-reconciliation", wrap(async (req, res) => {
     if (!paymentGatewayEnabled() || !paymentGatewayIpn) {
       return fail(res, 404, "NOT_FOUND", "Đường dẫn không tồn tại.");

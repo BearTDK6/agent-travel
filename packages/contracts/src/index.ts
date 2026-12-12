@@ -687,3 +687,75 @@ export interface TicketingResponse {
   createdAt: string;
   updatedAt: string;
 }
+
+/**
+ * OTA-060 (#61): operations queues on the support console — see
+ * docs/support-console.md. The server derives `operations` for every
+ * support list/detail row from recorded facts only (payment
+ * transactions, recorded refunds, latest ticketing attempt, order
+ * flags); the client never derives queue membership itself.
+ * - queue "paid-not-ticketed": money collected (PAID or LATE_PAID,
+ *   not yet fully refunded) and no verified ticket documents yet.
+ * - queue "discrepancy": at least one discrepancyReasons entry needs
+ *   staff attention (late payment, partial refund, price/schedule/
+ *   payment block, ticketing UNKNOWN/FAILED, PAID money that cannot
+ *   be ticketed as-is, duplicate collection, full refund on a
+ *   ticketed order).
+ * GET /api/v1/support/orders accepts `queue` with exactly those two
+ * values, combinable with code/status/assignee/createdFrom/createdTo.
+ * `actions` grows beyond claim/note/sync/release only while the
+ * matching fake mode is enabled AND the order is eligible:
+ * record-refund (fake gateway, PAID/LATE_PAID with refundable
+ * remainder, order not TICKETED), issue-ticket (TICKETING_MODE=fake,
+ * OTA-056 eligibility), reconcile-ticketing (TICKETING_MODE=fake,
+ * latest attempt UNKNOWN). Disabled modes keep the endpoints 404.
+ * paymentTransactionId / attemptId are present ONLY when the matching
+ * action is offered to the authenticated staff member — they are the
+ * handles those writes require, never gateway references. There is
+ * deliberately NO gatewayTransactionId, redirectUrl, raw refund
+ * evidenceRef, full PNR or full document number here; documents are
+ * ***last4 and only when ticketed.
+ */
+export type SupportQueue = "paid-not-ticketed" | "discrepancy";
+export type SupportDiscrepancyReason =
+  | "LATE_PAID" | "PARTIAL_REFUND" | "PRICE_MISMATCH"
+  | "SCHEDULE_CHANGED" | "PAYMENT_BLOCKED" | "TICKETING_UNKNOWN"
+  | "TICKETING_FAILED" | "PAID_NOT_TICKETABLE" | "DUPLICATE_PAYMENT"
+  | "REFUNDED_AFTER_TICKETING";
+export type SupportPaymentState =
+  | "none" | "open" | "expired" | "failed"
+  | "paid" | "late-paid" | "partially-refunded" | "refunded";
+export type SupportTicketingState =
+  | "not-started" | "issuing" | "unknown" | "failed" | "ticketed";
+export type SupportAction =
+  | "claim" | "note" | "sync" | "release"
+  | "record-refund" | "issue-ticket" | "reconcile-ticketing";
+export interface SupportOperations {
+  queues: SupportQueue[];
+  discrepancyReasons: SupportDiscrepancyReason[];
+  payment: {
+    state: SupportPaymentState;
+    /** Sum of PAID/LATE_PAID/REFUNDED transaction amounts, VND. */
+    paidAmountVnd: number;
+    /** Cumulative recorded refunds for the order, VND. */
+    refundedTotalVnd: number;
+    /** paidAmountVnd - refundedTotalVnd, floored at 0. */
+    refundableVnd: number;
+    /** When the (latest) collected result was recorded, else null. */
+    resultAt: string | null;
+    /** Only with record-refund in actions: the transaction the
+     *  refund recording must name. */
+    paymentTransactionId?: string;
+  };
+  ticketing: {
+    state: SupportTicketingState;
+    /** Masked ***last4 documents; non-empty only when ticketed. */
+    documents: TicketDocument[];
+    /** Only with reconcile-ticketing in actions. */
+    attemptId?: string;
+    /** Only with issue-ticket in actions: the PAID transaction the
+     *  issuance must name (may differ from the refund candidate when
+     *  duplicate collection happened). */
+    paymentTransactionId?: string;
+  };
+}

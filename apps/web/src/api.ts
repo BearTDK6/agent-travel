@@ -2,7 +2,8 @@ import type {
   Airport, CabinClass, ContactInput, LookupChallenge, LookupGrant, LookupOrderView,
   Offer, Order, PassengerCounts, PassengerInput, PaymentStatusResponse,
   PaymentTransaction, Quote, Scenario, SearchResult,
-  SupportNote, SupportOrder, SupportOrderDetail,
+  SupportNote, SupportOrder, SupportOrderDetail, SupportRefundReason,
+  SupportRefundResponse, SupportTicketingResponse,
 } from "./types.js";
 
 export class ApiError extends Error {
@@ -192,9 +193,14 @@ export async function searchFlights(body: Parameters<typeof api.createSearch>[0]
 /** OTA-047: support console calls (OTA-042 API). Staff authenticate
  *  with a bearer token the caller keeps in memory only — deliberately
  *  NOT the guest session cookie/CSRF flow above, and the token never
- *  goes into the URL, storage, or any error message. There is no
- *  pay/book/ticket call here: the console cannot collect money or
- *  issue/re-book a ticket. */
+ *  goes into the URL, storage, or any error message.
+ *
+ *  OTA-060: recordRefund / issueTicket / reconcileTicketing call the
+ *  OTA-055/056 endpoints, which exist only while the matching fake
+ *  mode is enabled server-side (otherwise 404) and only for the case
+ *  assignee or a lead. Recording a refund moves no money; issuing is
+ *  the fake provider. There is still no collect-payment or re-book
+ *  call here. */
 async function supportRequest<T>(
   token: string, path: string, init?: RequestInit,
 ): Promise<T> {
@@ -246,4 +252,36 @@ export const supportApi = {
   sync: (token: string, orderId: string) =>
     supportRequest<{ retrieveId: string; orderId: string; status: string }>(
       token, `${supportOrderPath(orderId)}/sync`, { method: "POST", body: "{}" }),
+  /** OTA-060/055: record refund evidence (recordedOnly — no transfer).
+   *  The Idempotency-Key comes from the caller's keeper so a retry of
+   *  the same form content replays instead of double-recording. */
+  recordRefund: (
+    token: string, orderId: string,
+    body: {
+      paymentTransactionId: string; amountVnd: number;
+      reason: SupportRefundReason; evidenceRef: string;
+    },
+    idempotencyKey: string,
+  ) => supportRequest<SupportRefundResponse>(
+    token, `${supportOrderPath(orderId)}/payment-refunds`,
+    {
+      method: "POST", body: JSON.stringify(body),
+      headers: { "Idempotency-Key": idempotencyKey },
+    }),
+  /** OTA-060/056: initiate fake ticket issuance (single initiator
+   *  server-side; UNKNOWN must be reconciled, never re-issued). */
+  issueTicket: (
+    token: string, orderId: string, paymentTransactionId: string,
+    idempotencyKey: string,
+  ) => supportRequest<SupportTicketingResponse>(
+    token, `${supportOrderPath(orderId)}/ticketing`,
+    {
+      method: "POST", body: JSON.stringify({ paymentTransactionId }),
+      headers: { "Idempotency-Key": idempotencyKey },
+    }),
+  /** OTA-060/056: query the fake provider for an UNKNOWN attempt. */
+  reconcileTicketing: (token: string, orderId: string, attemptId: string) =>
+    supportRequest<SupportTicketingResponse>(
+      token, `${supportOrderPath(orderId)}/ticketing/reconcile`,
+      { method: "POST", body: JSON.stringify({ attemptId }) }),
 };
