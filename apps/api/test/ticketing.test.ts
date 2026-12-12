@@ -569,4 +569,126 @@ describe("OTA-056 staff-assisted ticketing, fake provider (#57)", () => {
     expect(resolveTicketingMode(undefined, { TICKETING_MODE: "yes" }))
       .toBe("disabled");
   });
+
+  it("OTA-066: refund on the funding transaction is refused while ISSUING, ticket still lands once", async () => {
+    // Deferred provider: issue() stays in flight until released, so
+    // the refund attempts below race a live ISSUING attempt.
+    const inner = new FakeTicketingProvider("success");
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const deferred: TicketingProvider = {
+      issue: async (input) => { await gate; return inner.issue(input); },
+      reconcile: (input) => inner.reconcile(input),
+    };
+    const localStore = new InMemoryStore();
+    const local = await start(localStore, {
+      paymentGatewayMode: "fake",
+      paymentGatewayIpn: { merchantId: MERCHANT, secret: SECRET },
+      ticketingMode: "fake",
+      ticketingProvider: deferred,
+    });
+    const { order, record, tx } = await paidOrder(localStore, local);
+    const claimRes = await local.support(
+      "POST", `/api/v1/support/orders/${order.orderId}/claim`,
+      AGENT1_TOKEN, {});
+    expect(claimRes.status).toBe(200);
+    const issuing = local.support(
+      "POST", `/api/v1/support/orders/${order.orderId}/ticketing`,
+      AGENT1_TOKEN, { paymentTransactionId: tx.paymentTransactionId },
+      { "Idempotency-Key": "ota066-issuing-1" });
+    // Wait until the claim is durably ISSUING before racing refunds.
+    for (let i = 0; i < 100 &&
+      localStore.ticketingAttemptsFor(order.orderId)[0]?.status !== "ISSUING";
+      i++) await new Promise((r) => setTimeout(r, 5));
+    expect(localStore.ticketingAttemptsFor(order.orderId)[0].status)
+      .toBe("ISSUING");
+    expect(record.status).toBe("HELD");
+    for (const [key, amountVnd] of [
+      ["ota066-refund-full", tx.amountVnd],
+      ["ota066-refund-part", 1000],
+    ] as const) {
+      const refund = await local.support(
+        "POST", `/api/v1/support/orders/${order.orderId}/payment-refunds`,
+        LEAD_TOKEN,
+        {
+          paymentTransactionId: tx.paymentTransactionId,
+          amountVnd, reason: "CUSTOMER_REQUEST", evidenceRef: "EV-066-1",
+        },
+        { "Idempotency-Key": key });
+      expect(refund.status).toBe(422);
+    }
+    expect(localStore.paymentRefundsFor(order.orderId)).toHaveLength(0);
+    release();
+    const issued = await issuing;
+    expect(issued.status).toBe(201);
+    expect(issued.body).toMatchObject({ status: "TICKETED" });
+    expect(record.status).toBe("TICKETED");
+    expect(localStore.ticketNotificationsFor(order.orderId)).toHaveLength(1);
+  });
+
+  it("OTA-066: refund on the funding transaction is refused while UNKNOWN, reconcile still tickets", async () => {
+    provider.scenario = "timeout-issued";
+    const { order, record, tx } = await paidOrder(store, ctx);
+    await claim(order.orderId, AGENT1_TOKEN);
+    const res = await issue(order.orderId, tx.paymentTransactionId, "ota066-unknown-1");
+    expect(res.status).toBe(202);
+    expect(res.body).toMatchObject({ status: "UNKNOWN" });
+    const refund = await ctx.support(
+      "POST", `/api/v1/support/orders/${order.orderId}/payment-refunds`,
+      LEAD_TOKEN,
+      {
+        paymentTransactionId: tx.paymentTransactionId,
+        amountVnd: tx.amountVnd, reason: "CUSTOMER_REQUEST",
+        evidenceRef: "EV-066-2",
+      },
+      { "Idempotency-Key": "ota066-refund-unknown" });
+    expect(refund.status).toBe(422);
+    expect(store.paymentRefundsFor(order.orderId)).toHaveLength(0);
+    const rec = await ctx.support("POST", reconcilePath(order.orderId),
+      AGENT1_TOKEN, {});
+    expect(rec.status).toBe(200);
+    expect(rec.body).toMatchObject({ status: "TICKETED" });
+    expect(record.status).toBe("TICKETED");
+  });
+
+  it("OTA-066: completeTicketing parks UNKNOWN when funding was refunded after claim", async () => {
+    const { client, order, record, tx } = await paidOrder(store, ctx);
+    await claim(order.orderId, AGENT1_TOKEN);
+    const claimRes = await store.claimTicketing({
+      orderId: order.orderId, staffId: "agent1", role: "support",
+      paymentTransactionId: tx.paymentTransactionId,
+      idempotencyKey: "ota066-store-1",
+      nowIso: new Date().toISOString(),
+    });
+    expect(claimRes.claimed).toBe(true);
+    // Simulate a refund recorded by another path after the claim
+    // (legacy row / concurrent writer): the completion must recheck
+    // funding instead of ticketing on returned money.
+    (store as any).paymentRefunds.push({
+      refundId: "00000000-0000-4000-8000-000000000066",
+      paymentTransactionId: tx.paymentTransactionId,
+      orderId: order.orderId, amountVnd: 1000, currency: "VND",
+      reason: "CUSTOMER_REQUEST", evidenceRef: "EV-066-3",
+      recordedBy: "lead1", createdAt: new Date().toISOString(),
+      idempotencyKey: "ota066-legacy-refund",
+    });
+    const done = await store.completeTicketing({
+      orderId: order.orderId, staffId: "agent1", role: "support",
+      attemptId: claimRes.attempt.attemptId,
+      source: "ISSUE", nowIso: new Date().toISOString(),
+      documents: [{
+        passengerIndex: 0, direction: "outbound",
+        documentNumber: "7382918475066", status: "ISSUED",
+      }],
+    });
+    expect(done.status).toBe("UNKNOWN");
+    expect(done.failureReason).toBe("TICKETING_STATE_CONFLICT");
+    expect(record.status).toBe("HELD");
+    expect(store.ticketNotificationsFor(order.orderId)).toHaveLength(0);
+    const events = await store.listOrderEvents(order.orderId, client.sessionId);
+    expect(events.filter((e) => e.type === "TICKETING_TICKETED"))
+      .toHaveLength(0);
+    expect(events.filter((e) => e.type === "TICKETING_UNKNOWN"))
+      .toHaveLength(1);
+  });
 });

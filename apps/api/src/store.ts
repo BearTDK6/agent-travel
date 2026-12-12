@@ -2126,6 +2126,19 @@ export class InMemoryStore implements Store {
     if (this.orders.get(input.orderId)?.status === "TICKETED") {
       throw errPaymentRefundNotAllowed();
     }
+    // OTA-066: same guard one step earlier — while a ticketing
+    // attempt funded by THIS transaction is ISSUING/UNKNOWN (the
+    // provider call is in flight or its outcome is unproven), a
+    // refund here would let completion ticket on returned money.
+    // Scoped to the funding transaction: refunding a duplicate
+    // collection on another transaction stays allowed.
+    if (this.ticketingAttempts.some(
+      (a) => a.orderId === input.orderId &&
+        a.paymentTransactionId === tx.paymentTransactionId &&
+        a.status !== "FAILED",
+    )) {
+      throw errPaymentRefundNotAllowed();
+    }
     if (tx.status !== "PAID" && tx.status !== "LATE_PAID") {
       throw errPaymentRefundNotAllowed();
     }
@@ -2335,6 +2348,19 @@ export class InMemoryStore implements Store {
       return this.publicTicketingAttempt(attempt);
     }
     const order = this.orders.get(input.orderId) as OrderRecord;
+    // OTA-066: recheck funding at completion, not only at claim —
+    // a refund recorded after the claim (another path, legacy row)
+    // must park the attempt UNKNOWN for support instead of
+    // ticketing on returned money. The provider may already hold
+    // tickets, so this is a conflict to resolve, never FAILED.
+    const fundingTx = this.paymentTransactions.find(
+      (t) => t.paymentTransactionId === attempt.paymentTransactionId,
+    );
+    const fundingRefundedVnd = this.paymentRefunds
+      .filter((r) => r.paymentTransactionId === attempt.paymentTransactionId)
+      .reduce((sum, r) => sum + r.amountVnd, 0);
+    const fundingIntact = fundingTx?.status === "PAID" &&
+      fundingRefundedVnd === 0;
     const verified = verifyTicketDocuments(attempt, input.documents);
     // One document number must never ticket two attempts/orders.
     const hashUsedElsewhere = verified !== null && this.ticketingAttempts.some(
@@ -2346,7 +2372,7 @@ export class InMemoryStore implements Store {
     // NOT_ISSUED, then documents appear) or for an order that left
     // HELD contradicts what was proven — park it UNKNOWN for a
     // human instead of ticketing or freeing a second initiation.
-    if (!verified || hashUsedElsewhere ||
+    if (!verified || hashUsedElsewhere || !fundingIntact ||
         attempt.status === "FAILED" || order.status !== "HELD") {
       const reason = !verified || hashUsedElsewhere
         ? "DOCUMENT_VERIFICATION_FAILED"
@@ -3859,6 +3885,23 @@ export class PgStore implements Store {
           if (_order.status === "TICKETED") {
             throw errPaymentRefundNotAllowed();
           }
+          // OTA-066: nor while a ticketing attempt funded by THIS
+          // transaction is ISSUING/UNKNOWN/TICKETED — completion
+          // would ticket on returned money. The order row lock
+          // (withSupportCaseLock) serialises this against claim and
+          // completion, which take the same lock. Refunding a
+          // duplicate collection on another transaction stays
+          // allowed.
+          const fundingAttempt = await client.query(
+            `SELECT 1 FROM ticketing_attempts
+             WHERE order_id = $1 AND payment_transaction_id = $2
+               AND status <> 'FAILED'
+             LIMIT 1`,
+            [input.orderId, tx.paymentTransactionId],
+          );
+          if (fundingAttempt.rows.length > 0) {
+            throw errPaymentRefundNotAllowed();
+          }
           if (tx.status !== "PAID" && tx.status !== "LATE_PAID") {
             throw errPaymentRefundNotAllowed();
           }
@@ -4230,6 +4273,23 @@ export class PgStore implements Store {
         }
         return attempt;
       }
+      // OTA-066: recheck funding at completion, not only at claim —
+      // a refund recorded after the claim must park the attempt
+      // UNKNOWN for support instead of ticketing on returned
+      // money. Read under the order lock (withTicketingAttempt),
+      // the same lock refund recording takes.
+      const funding = await client.query(
+        `SELECT t.status,
+                COALESCE((SELECT SUM(r.amount_vnd) FROM payment_refunds r
+                          WHERE r.payment_transaction_id = t.id), 0)
+                  AS refunded_total
+         FROM payment_transactions t WHERE t.id = $1`,
+        [attempt.paymentTransactionId],
+      );
+      const fundingRow = funding.rows[0] as Row | undefined;
+      const fundingIntact = fundingRow !== undefined &&
+        String(fundingRow.status) === "PAID" &&
+        Number(fundingRow.refunded_total) === 0;
       const verified = verifyTicketDocuments(attempt, input.documents);
       // One document number must never ticket two attempts/orders
       // (the hash unique index is the backstop, this keeps the
@@ -4244,7 +4304,7 @@ export class PgStore implements Store {
         );
         hashUsedElsewhere = clash.rows.length > 0;
       }
-      if (!verified || hashUsedElsewhere ||
+      if (!verified || hashUsedElsewhere || !fundingIntact ||
           attempt.status === "FAILED" || orderStatus !== "HELD") {
         const reason = !verified || hashUsedElsewhere
           ? "DOCUMENT_VERIFICATION_FAILED"
