@@ -50,7 +50,7 @@ export const DEFAULT_SYSTEM_CONFIG: SystemConfig = {
 
 /** ---- Demo S0 API contract (OTA-003, fixed for FE/BE demo 2026-12-11) ---- */
 export type PassengerType = "ADT" | "CHD" | "INF";
-export type Scenario = "success" | "price-change" | "lost-response" | "sold-out";
+export type Scenario = "success" | "price-change" | "lost-response" | "sold-out" | "rejected";
 export type OrderStatus = "DRAFT" | "PENDING" | "HELD" | "UNKNOWN" | "REJECTED";
 
 export interface ApiError {
@@ -202,6 +202,17 @@ export interface Order {
   holdCode: string | null;
   holdUntil: string | null;
   payBy: string | null;
+  /**
+   * OTA-030: what the provider actually confirmed at book time. pnr is
+   * the provider booking reference (fake mode: deterministic from the
+   * hold client_ref, see worker pnrFor); bookedTotalPriceVnd is the
+   * confirmed total and priceDeltaVnd = booked − accepted (0 when the
+   * provider confirms at the quoted total). All three stay null until
+   * the worker records a hold outcome — a DRAFT/PENDING order has none.
+   */
+  pnr: string | null;
+  bookedTotalPriceVnd: number | null;
+  priceDeltaVnd: number | null;
   passengers: OrderPassenger[];
   contact: OrderContact;
   offer: FlightOffer;
@@ -209,4 +220,23 @@ export interface Order {
   createdAt: string;
   nextStep: string;
   actions: string[];
+}
+
+/**
+ * OTA-030: one row of the safe reconciliation log (see
+ * docs/booking-reconciliation.md). referenceHash is sha256 of the
+ * provider reference (PNR / hold code / client_ref) — the log never
+ * stores the reference itself, so it can be matched against provider
+ * records by hashing without leaking a usable booking code. priceDeltaVnd
+ * is null for outcomes without a confirmed price (UNKNOWN, REJECTED).
+ */
+export type ReconciliationOutcome = "HELD" | "REJECTED" | "UNKNOWN" | "RECONCILED";
+export interface ReconciliationEntry {
+  orderId: string;
+  commandId: string;
+  outcome: ReconciliationOutcome;
+  referenceHash: string;
+  priceDeltaVnd: number | null;
+  checkedAt: string;
+  note: string;
 }

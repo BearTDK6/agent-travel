@@ -38,7 +38,7 @@ const QUOTE_TTL_MS = 15 * 60_000;
 /** OTA-018: search-cache lifetime. A search older than this is stale:
  *  its offers must not be quoted — the client re-searches instead. */
 const SEARCH_TTL_MS = 30 * 60_000;
-const SCENARIOS: Scenario[] = ["success", "price-change", "lost-response", "sold-out"];
+const SCENARIOS: Scenario[] = ["success", "price-change", "lost-response", "sold-out", "rejected"];
 /** OTA-021: cabins the search form may request (contracts CabinClass). */
 const CABIN_CLASSES: CabinClass[] = ["ECONOMY", "PREMIUM_ECONOMY", "BUSINESS", "FIRST"];
 
@@ -137,6 +137,10 @@ function orderView(o: OrderRecord): Order {
     holdCode: o.holdCode,
     holdUntil: o.holdUntil,
     payBy: o.payBy ?? o.holdUntil,
+    // OTA-030: provider confirmation (null until the worker books).
+    pnr: o.pnr,
+    bookedTotalPriceVnd: o.bookedTotalPriceVnd,
+    priceDeltaVnd: o.priceDeltaVnd,
     passengers: o.passengers,
     contact: o.contact,
     offer: o.offer,
@@ -530,6 +534,19 @@ export function createApp(
     const order = await store.getOrder(String(req.params.orderId), sessionId);
     if (!order) throw errNotFound("Đơn hàng");
     res.json(orderView(order));
+  }));
+
+  // OTA-030: the safe reconciliation log for one order (owning session
+  // only — wrong session 404s exactly like GET /orders/:id, so the log
+  // is never leaked across sessions). Entries carry only the sha256 of
+  // the booking reference, never the PNR itself.
+  app.get("/api/v1/orders/:orderId/reconciliation", wrap(async (req, res) => {
+    const sessionId = sessionIdOf(req, res);
+    const orderId = String(req.params.orderId);
+    const order = await store.getOrder(orderId, sessionId);
+    if (!order) throw errNotFound("Đơn hàng");
+    const entries = await store.listReconciliation(orderId, sessionId);
+    res.json({ orderId, entries });
   }));
 
   app.use((_req, res) => fail(res, 404, "NOT_FOUND", "Đường dẫn không tồn tại."));

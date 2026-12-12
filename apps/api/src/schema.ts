@@ -77,6 +77,32 @@ CREATE INDEX IF NOT EXISTS orders_session_idx ON orders(session_id);
 -- "rebuilt from the stored offer" (store.snapshotFromRow), never a
 -- recorded acceptance.
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS price_snapshot JSONB;
+-- OTA-030: what the provider confirmed at book time (see
+-- docs/booking-reconciliation.md). NULL until the worker records a hold
+-- outcome: pnr is the provider booking reference, booked_total_price_vnd
+-- the confirmed total, price_delta_vnd = booked − accepted total.
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS pnr TEXT;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS booked_total_price_vnd BIGINT;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS price_delta_vnd BIGINT;
+-- OTA-030: safe reconciliation log (append-only). One row per hold
+-- outcome, written in the SAME transaction as the status change it
+-- records (like order_events, OTA-029). reference_hash is sha256 of
+-- the provider reference — the log never stores a PNR / hold code /
+-- client_ref in cleartext, so ops can match it against provider records
+-- by hashing without the log itself leaking a usable booking code.
+-- price_delta_vnd is NULL for outcomes without a confirmed price
+-- (UNKNOWN, REJECTED). Rows are never updated or deleted.
+CREATE TABLE IF NOT EXISTS reconciliation_log (
+  id BIGSERIAL PRIMARY KEY,
+  order_id UUID NOT NULL REFERENCES orders(id),
+  command_id UUID NOT NULL,
+  outcome TEXT NOT NULL,
+  reference_hash TEXT NOT NULL,
+  price_delta_vnd BIGINT,
+  note TEXT NOT NULL DEFAULT '',
+  checked_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS reconciliation_log_order_idx ON reconciliation_log(order_id, id);
 CREATE TABLE IF NOT EXISTS order_passengers (
   id SERIAL PRIMARY KEY,
   order_id UUID NOT NULL REFERENCES orders(id) ON DELETE CASCADE,

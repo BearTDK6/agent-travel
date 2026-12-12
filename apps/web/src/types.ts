@@ -1,6 +1,6 @@
 import type { CabinClass } from "@ota/contracts";
 
-export type Scenario = "success" | "price-change" | "lost-response" | "sold-out";
+export type Scenario = "success" | "price-change" | "lost-response" | "sold-out" | "rejected";
 export type PassengerType = "ADT" | "CHD" | "INF";
 export type { CabinClass } from "@ota/contracts";
 
@@ -39,6 +39,8 @@ export interface Order {
   status: "DRAFT" | "PENDING" | "HELD" | "UNKNOWN" | string;
   totalPriceVnd?: number; serviceFeeVnd?: number;
   holdCode?: string | null; holdUntil?: string | null; payBy?: string | null;
+  // OTA-030: provider confirmation (null until the worker books).
+  pnr?: string | null; bookedTotalPriceVnd?: number | null; priceDeltaVnd?: number | null;
   passengers?: PassengerInput[]; contact?: ContactInput;
   offer?: Offer | null; scenario?: string; nextStep?: string; actions?: string[];
 }

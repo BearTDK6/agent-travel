@@ -34,6 +34,7 @@ const SCENARIOS: { id: Scenario; label: string; hint: string }[] = [
   { id: "price-change", label: "Đổi giá", hint: "Giá thay đổi khi chọn gói, cần xác nhận giá mới" },
   { id: "lost-response", label: "Mất phản hồi", hint: "Đơn vào trạng thái đang kiểm tra (UNKNOWN)" },
   { id: "sold-out", label: "Hết chỗ", hint: "Gói vừa hết chỗ khi tạo báo giá, cần chọn gói khác" },
+  { id: "rejected", label: "Bị từ chối lúc giữ", hint: "Hãng từ chối giữ chỗ (REJECTED), cần chọn chuyến khác" },
 ];
 
 function orderIdFromHash(): string | null {
@@ -846,8 +847,18 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
           <div className="status-banner success">
             <h2>✓ Đã giữ chỗ thành công</h2>
             <p>Mã giữ chỗ: <strong className="hold-code">{order.holdCode ?? "—"}</strong></p>
+            {order.pnr && (
+              <p>Mã đặt chỗ (PNR): <strong className="hold-code">{order.pnr}</strong></p>
+            )}
             {(order.holdUntil || order.payBy) && (
               <p>Hạn giữ / thanh toán trước: <strong>{formatDateTimeVi((order.holdUntil ?? order.payBy) as string)}</strong></p>
+            )}
+            {typeof order.bookedTotalPriceVnd === "number" && order.bookedTotalPriceVnd !== order.totalPriceVnd && (
+              <p>Tổng tiền hãng xác nhận: <strong>{formatVnd(order.bookedTotalPriceVnd)}</strong>
+                {typeof order.priceDeltaVnd === "number" && order.priceDeltaVnd !== 0 && (
+                  <> (chênh {order.priceDeltaVnd > 0 ? "+" : ""}{formatVnd(order.priceDeltaVnd)} so với lúc đặt)</>
+                )}
+              </p>
             )}
             <p>{order.nextStep ?? "Vui lòng thanh toán trước hạn giữ để xuất vé (bản demo không thu tiền thật)."}</p>
           </div>

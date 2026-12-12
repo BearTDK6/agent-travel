@@ -13,11 +13,21 @@
  * State machine for a hold command:
  *   PENDING --claim--> DISPATCHING --success------> DONE   (order HELD)
  *                                  --lost-response-> UNKNOWN (order UNKNOWN)
+ *                                  --rejected------> DONE   (order REJECTED)
  *   UNKNOWN --reconcile after ~5s by client_ref---> DONE   (order HELD)
  *   DISPATCHING stale >30s (worker died mid-flight) is reconciled exactly
  *   like UNKNOWN: never re-dispatch, look the hold up by client_ref.
  *   DONE is terminal and is never processed again, so a restart cannot
  *   double-book.
+ *
+ * OTA-030 (#31): the provider confirmation is modelled by confirmHold()
+ * (the seam a real Airdata adapter replaces): it returns the provider
+ * booking reference (PNR), the confirmed total and the price delta, or a
+ * rejection. Every outcome is stored on the order (pnr,
+ * booked_total_price_vnd, price_delta_vnd) and written to the
+ * reconciliation_log in the SAME transaction as the status change —
+ * the log stores only sha256 of the reference, never the PNR / hold
+ * code itself (see docs/booking-reconciliation.md).
  *
  * The fake provider is in-process and instant, so one unit of work runs in a
  * single short transaction. A real provider call must NOT hold this
@@ -63,7 +73,7 @@ export interface Db {
 export type ProcessOutcome =
   | { action: "idle" }
   | {
-      action: "held" | "unknown" | "reconciled";
+      action: "held" | "unknown" | "reconciled" | "rejected";
       commandId: string;
       orderId: string;
       scenario: string | null;
@@ -90,6 +100,100 @@ export function holdCodeFor(clientRef: string): string {
   return HOLD_CODE_PREFIX + suffix;
 }
 
+/**
+ * OTA-030: deterministic fake PNR for a client_ref — 6 chars from
+ * sha256("pnr:" + client_ref), so it never collides with the hold code
+ * (different domain separator) and a reconcile reproduces the same PNR
+ * instead of minting a second booking. A real provider returns its own
+ * PNR here; this function is the fake stand-in (see confirmHold).
+ */
+export function pnrFor(clientRef: string): string {
+  const digest = createHash("sha256").update(`pnr:${clientRef}`, "utf8").digest();
+  let pnr = "";
+  for (let i = 0; i < 6; i += 1) {
+    pnr += HOLD_CODE_CHARSET[digest[i] % HOLD_CODE_CHARSET.length];
+  }
+  return pnr;
+}
+
+/**
+ * OTA-030: sha256 of a booking reference for the reconciliation log.
+ * The log stores only this hash — matching a provider record means
+ * hashing the provider-side reference, never reading a usable PNR
+ * out of the log.
+ */
+export function referenceHash(reference: string): string {
+  return createHash("sha256").update(reference, "utf8").digest("hex");
+}
+
+/** Mirror of the api's roundToThousand — the worker owns no api code. */
+function roundToThousand(vnd: number): number {
+  return Math.round(vnd / 1000) * 1000;
+}
+
+/** OTA-030: fare ×1.08 on a book-time price move — same factor as the
+ *  quote-time move (docs/pricing-rules.md); the service fee never moves. */
+export const PRICE_CHANGE_FACTOR = 1.08;
+
+export interface ConfirmHoldResult {
+  outcome: "held" | "rejected" | "unknown";
+  /** Provider booking reference (PNR). Only for held outcomes. */
+  pnr: string | null;
+  /** Total the provider confirmed. Only for held outcomes. */
+  confirmedTotalVnd: number | null;
+  /** confirmedTotalVnd − order total. Only for held outcomes. */
+  priceDeltaVnd: number | null;
+  /** Machine-readable reason for a rejection (null otherwise). */
+  reason: string | null;
+}
+
+/**
+ * OTA-030: the provider book-confirmation seam. A real Airdata adapter
+ * replaces this function (POST /flights/book → PNR / expiry / confirmed
+ * total, or a rejection) — the worker's state machine, events and
+ * reconciliation log stay the same. Fake semantics by scenario:
+ *   success        → held at the accepted total (delta 0)
+ *   price-change   → held, fare ×1.08 (fee unchanged), delta recorded
+ *   lost-response  → unknown; the hold may exist, never guess, reconcile
+ *   sold-out       → rejected (seat gone between quote and book)
+ *   rejected       → rejected (provider refuses the hold)
+ * Any other scenario behaves like success (defensive default).
+ */
+export function confirmHold(
+  clientRef: string,
+  scenario: string | null,
+  orderTotalVnd: number,
+  serviceFeeVnd: number,
+): ConfirmHoldResult {
+  if (scenario === "sold-out") {
+    return { outcome: "rejected", pnr: null, confirmedTotalVnd: null, priceDeltaVnd: null, reason: "SOLD_OUT" };
+  }
+  if (scenario === "rejected") {
+    return { outcome: "rejected", pnr: null, confirmedTotalVnd: null, priceDeltaVnd: null, reason: "PROVIDER_REJECTED" };
+  }
+  if (scenario === "lost-response") {
+    return { outcome: "unknown", pnr: null, confirmedTotalVnd: null, priceDeltaVnd: null, reason: null };
+  }
+  if (scenario === "price-change") {
+    const confirmedTotalVnd =
+      roundToThousand((orderTotalVnd - serviceFeeVnd) * PRICE_CHANGE_FACTOR) + serviceFeeVnd;
+    return {
+      outcome: "held",
+      pnr: pnrFor(clientRef),
+      confirmedTotalVnd,
+      priceDeltaVnd: confirmedTotalVnd - orderTotalVnd,
+      reason: null,
+    };
+  }
+  return {
+    outcome: "held",
+    pnr: pnrFor(clientRef),
+    confirmedTotalVnd: orderTotalVnd,
+    priceDeltaVnd: 0,
+    reason: null,
+  };
+}
+
 const RECONCILE_CANDIDATE_SQL = `
   SELECT id, order_id, client_ref, scenario, status, attempts
   FROM hold_commands
@@ -107,15 +211,51 @@ const CLAIM_PENDING_SQL = `
   LIMIT 1
   FOR UPDATE SKIP LOCKED`;
 
-// COALESCE keeps an already-issued hold_code/hold_until stable when a
+const SELECT_ORDER_PRICING_SQL = `
+  SELECT total_price_vnd, service_fee_vnd
+  FROM orders
+  WHERE id = $1`;
+
+async function readOrderPricing(
+  client: DbClient,
+  orderId: string,
+): Promise<{ totalPriceVnd: number; serviceFeeVnd: number }> {
+  const { rows } = await client.query<{ total_price_vnd: unknown; service_fee_vnd: unknown }>(
+    SELECT_ORDER_PRICING_SQL,
+    [orderId],
+  );
+  if (rows.length === 0) throw new Error(`no order ${orderId}`);
+  return { totalPriceVnd: Number(rows[0].total_price_vnd), serviceFeeVnd: Number(rows[0].service_fee_vnd) };
+}
+
+// COALESCE keeps an already-issued hold_code/hold_until/pnr stable when a
 // reconcile re-runs over an order that was in fact held before the crash.
-const MARK_ORDER_HELD_SQL = `
+const MARK_ORDER_BOOKED_SQL = `
   UPDATE orders
   SET status = 'HELD',
       hold_code = COALESCE(hold_code, $2),
       hold_until = COALESCE(hold_until, $3::timestamptz),
+      pnr = COALESCE(pnr, $4),
+      booked_total_price_vnd = COALESCE(booked_total_price_vnd, $5),
+      price_delta_vnd = COALESCE(price_delta_vnd, $6),
       updated_at = $1::timestamptz
-  WHERE id = $4`;
+  WHERE id = $7`;
+
+// The <> 'HELD' guard: a hold that was already recorded must never be
+// overwritten by a late rejection for the same order.
+const MARK_ORDER_REJECTED_SQL = `
+  UPDATE orders
+  SET status = 'REJECTED', updated_at = $1::timestamptz
+  WHERE id = $2 AND status <> 'HELD'`;
+
+/**
+ * OTA-030: one row of the safe reconciliation log, written in the same
+ * transaction as the status change. $4 is sha256 of the reference
+ * (referenceHash) — never the PNR / hold code itself.
+ */
+const INSERT_RECONCILIATION_SQL = `
+  INSERT INTO reconciliation_log (order_id, command_id, outcome, reference_hash, price_delta_vnd, note)
+  VALUES ($1, $2, $3, $4, $5, $6)`;
 
 /**
  * OTA-029 (#30, TC-18): record a domain event in the same transaction as
@@ -152,10 +292,53 @@ export async function processOnce(db: Db, now: Date = new Date()): Promise<Proce
       const cmd = reconcile.rows[0];
       // Look the hold up by client_ref (fake provider: it always exists,
       // the response was merely lost). Never send a second hold command.
-      await client.query(MARK_ORDER_HELD_SQL, [
+      // A stale DISPATCHING for a scenario the provider rejects is the
+      // one case where the lookup comes back empty — then the order is
+      // REJECTED, not guessed HELD.
+      const pricing = await readOrderPricing(client, cmd.order_id);
+      const confirm = confirmHold(cmd.client_ref, cmd.scenario, pricing.totalPriceVnd, pricing.serviceFeeVnd);
+      if (confirm.outcome === "rejected") {
+        await client.query(MARK_ORDER_REJECTED_SQL, [now, cmd.order_id]);
+        await client.query(
+          "UPDATE hold_commands SET status = 'DONE', updated_at = $1::timestamptz WHERE id = $2",
+          [now, cmd.id],
+        );
+        await client.query(INSERT_EVENT_SQL, [
+          cmd.order_id,
+          "BOOK_REJECTED",
+          JSON.stringify({ commandId: cmd.id, scenario: cmd.scenario, reason: confirm.reason }),
+        ]);
+        // OTA-030: reconciliation row in the same transaction.
+        await client.query(INSERT_RECONCILIATION_SQL, [
+          cmd.order_id,
+          cmd.id,
+          "REJECTED",
+          referenceHash(cmd.client_ref),
+          null,
+          confirm.reason ?? "PROVIDER_REJECTED",
+        ]);
+        await client.query("COMMIT");
+        return {
+          action: "rejected",
+          commandId: cmd.id,
+          orderId: cmd.order_id,
+          scenario: cmd.scenario,
+          attempts: cmd.attempts,
+        };
+      }
+      // Held on lookup — including "lost-response": the response was
+      // lost, not the hold. confirmHold's unknown has no PNR/total, so
+      // fall back to the deterministic PNR and the accepted total.
+      const pnr = confirm.pnr ?? pnrFor(cmd.client_ref);
+      const confirmedTotalVnd = confirm.confirmedTotalVnd ?? pricing.totalPriceVnd;
+      const priceDeltaVnd = confirm.priceDeltaVnd ?? 0;
+      await client.query(MARK_ORDER_BOOKED_SQL, [
         now,
         holdCodeFor(cmd.client_ref),
         new Date(now.getTime() + HOLD_DURATION_MS),
+        pnr,
+        confirmedTotalVnd,
+        priceDeltaVnd,
         cmd.order_id,
       ]);
       await client.query(
@@ -167,6 +350,15 @@ export async function processOnce(db: Db, now: Date = new Date()): Promise<Proce
         cmd.order_id,
         "BOOK_RECONCILED",
         JSON.stringify({ commandId: cmd.id, scenario: cmd.scenario }),
+      ]);
+      // OTA-030: reconciliation row in the same transaction.
+      await client.query(INSERT_RECONCILIATION_SQL, [
+        cmd.order_id,
+        cmd.id,
+        "RECONCILED",
+        referenceHash(pnr),
+        priceDeltaVnd,
+        "Đối soát theo mã tham chiếu: hãng đã giữ chỗ.",
       ]);
       await client.query("COMMIT");
       return {
@@ -192,7 +384,11 @@ export async function processOnce(db: Db, now: Date = new Date()): Promise<Proce
       [now, cmd.id],
     );
 
-    if (cmd.scenario === "lost-response") {
+    // OTA-030: the provider confirmation (fake semantics by scenario).
+    const pricing = await readOrderPricing(client, cmd.order_id);
+    const confirm = confirmHold(cmd.client_ref, cmd.scenario, pricing.totalPriceVnd, pricing.serviceFeeVnd);
+
+    if (confirm.outcome === "unknown") {
       // Provider may or may not have created the hold; we never guess and
       // never re-send. Park both rows in UNKNOWN for reconcile by client_ref.
       await client.query(MARK_ORDER_UNKNOWN_SQL, [now, cmd.order_id]);
@@ -206,6 +402,16 @@ export async function processOnce(db: Db, now: Date = new Date()): Promise<Proce
         "BOOK_UNKNOWN",
         JSON.stringify({ commandId: cmd.id, scenario: cmd.scenario }),
       ]);
+      // OTA-030: reconciliation row in the same transaction. No PNR
+      // exists yet, so the reference is the client_ref (hashed).
+      await client.query(INSERT_RECONCILIATION_SQL, [
+        cmd.order_id,
+        cmd.id,
+        "UNKNOWN",
+        referenceHash(cmd.client_ref),
+        null,
+        "Mất phản hồi từ hãng — chờ đối soát theo mã tham chiếu.",
+      ]);
       await client.query("COMMIT");
       return {
         action: "unknown",
@@ -216,11 +422,46 @@ export async function processOnce(db: Db, now: Date = new Date()): Promise<Proce
       };
     }
 
-    // Default / 'success' scenario: fake provider confirms the hold.
-    await client.query(MARK_ORDER_HELD_SQL, [
+    if (confirm.outcome === "rejected") {
+      // Provider refused the hold (seat gone / provider rejection).
+      // No PNR, no hold code; the customer picks another flight.
+      await client.query(MARK_ORDER_REJECTED_SQL, [now, cmd.order_id]);
+      await client.query(
+        "UPDATE hold_commands SET status = 'DONE', updated_at = $1::timestamptz WHERE id = $2",
+        [now, cmd.id],
+      );
+      await client.query(INSERT_EVENT_SQL, [
+        cmd.order_id,
+        "BOOK_REJECTED",
+        JSON.stringify({ commandId: cmd.id, scenario: cmd.scenario, reason: confirm.reason }),
+      ]);
+      // OTA-030: reconciliation row in the same transaction.
+      await client.query(INSERT_RECONCILIATION_SQL, [
+        cmd.order_id,
+        cmd.id,
+        "REJECTED",
+        referenceHash(cmd.client_ref),
+        null,
+        confirm.reason ?? "PROVIDER_REJECTED",
+      ]);
+      await client.query("COMMIT");
+      return {
+        action: "rejected",
+        commandId: cmd.id,
+        orderId: cmd.order_id,
+        scenario: cmd.scenario,
+        attempts,
+      };
+    }
+
+    // Held: fake provider confirms the hold (possibly at a changed price).
+    await client.query(MARK_ORDER_BOOKED_SQL, [
       now,
       holdCodeFor(cmd.client_ref),
       new Date(now.getTime() + HOLD_DURATION_MS),
+      confirm.pnr,
+      confirm.confirmedTotalVnd,
+      confirm.priceDeltaVnd,
       cmd.order_id,
     ]);
     await client.query(
@@ -232,6 +473,15 @@ export async function processOnce(db: Db, now: Date = new Date()): Promise<Proce
       cmd.order_id,
       "BOOK_HELD",
       JSON.stringify({ commandId: cmd.id, scenario: cmd.scenario }),
+    ]);
+    // OTA-030: reconciliation row in the same transaction.
+    await client.query(INSERT_RECONCILIATION_SQL, [
+      cmd.order_id,
+      cmd.id,
+      "HELD",
+      referenceHash(confirm.pnr ?? cmd.client_ref),
+      confirm.priceDeltaVnd,
+      "Hãng xác nhận giữ chỗ.",
     ]);
     await client.query("COMMIT");
     return {

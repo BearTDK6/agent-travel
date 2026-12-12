@@ -102,6 +102,15 @@ export interface OrderRecord {
   holdCode: string | null;
   holdUntil: string | null;
   payBy: string | null;
+  /**
+   * OTA-030: what the provider confirmed at book time — written by the
+   * worker, never by the client. Null until a hold outcome is recorded.
+   * pnr is the provider booking reference; bookedTotalPriceVnd the
+   * confirmed total; priceDeltaVnd = booked − accepted total.
+   */
+  pnr: string | null;
+  bookedTotalPriceVnd: number | null;
+  priceDeltaVnd: number | null;
   passengers: OrderPassenger[];
   contact: OrderContact;
   offer: FlightOffer;
@@ -175,13 +184,31 @@ export type OrderEventType =
   | "BOOK_INITIATED"
   | "BOOK_HELD"
   | "BOOK_UNKNOWN"
-  | "BOOK_RECONCILED";
+  | "BOOK_RECONCILED"
+  | "BOOK_REJECTED";
 export interface OrderEvent {
   seq: number;
   orderId: string;
   type: OrderEventType;
   payload: Record<string, unknown>;
   createdAt: string;
+}
+
+/**
+ * OTA-030: one row of the safe reconciliation log (schema.ts). The
+ * reference itself is never stored here — only its sha256, so the log
+ * can be matched against provider records by hashing. priceDeltaVnd is
+ * null for outcomes without a confirmed price (UNKNOWN, REJECTED).
+ */
+export type ReconciliationOutcome = "HELD" | "REJECTED" | "UNKNOWN" | "RECONCILED";
+export interface ReconciliationEntry {
+  orderId: string;
+  commandId: string;
+  outcome: ReconciliationOutcome;
+  referenceHash: string;
+  priceDeltaVnd: number | null;
+  checkedAt: string;
+  note: string;
 }
 
 export interface Store {
@@ -198,6 +225,11 @@ export interface Store {
   /** OTA-029: events for one order, oldest first; [] when the order does
    *  not exist or belongs to another session (same rule as getOrder). */
   listOrderEvents(orderId: string, sessionId: string): Promise<OrderEvent[]>;
+  /** OTA-030: safe reconciliation log for one order, oldest first; []
+   *  when the order does not exist or belongs to another session
+   *  (same rule as getOrder). The in-memory store has no worker, so
+   *  it always returns [] — the log only exists where the worker runs. */
+  listReconciliation(orderId: string, sessionId: string): Promise<ReconciliationEntry[]>;
   close(): Promise<void>;
 }
 
@@ -296,6 +328,10 @@ export class InMemoryStore implements Store {
       holdCode: null,
       holdUntil: null,
       payBy: null,
+      // OTA-030: no provider confirmation yet.
+      pnr: null,
+      bookedTotalPriceVnd: null,
+      priceDeltaVnd: null,
       passengers: input.passengers,
       contact: input.contact,
       offer: quote.offer,
@@ -325,6 +361,11 @@ export class InMemoryStore implements Store {
     const rec = this.orders.get(orderId);
     if (!rec || rec.sessionId !== sessionId) return [];
     return this.events.filter((e) => e.orderId === orderId);
+  }
+  async listReconciliation(): Promise<ReconciliationEntry[]> {
+    // OTA-030: the in-memory store has no worker, so no reconciliation
+    // rows are ever written here; Postgres is where the log lives.
+    return [];
   }
   async bookOrder(input: BookOrderInput): Promise<OrderRecord> {
     const order = await this.getOrder(input.orderId, input.sessionId);
@@ -505,6 +546,15 @@ export class PgStore implements Store {
       totalPriceVnd: Number(r.total_price_vnd), serviceFeeVnd: Number(r.service_fee_vnd),
       holdCode: (r.hold_code as string | null) ?? null,
       holdUntil: iso(r.hold_until), payBy: iso(r.pay_by),
+      // OTA-030: provider confirmation recorded by the worker; NULL
+      // for orders created before OTA-030 or not yet booked.
+      pnr: (r.pnr as string | null) ?? null,
+      bookedTotalPriceVnd: r.booked_total_price_vnd === null || r.booked_total_price_vnd === undefined
+        ? null
+        : Number(r.booked_total_price_vnd),
+      priceDeltaVnd: r.price_delta_vnd === null || r.price_delta_vnd === undefined
+        ? null
+        : Number(r.price_delta_vnd),
       passengers: pax.rows.map((p: Row) => decryptPassenger({
         type: p.type as OrderPassenger["type"],
         firstName: String(p.first_name), lastName: String(p.last_name),
@@ -535,6 +585,24 @@ export class PgStore implements Store {
       type: r.type as OrderEventType,
       payload: r.payload as Record<string, unknown>,
       createdAt: iso(r.created_at) as string,
+    }));
+  }
+
+  async listReconciliation(orderId: string, sessionId: string): Promise<ReconciliationEntry[]> {
+    const { rows } = await this.pool.query(
+      `SELECT l.order_id, l.command_id, l.outcome, l.reference_hash, l.price_delta_vnd, l.note, l.checked_at
+       FROM reconciliation_log l JOIN orders o ON o.id = l.order_id
+       WHERE l.order_id = $1 AND o.session_id = $2 ORDER BY l.id ASC`,
+      [orderId, sessionId],
+    );
+    return rows.map((r: Row) => ({
+      orderId: String(r.order_id),
+      commandId: String(r.command_id),
+      outcome: r.outcome as ReconciliationOutcome,
+      referenceHash: String(r.reference_hash),
+      priceDeltaVnd: r.price_delta_vnd === null ? null : Number(r.price_delta_vnd),
+      checkedAt: iso(r.checked_at) as string,
+      note: String(r.note ?? ""),
     }));
   }
 
