@@ -34,6 +34,31 @@ class SupportChunkBoundary extends Component<
     );
   }
 }
+/** OTA-008: app-level boundary. A render crash anywhere must land on a
+ *  recovery card, not a blank page. The card shows no error detail
+ *  (it can carry passenger/order data) and never auto-retries a write:
+ *  reload only re-reads state from the server. */
+export class AppErrorBoundary extends Component<
+  { children: ReactNode }, { failed: boolean }
+> {
+  state = { failed: false };
+  static getDerivedStateFromError() { return { failed: true }; }
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return (
+      <main className="container">
+        <section className="card" role="alert">
+          <h1>Trang gặp sự cố hiển thị</h1>
+          <p>Chúng tôi chưa thực hiện lại bất kỳ thao tác giữ chỗ hay
+            thanh toán nào. Tải lại trang để xem trạng thái mới nhất
+            từ máy chủ.</p>
+          <button type="button" className="btn primary"
+            onClick={() => window.location.reload()}>Tải lại trang</button>
+        </section>
+      </main>
+    );
+  }
+}
 import { ApiError, api, newIdempotencyKey, searchFlights, serverNowMs } from "./api.js";
 import {
   applyRobotsMeta, funnelAnalytics, leadDaysBand, passengerBand,
@@ -50,8 +75,8 @@ import {
   maskLookupContactInput, nextShownCount, normalizeLookupOtpInput, passengerReviewRows, secondsUntil,
   validateLookupRequest,
   confirmationDocumentRows, confirmationView,
-  isFakeGatewayRedirect, orderPollDelayMs, orderStatusGuidance, orderTrackingView, parseOrderIdFromHash,
-  parsePaymentReturnHint, passengerTypeList, paymentCountdownSeconds, paymentScreenState,
+  isFakeGatewayRedirect, orderPollDelayMs, orderStatusGuidance, orderTrackingView,
+  parseHashRoute, parsePaymentReturnHint, passengerTypeList, paymentCountdownSeconds, paymentScreenState,
   paymentStatusLabel, quoteVersionKey, resultsEmptyState, validateGatewayRedirect,
   reviewConsentValid, totalPassengers, visibleOffers,
   validatePassengerForm, validateSearchCriteria,
@@ -64,7 +89,7 @@ import type {
   Scenario, SearchResult,
 } from "./types.js";
 
-type Screen = "search" | "results" | "checkout" | "order" | "lookup" | "support";
+type Screen = "search" | "results" | "checkout" | "order" | "lookup" | "support" | "not-found";
 
 const FALLBACK_AIRPORTS: Airport[] = [
   { code: "HAN", name: "Sân bay Nội Bài", city: "Hà Nội" },
@@ -85,26 +110,22 @@ const SCENARIOS: { id: Scenario; label: string; hint: string }[] = [
   { id: "rejected", label: "Bị từ chối lúc giữ", hint: "Hãng từ chối giữ chỗ (REJECTED), cần chọn chuyến khác" },
 ];
 
-function orderIdFromHash(): string | null {
-  // OTA-058: tolerates a gateway-return query after the id
-  // (#/don-hang/<id>?payment=success) — the query is stripped and
-  // only ever treated as a reconciliation hint, never as success.
-  return parseOrderIdFromHash(window.location.hash);
-}
-// OTA-046: the lookup hash carries no code/grant — both stay in memory,
-// so a shared/refreshed link can never reopen someone else's order.
-function isLookupHash(): boolean {
-  return window.location.hash === "#/tra-cuu";
-}
-// OTA-047: the support hash carries no staff token — it lives only in
-// SupportScreen memory, so a shared/refreshed link opens a login form.
-function isSupportHash(): boolean {
-  return window.location.hash === "#/ho-tro";
+// OTA-008: all hash routing goes through parseHashRoute (logic.ts).
+// OTA-046/047: lookup/support hashes carry no code/grant/staff token —
+// those stay in memory, so a shared/refreshed link opens a fresh form.
+function initialRoute() {
+  return parseHashRoute(window.location.hash);
 }
 
 export default function App() {
   const [config, setConfig] = useState<SystemConfig>(DEFAULT_SYSTEM_CONFIG);
-  const [screen, setScreen] = useState<Screen>(() => (orderIdFromHash() ? "order" : isLookupHash() ? "lookup" : isSupportHash() ? "support" : "search"));
+  const [screen, setScreen] = useState<Screen>(() => {
+    const route = initialRoute();
+    return route.kind === "order" ? "order"
+      : route.kind === "lookup" ? "lookup"
+      : route.kind === "support" ? "support"
+      : route.kind === "unknown" ? "not-found" : "search";
+  });
   const [sessionError, setSessionError] = useState<string | null>(null);
   const [origin, setOrigin] = useState<Airport>(FALLBACK_AIRPORTS[0]);
   const [destination, setDestination] = useState<Airport>(FALLBACK_AIRPORTS[1]);
@@ -123,21 +144,33 @@ export default function App() {
   const [quote, setQuote] = useState<Quote | null>(null);
   const [quoteBusy, setQuoteBusy] = useState<string | null>(null);
   const [priceChange, setPriceChange] = useState<Quote | null>(null);
-  const [orderId, setOrderId] = useState<string | null>(() => orderIdFromHash());
+  const [orderId, setOrderId] = useState<string | null>(() => {
+    const route = initialRoute();
+    return route.kind === "order" ? route.orderId : null;
+  });
   // OTA-033 (TC-14): the passenger/contact draft lives here, not in
   // CheckoutScreen, so going back to pick another flight/package and
   // returning in the same open session does not lose the form. Memory
   // only — never localStorage (passenger PII stays off disk).
   const [checkoutDraft, setCheckoutDraft] = useState<CheckoutDraft | null>(null);
 
-  useEffect(() => {
-    void (async () => {
-      try { await api.session(); } catch {
-        setSessionError("Chưa kết nối được tới máy chủ demo — bạn vẫn xem được giao diện, tìm chuyến sẽ báo lỗi nếu API chưa sẵn sàng.");
-      }
-      setConfig(await fetchSystemConfig());
-    })();
+  const [sessionRetrying, setSessionRetrying] = useState(false);
+  // OTA-008: session/config load is a safe read — the error banner
+  // offers an explicit retry instead of stranding the user on a
+  // dead session until they guess to reload.
+  const loadSession = useCallback(async () => {
+    setSessionRetrying(true);
+    try {
+      await api.session();
+      setSessionError(null);
+    } catch {
+      setSessionError("Chưa kết nối được tới máy chủ demo — bạn vẫn xem được giao diện, tìm chuyến sẽ báo lỗi nếu API chưa sẵn sàng.");
+    } finally {
+      setSessionRetrying(false);
+    }
+    setConfig(await fetchSystemConfig());
   }, []);
+  useEffect(() => { void loadSession(); }, [loadSession]);
 
   // OTA-071: the static <title> in index.html is brand-free; the real
   // brand from SystemConfig takes over once config loads (PO decision:
@@ -151,10 +184,17 @@ export default function App() {
       // OTA-070: private hash screens (order/lookup/support) are
       // noindex; the public search landing stays indexable.
       applyRobotsMeta(window.location.hash);
-      const id = orderIdFromHash();
-      if (id) { setOrderId(id); setScreen("order"); }
-      else if (isLookupHash()) setScreen("lookup");
-      else if (isSupportHash()) setScreen("support");
+      const route = parseHashRoute(window.location.hash);
+      // OTA-008: "#noi-dung" is the skip-link anchor, not a route.
+      if (route.kind === "anchor") return;
+      if (route.kind === "order") { setOrderId(route.orderId); setScreen("order"); }
+      else if (route.kind === "lookup") setScreen("lookup");
+      else if (route.kind === "support") setScreen("support");
+      else if (route.kind === "unknown") setScreen("not-found");
+      // Back to an empty hash leaves private screens for search;
+      // internal results/checkout screens never change the hash, so
+      // this only fires on real navigation.
+      else setScreen("search");
     };
     onHash();
     window.addEventListener("hashchange", onHash);
@@ -330,7 +370,22 @@ export default function App() {
             </li>
           ))}
         </ol>
-        {sessionError && screen !== "order" && screen !== "lookup" && screen !== "support" && <p className="alert warn">{sessionError}</p>}
+        {sessionError && screen !== "order" && screen !== "lookup" && screen !== "support" && screen !== "not-found" && (
+          <p className="alert warn" role="alert">{sessionError}{" "}
+            <button type="button" className="btn ghost" disabled={sessionRetrying}
+              onClick={() => void loadSession()}>
+              {sessionRetrying ? "Đang thử kết nối lại…" : "Thử kết nối lại"}
+            </button>
+          </p>
+        )}
+        {screen === "not-found" && (
+          <section className="card" role="alert">
+            <h1>Không tìm thấy trang</h1>
+            <p>Đường dẫn này không thuộc ứng dụng đặt vé. Kiểm tra lại
+              đường dẫn, hoặc quay về tìm chuyến.</p>
+            <button type="button" className="btn primary" onClick={resetToSearch}>Về tìm chuyến</button>
+          </section>
+        )}
         {screen === "lookup" && (
           <LookupScreen config={config} onNewBooking={resetToSearch} />
         )}
@@ -589,7 +644,13 @@ function SearchScreen(p: {
           ))}
         </div>
       </fieldset>
-      {p.error && <p className="alert error" role="alert">{p.error}</p>}
+      {p.error && (
+        <p className="alert error" role="alert">{p.error}{" "}
+          {/* OTA-008: searching is a safe read — explicit retry. */}
+          <button type="button" className="btn ghost" disabled={p.searching}
+            onClick={p.onSearch}>Thử tìm lại</button>
+        </p>
+      )}
       <button type="button" className="btn primary big" disabled={p.searching} onClick={p.onSearch}>
         {p.searching ? "Đang tìm chuyến…" : `Tìm chuyến ${p.origin.code} → ${p.destination.code}`}
       </button>

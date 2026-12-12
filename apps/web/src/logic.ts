@@ -1090,6 +1090,37 @@ export function parseOrderIdFromHash(hash: string): string | null {
   }
 }
 
+/** OTA-008: the SPA hash-route convention in one pure parser.
+ *  - "" / "#" / "#/"            -> search (also where Back lands)
+ *  - "#/don-hang/<id>[?hint]"   -> order (query is a hint only, OTA-058)
+ *  - "#/tra-cuu" / "#/ho-tro"   -> lookup / support (no query: a query
+ *    there could only carry a token, which must never ride the URL)
+ *  - "#noi-dung"                -> in-page anchor (skip link), not a route
+ *  - anything else              -> unknown (show not-found, never keep
+ *    rendering the previous screen under a foreign hash) */
+export type HashRoute =
+  | { kind: "search" }
+  | { kind: "order"; orderId: string }
+  | { kind: "lookup" }
+  | { kind: "support" }
+  | { kind: "anchor" }
+  | { kind: "unknown" };
+
+export function parseHashRoute(hash: string): HashRoute {
+  if (hash === "" || hash === "#" || hash === "#/") return { kind: "search" };
+  if (hash === "#noi-dung") return { kind: "anchor" };
+  if (hash === "#/tra-cuu" || hash === "#/tra-cuu/") return { kind: "lookup" };
+  if (hash === "#/ho-tro" || hash === "#/ho-tro/") return { kind: "support" };
+  const orderId = parseOrderIdFromHash(hash);
+  // parseOrderIdFromHash tolerates a trailing query but also a trailing
+  // path segment ("#/don-hang/<id>/extra"); only the exact shape (id
+  // plus optional query) is a route this app ever generates.
+  if (orderId && /^#\/don-hang\/[^/?&#]+(\?[^#]*)?$/.test(hash)) {
+    return { kind: "order", orderId };
+  }
+  return { kind: "unknown" };
+}
+
 /** OTA-058: may the UI link to this gateway redirect? Only https,
  *  no embedded credentials, and never a `.invalid` host (the fake
  *  gateway of OTA-053 — linking there would strand the customer on

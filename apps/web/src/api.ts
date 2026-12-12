@@ -14,6 +14,50 @@ export class ApiError extends Error {
   }
 }
 
+/** OTA-008: one error convention for every API call. Server payloads
+ *  are untrusted shape-wise: a non-string message/code must never reach
+ *  React (rendering an object crashes the screen) or comparisons. */
+export function apiErrorFromResponse(status: number, data: unknown): ApiError {
+  const rec = (data && typeof data === "object") ? data as Record<string, unknown> : null;
+  const message = [rec?.message, rec?.error]
+    .find((v): v is string => typeof v === "string" && v.trim().length > 0);
+  const code = typeof rec?.code === "string" && rec.code ? rec.code : undefined;
+  return new ApiError(status, message ?? `Máy chủ trả lỗi ${status}. Vui lòng thử lại.`, code);
+}
+
+/** OTA-008: a 2xx whose body is empty / not JSON is a broken response,
+ *  not a successful `null` the caller then dereferences. Every endpoint
+ *  this client calls answers JSON. */
+export function requireJsonData<T>(_status: number, data: unknown): T {
+  if (data === null || data === undefined) {
+    throw new ApiError(502, "Máy chủ trả dữ liệu không đọc được. Vui lòng thử lại.", "BAD_RESPONSE");
+  }
+  return data as T;
+}
+
+/** OTA-008: no request may hang forever behind a spinner. The abort is
+ *  client-side only — the server may still have applied a write — so a
+ *  timeout is reported as an unclear outcome, never as a clean failure
+ *  that invites a blind duplicate retry. */
+export const API_TIMEOUT_MS = 30_000;
+
+async function fetchWithTimeout(path: string, init: RequestInit): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), API_TIMEOUT_MS);
+  try {
+    return await fetch(path, { ...init, signal: controller.signal });
+  } catch (e) {
+    if (e instanceof Error && e.name === "AbortError") {
+      throw new ApiError(0,
+        "Máy chủ phản hồi quá lâu nên chưa rõ kết quả. Kiểm tra trạng thái đơn trước khi thử lại thao tác giữ chỗ/thanh toán.",
+        "TIMEOUT");
+    }
+    throw new ApiError(0, "Không kết nối được tới máy chủ. Vui lòng kiểm tra mạng và thử lại.");
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 // CSRF token for the guest session, issued by GET /api/v1/session and
 // required on every POST /api/v1/* (header x-csrf-token). Cached in
 // memory only; refreshed once + retried once on an explicit CSRF 403.
@@ -41,7 +85,7 @@ export function serverNowMs(): number {
 function refreshCsrfToken(): Promise<string | null> {
   csrfRefresh ??= (async () => {
     try {
-      const res = await fetch("/api/v1/session", { credentials: "include" });
+      const res = await fetchWithTimeout("/api/v1/session", { credentials: "include" });
       const data = (await res.json().catch(() => null)) as { csrfToken?: string } | null;
       csrfToken = typeof data?.csrfToken === "string" ? data.csrfToken : null;
       noteServerTime(data);
@@ -59,25 +103,21 @@ async function request<T>(path: string, init?: RequestInit, csrfRetried = false)
   const method = (init?.method ?? "GET").toUpperCase();
   const isPost = method === "POST" && path.startsWith("/api/v1/");
   if (isPost && !csrfToken) await refreshCsrfToken();
-  let res: Response;
-  try {
-    res = await fetch(path, {
-      credentials: "include",
-      ...init,
-      headers: {
-        "Content-Type": "application/json",
-        ...(isPost && csrfToken ? { "x-csrf-token": csrfToken } : {}),
-        ...((init?.headers ?? {}) as Record<string, string>),
-      },
-    });
-  } catch {
-    throw new ApiError(0, "Không kết nối được tới máy chủ. Vui lòng kiểm tra mạng và thử lại.");
-  }
+  const res = await fetchWithTimeout(path, {
+    credentials: "include",
+    ...init,
+    headers: {
+      "Content-Type": "application/json",
+      ...(isPost && csrfToken ? { "x-csrf-token": csrfToken } : {}),
+      ...((init?.headers ?? {}) as Record<string, string>),
+    },
+  });
   const text = await res.text();
   let data: unknown = null;
   try { data = text ? JSON.parse(text) : null; } catch { /* giữ null */ }
   if (!res.ok) {
-    const code = (data as { code?: string } | null)?.code;
+    const rawCode = (data as { code?: unknown } | null)?.code;
+    const code = typeof rawCode === "string" ? rawCode : undefined;
     // Session rotated/expired server-side: refresh the token and retry
     // exactly once — only for an explicit CSRF rejection, never for
     // other 403s or business errors (avoids duplicate orders/books).
@@ -86,10 +126,7 @@ async function request<T>(path: string, init?: RequestInit, csrfRetried = false)
       await refreshCsrfToken();
       return request<T>(path, init, true);
     }
-    const msg = (data as { message?: string; error?: string } | null)?.message
-      ?? (data as { error?: string } | null)?.error
-      ?? `Máy chủ trả lỗi ${res.status}. Vui lòng thử lại.`;
-    throw new ApiError(res.status, msg, code);
+    throw apiErrorFromResponse(res.status, data);
   }
   if (path === "/api/v1/session") {
     const token = (data as { csrfToken?: string } | null)?.csrfToken;
@@ -97,7 +134,7 @@ async function request<T>(path: string, init?: RequestInit, csrfRetried = false)
     noteServerTime(data);
   }
   if (path.endsWith("/payment-status")) noteServerTime(data);
-  return data as T;
+  return requireJsonData<T>(res.status, data);
 }
 
 export function newIdempotencyKey(): string {
@@ -204,29 +241,19 @@ export async function searchFlights(body: Parameters<typeof api.createSearch>[0]
 async function supportRequest<T>(
   token: string, path: string, init?: RequestInit,
 ): Promise<T> {
-  let res: Response;
-  try {
-    res = await fetch(path, {
+  const res = await fetchWithTimeout(path, {
       ...init,
       headers: {
         "Content-Type": "application/json",
         Authorization: `Bearer ${token}`,
         ...((init?.headers ?? {}) as Record<string, string>),
       },
-    });
-  } catch {
-    throw new ApiError(0, "Không kết nối được tới máy chủ.");
-  }
+  });
   const text = await res.text();
   let data: unknown = null;
   try { data = text ? JSON.parse(text) : null; } catch { /* giữ null */ }
-  if (!res.ok) {
-    const code = (data as { code?: string } | null)?.code;
-    const msg = (data as { message?: string } | null)?.message
-      ?? `Máy chủ trả lỗi ${res.status}.`;
-    throw new ApiError(res.status, msg, code);
-  }
-  return data as T;
+  if (!res.ok) throw apiErrorFromResponse(res.status, data);
+  return requireJsonData<T>(res.status, data);
 }
 
 const supportOrderPath = (orderId: string) =>
