@@ -98,6 +98,9 @@ nào (chỉ dùng class cấu trúc sẵn có `article.card.offer`/`.package`
   cho các kịch bản đó là việc sau, không nằm trong OTA-012.
 - Chạy từ bản build (`dist` + preview) nên phải `pnpm build` trước;
   sửa code mà không build lại thì e2e kiểm chứng bản cũ.
+- Spec/config e2e được typecheck qua `tsconfig.e2e.json` (script
+  `pnpm typecheck` ở gốc chạy thêm config này; cần dist của
+  `@ota/contracts` cho fixture OTA-011).
 - Mobile là viewport/thiết bị giả lập Pixel 7 trên Chromium, không
   phải máy thật/Safari.
 - Trace đã lọc vẫn chứa nội dung trang/request với dữ liệu test giả

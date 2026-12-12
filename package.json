@@ -10,7 +10,7 @@
     "dev": "pnpm --parallel --filter @ota/api --filter @ota/worker --filter @ota/web run dev",
     "build": "pnpm -r run build",
     "lint": "eslint .",
-    "typecheck": "pnpm -r run typecheck",
+    "typecheck": "pnpm -r run typecheck && tsc -p tsconfig.e2e.json",
     "test": "pnpm -r run test",
     "test:e2e": "playwright test"
   },

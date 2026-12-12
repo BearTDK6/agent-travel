@@ -26,6 +26,11 @@ FAKE_SECRETS = [
     "FAKE-BEARER-VALUE",
     "FAKE-QUERY-TOKEN-VALUE",
     "FAKE-HEADER-LINE-VALUE",
+    "FAKE-REVERSED-PAIR-VALUE",
+    "FAKE-DOUBLE-ESCAPED-VALUE",
+    "987654321",
+    "FAKE-FORM-START-VALUE",
+    "FAKE-SESSION-QUERY-VALUE",
 ]
 
 TRACE_NETWORK = "\n".join([
@@ -40,6 +45,13 @@ TRACE_NETWORK = "\n".join([
     '"http://127.0.0.1:4173/api/v1/session?token=FAKE-QUERY-TOKEN-VALUE"},'
     '"response":{"content":{"text":"{\\"csrfToken\\":\\"FAKE-CSRF-BODY-VALUE\\"}"}}}}',
     "Cookie: session=FAKE-HEADER-LINE-VALUE",
+    # QA #148 shapes: reversed name/value pair, double-escaped JSON,
+    # numeric token, form body starting with the field, session in URL.
+    '{"value":"session=FAKE-REVERSED-PAIR-VALUE","name":"cookie"}',
+    r'{\"snapshot\":\"{\\\"csrfToken\\\":\\\"FAKE-DOUBLE-ESCAPED-VALUE\\\"}\"}',
+    '{"token":987654321}',
+    "csrfToken=FAKE-FORM-START-VALUE&next=/checkout",
+    '{"url":"http://127.0.0.1:4173/?ota_session=FAKE-SESSION-QUERY-VALUE"}',
     '{"packageId":"offer-fake-eco-plus","totalPriceVnd":1234000}',
 ]) + "\n"
 

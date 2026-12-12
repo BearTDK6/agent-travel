@@ -1,0 +1,16 @@
+{
+  // OTA-012 (#13): the Playwright spec/config live at the repo root,
+  // outside every package tsconfig, so `pnpm -r run typecheck` never
+  // checked them (Playwright transpiles without typechecking). The
+  // root typecheck script runs this config too. Needs the contracts
+  // dist for the OTA-011 fixtures import — build @ota/contracts first
+  // (CI already does, before its typecheck step).
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "declaration": false,
+    "sourceMap": false,
+    "types": ["node"]
+  },
+  "include": ["e2e/**/*.ts", "playwright.config.ts"]
+}

@@ -42,9 +42,10 @@ _SENSITIVE_NAMES = (
 # Playwright trace/network entries are JSON lines. Headers appear as
 # {"name":"cookie","value":"..."} pairs; bodies are JSON-encoded
 # strings, so their fields appear escaped: \"csrfToken\":\"...\".
-# Hence the optional backslash before each quote (\\?") and the
+# Hence the optional backslashes before each quote (\\*": plain,
+# escaped, or double-escaped JSON-in-JSON) and the
 # (?:\\.|[^"\\])* value body instead of a plain [^"]*.
-_Q = r'\\?"'
+_Q = r'\\*"'
 _JSON_STRING = r'(?:\\.|[^"\\])*'
 _PATTERNS: list[tuple[re.Pattern[str], str]] = [
     # {"name":"<sensitive>","value":"<secret>"}
@@ -54,6 +55,17 @@ _PATTERNS: list[tuple[re.Pattern[str], str]] = [
             + _SENSITIVE_NAMES + r")" + _Q + r"\s*,\s*" + _Q + r"value"
             + _Q + r"\s*:\s*" + _Q + r")"
             + _JSON_STRING + r"(" + _Q + r")",
+            re.IGNORECASE,
+        ),
+        r"\g<1>" + REDACTED + r"\g<2>",
+    ),
+    # {"value":"<secret>","name":"<sensitive>"} (reversed pair order)
+    (
+        re.compile(
+            r"(" + _Q + r"value" + _Q + r"\s*:\s*" + _Q + r")"
+            + _JSON_STRING
+            + r"(" + _Q + r"\s*,\s*" + _Q + r"name" + _Q + r"\s*:\s*"
+            + _Q + r"(?:" + _SENSITIVE_NAMES + r")" + _Q + r")",
             re.IGNORECASE,
         ),
         r"\g<1>" + REDACTED + r"\g<2>",
@@ -68,6 +80,15 @@ _PATTERNS: list[tuple[re.Pattern[str], str]] = [
         ),
         r"\g<1>" + REDACTED + r"\g<2>",
     ),
+    # "<sensitive>": 123456 (numeric token/OTP, unquoted)
+    (
+        re.compile(
+            r"(" + _Q + r"(?:"
+            + _SENSITIVE_NAMES + r")" + _Q + r"\s*:\s*)-?\d+(?:\.\d+)?",
+            re.IGNORECASE,
+        ),
+        r'\g<1>"' + REDACTED + r'"',
+    ),
     # Header-line style:  Cookie: session=...   (also inside bodies)
     (
         re.compile(
@@ -81,11 +102,12 @@ _PATTERNS: list[tuple[re.Pattern[str], str]] = [
         re.compile(r"\b(Bearer\s+)[A-Za-z0-9._~+/=-]+", re.IGNORECASE),
         r"\g<1>" + REDACTED,
     ),
-    # token-like query/form parameters: ?token=... &csrfToken=...
+    # token-like query/form parameters: ?token=..., &csrfToken=...,
+    # a form body starting with csrfToken=..., or a session id in the URL.
     (
         re.compile(
-            r"([?&](?:token|access_token|csrf[-_]?token|api[-_]?key|otp|grant)=)[^&\s\"']+",
-            re.IGNORECASE,
+            r"((?:^|[?&])(?:token|access_token|csrf[-_]?token|api[-_]?key|otp|grant|ota_session|session[-_]?id|session)=)[^&\s\"']+",
+            re.IGNORECASE | re.MULTILINE,
         ),
         r"\g<1>" + REDACTED,
     ),
