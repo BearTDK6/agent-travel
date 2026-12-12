@@ -1,4 +1,4 @@
-import { Suspense, lazy, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { Component, Suspense, lazy, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { DEFAULT_SYSTEM_CONFIG, type SystemConfig } from "@ota/contracts";
 import { fetchSystemConfig } from "./systemConfig.js";
 // OTA-069: the internal support console is a separate chunk loaded on
@@ -6,6 +6,34 @@ import { fetchSystemConfig } from "./systemConfig.js";
 // the initial bundle. The hash carries no token (OTA-047), so a lazy
 // load changes nothing about who can open it.
 const SupportScreen = lazy(() => import("./SupportScreen.js"));
+/** QA #130: a lazy chunk can fail to load (dropped connection, or a
+ *  deploy replaced the hashed chunk while this tab was open). Without
+ *  a boundary React unmounts the whole app to a blank screen; staff
+ *  get a recovery card instead — reload fetches the fresh index/chunk,
+ *  or they can go back to search. The rejected lazy() promise stays
+ *  cached for this tab, so reload is the real retry path. */
+class SupportChunkBoundary extends Component<
+  { onExit: () => void; children: ReactNode }, { failed: boolean }
+> {
+  state = { failed: false };
+  static getDerivedStateFromError() { return { failed: true }; }
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return (
+      <section className="card" role="alert">
+        <h2>Không tải được màn hình hỗ trợ nội bộ</h2>
+        <p>Kết nối có thể đã bị ngắt, hoặc bản triển khai mới đã thay
+          thế tệp màn hình này. Tải lại trang để lấy bản mới nhất.</p>
+        <div className="modal-actions">
+          <button type="button" className="btn primary"
+            onClick={() => window.location.reload()}>Tải lại trang</button>
+          <button type="button" className="btn ghost"
+            onClick={this.props.onExit}>Về tìm chuyến</button>
+        </div>
+      </section>
+    );
+  }
+}
 import { ApiError, api, newIdempotencyKey, searchFlights, serverNowMs } from "./api.js";
 import {
   PASSENGER_LABEL, dateInputValue, dayOffset, formatDateTimeVi, formatDateVi,
@@ -252,13 +280,15 @@ export default function App() {
           <LookupScreen config={config} onNewBooking={resetToSearch} />
         )}
         {screen === "support" && (
-          <Suspense fallback={(
-            <section className="card" role="status" aria-live="polite">
-              <p>Đang tải màn hình hỗ trợ nội bộ…</p>
-            </section>
-          )}>
-            <SupportScreen onExit={resetToSearch} />
-          </Suspense>
+          <SupportChunkBoundary onExit={resetToSearch}>
+            <Suspense fallback={(
+              <section className="card" role="status" aria-live="polite">
+                <p>Đang tải màn hình hỗ trợ nội bộ…</p>
+              </section>
+            )}>
+              <SupportScreen onExit={resetToSearch} />
+            </Suspense>
+          </SupportChunkBoundary>
         )}
         {screen === "search" && (
           <SearchScreen config={config} origin={origin} destination={destination}

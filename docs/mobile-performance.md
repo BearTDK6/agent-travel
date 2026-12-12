@@ -12,16 +12,20 @@ thật, secret, PNR hay OTP.
   `React.lazy` + `Suspense` (trạng thái chờ có `role="status"`). Khách đặt
   vé không còn tải code công cụ nội bộ trong bundle đầu; nhân viên mở
   `#/ho-tro` mới tải chunk riêng. Hash vẫn không chứa token (OTA-047).
+  QA #130 bổ sung error boundary quanh chunk: tải chunk lỗi (mất mạng,
+  deploy đổi hash khi tab đang mở) hiện thẻ khôi phục "Tải lại trang /
+  Về tìm chuyến" thay vì trắng màn hình.
 - Đo bằng `vite build` thật trên cùng máy, trước/sau thay đổi này:
 
   | Asset tải đầu | Trước | Sau |
   | --- | --- | --- |
-  | JS chính | 340,81 kB (gzip 99,45 kB) | 321,92 kB (gzip 96,12 kB) |
+  | JS chính | 340,81 kB (gzip 99,45 kB) | 322,74 kB (gzip 96,35 kB) |
   | CSS | 14,59 kB (gzip 3,48 kB) | 16,15 kB (gzip 3,86 kB) |
-  | Chunk hỗ trợ nội bộ | (nằm trong JS chính) | 22,26 kB (gzip 5,94 kB), chỉ tải khi mở màn hình nội bộ |
+  | Chunk hỗ trợ nội bộ | (nằm trong JS chính) | 22,26 kB (gzip 5,95 kB), chỉ tải khi mở màn hình nội bộ |
 
-  JS đầu giảm 18,89 kB (gzip giảm 3,33 kB); CSS tăng do lớp vá 360px,
-  tổng gzip tải đầu vẫn giảm khoảng 2,95 kB.
+  JS đầu giảm 18,07 kB (gzip giảm 3,10 kB, đã gồm error boundary
+  QA #130); CSS tăng do lớp vá 360px, tổng gzip tải đầu vẫn giảm
+  khoảng 2,72 kB.
 
 ### Tối ưu danh sách
 
@@ -64,7 +68,7 @@ thật, secret, PNR hay OTP.
 
 ## Kiểm chứng đã chạy (VM)
 
-- `apps/web/test/mobile-performance.test.ts`: 10 test — phân đợt (đợt
+- `apps/web/test/mobile-performance.test.ts`: 11 test — phân đợt (đợt
   đầu, đợt cuối lẻ, danh sách ngắn/rỗng, kẹp số đếm bất thường, giữ
   nguyên thứ tự), khóa nguồn cho lazy chunk, nút xem thêm, các guard
   360px, `content-visibility`, và nền bàn phím OTA-048.

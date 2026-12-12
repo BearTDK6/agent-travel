@@ -96,6 +96,13 @@ describe("OTA-069 bundle + 360px source guards", () => {
     expect(css).toContain("touch-action: manipulation");
   });
 
+  it("a failed support-chunk load shows recovery, not a blank screen (QA #130)", () => {
+    expect(app).toContain("SupportChunkBoundary");
+    expect(app).toContain("getDerivedStateFromError");
+    expect(app).toContain("Không tải được màn hình hỗ trợ nội bộ");
+    expect(app).toContain("window.location.reload()");
+  });
+
   it("keyboard affordances from OTA-048 are still present", () => {
     expect(app).toContain("skip-link");
     expect(app).toContain('role="combobox"');
