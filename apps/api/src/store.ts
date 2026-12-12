@@ -58,6 +58,24 @@ export const errNotFound = (what = "Dữ liệu") =>
   new StoreError(404, "NOT_FOUND", `${what} không tồn tại hoặc không thuộc phiên của bạn.`, "NONE", false);
 export const errIdempotencyConflict = () =>
   new StoreError(409, "IDEMPOTENCY_CONFLICT", "Idempotency-Key đã được dùng với nội dung khác.", "NONE", false);
+/** OTA-073 (#74) stop drill: SystemConfig.featureFlags.hold=false is
+ *  the sales kill-switch (docs/release-rollback.md). The FE gate alone
+ *  is not a stop — a direct API caller could still create orders and
+ *  queue holds. The store therefore refuses NEW orders / NEW hold
+ *  commands while the flag is off (fail-closed: only explicit true
+ *  opens sales), after the idempotency-replay check so retries of an
+ *  already-created order/book still return the existing state, and
+ *  never for reads, IPN, reconciliation or refunds of existing
+ *  orders. */
+export const errHoldNotAccepting = () =>
+  new StoreError(
+    503, "HOLD_NOT_ACCEPTING",
+    "Giữ chỗ trực tuyến đang tạm dừng nhận đơn mới. " +
+      "Vui lòng thử lại sau hoặc liên hệ hỗ trợ.",
+    "RETRY", true,
+  );
+export const holdSalesOpen = (config: SystemConfig): boolean =>
+  config.featureFlags?.hold === true;
 export const errQuoteExpired = () =>
   new StoreError(410, "QUOTE_EXPIRED", "Báo giá đã hết hạn, vui lòng tìm chuyến và chọn lại giá.", "REQUOTE", false);
 /** OTA-018: search cache expired — the cached offers must not be quoted. */
@@ -1583,6 +1601,7 @@ export class InMemoryStore implements Store {
       const order = this.orders.get(existing.resourceId);
       if (order) return order;
     }
+    if (!holdSalesOpen(this.systemConfig)) throw errHoldNotAccepting();
     const quote = await this.getQuote(input.quoteId, input.sessionId);
     if (!quote) throw errNotFound("Báo giá");
     checkQuoteUsable(quote);
@@ -1691,6 +1710,7 @@ export class InMemoryStore implements Store {
     // One hold command per order: re-book in any non-DRAFT state just
     // returns current state, never creates a second command.
     if (order.status === "DRAFT" && !this.commands.has(order.orderId)) {
+      if (!holdSalesOpen(this.systemConfig)) throw errHoldNotAccepting();
       this.commands.set(order.orderId, { commandId: input.commandId, orderId: order.orderId, clientRef: input.clientRef });
       order.status = "PENDING";
       // OTA-029 (TC-18): exactly one BOOK_INITIATED per hold command —
@@ -2948,6 +2968,12 @@ export class PgStore implements Store {
         if (existing) return existing;
         throw errNotFound("Đơn hàng");
       }
+      const cfg = await client.query(
+        `SELECT config FROM "SystemConfig" WHERE id = 'global'`,
+      );
+      const config = cfg.rows[0]
+        ? (cfg.rows[0].config as SystemConfig) : DEFAULT_SYSTEM_CONFIG;
+      if (!holdSalesOpen(config)) throw errHoldNotAccepting();
       const q = await client.query(
         `SELECT * FROM quotes WHERE quote_id=$1 AND session_id=$2 FOR UPDATE`,
         [input.quoteId, input.sessionId],
@@ -3042,6 +3068,12 @@ export class PgStore implements Store {
       }
       if (!idem.rows[0]) {
         if (locked.rows[0].status === "DRAFT") {
+          const cfg = await client.query(
+            `SELECT config FROM "SystemConfig" WHERE id = 'global'`,
+          );
+          const config = cfg.rows[0]
+            ? (cfg.rows[0].config as SystemConfig) : DEFAULT_SYSTEM_CONFIG;
+          if (!holdSalesOpen(config)) throw errHoldNotAccepting();
           // Command + outbox row in the same transaction as the status
           // change; UNIQUE(order_id) guarantees a single hold command.
           // rowCount tells whether THIS transaction created the command:

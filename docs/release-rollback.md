@@ -13,7 +13,10 @@ Ba cờ độc lập, mặc định seed: `hold=true`, `payment=false`,
 
 - `hold=false` → nút giữ chỗ bị khóa, hiện thông báo "Chưa mở bán giữ
   chỗ trực tuyến" kèm kênh hỗ trợ từ SystemConfig, và hàm giữ chỗ
-  không gọi API tạo đơn. Khách vẫn tìm chuyến/xem giá được.
+  không gọi API tạo đơn. Khách vẫn tìm chuyến/xem giá được. API cũng
+  chặn ở máy chủ (OTA-073): tạo đơn mới / book giữ chỗ mới trả
+  `503 HOLD_NOT_ACCEPTING` kể cả gọi API trực tiếp; replay idempotency
+  của đơn đã tạo, tra cứu, IPN/đối soát/hoàn của đơn cũ vẫn chạy.
 - `payment=false` → không mở phiên thanh toán mới (kết quả đã ghi nhận
   trên máy chủ vẫn hiển thị, OTA-058).
 - `ticketing=false` → không khởi tạo xuất vé.
