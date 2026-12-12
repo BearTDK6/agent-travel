@@ -588,7 +588,7 @@ export class InMemoryStore implements Store {
   ): Promise<void> {
     if (rec.orderId) {
       for (const c of this.lookupChallenges) {
-        if (c.orderId === rec.orderId && c.contactHash === rec.contactHash && !c.consumedAt) {
+        if (c.orderId === rec.orderId && !c.consumedAt) {
           c.consumedAt = rec.createdAt; // superseded by the resend
         }
       }
@@ -1074,11 +1074,11 @@ export class PgStore implements Store {
       await client.query("BEGIN");
       if (rec.orderId) {
         // A resend supersedes earlier unconsumed challenges for the same
-        // order+contact: only the newest OTP can ever verify.
+        // order (any contact channel): only the newest OTP can verify.
         await client.query(
           `UPDATE order_lookup_challenges SET consumed_at = $1
-           WHERE order_id = $2 AND contact_hash = $3 AND consumed_at IS NULL`,
-          [rec.createdAt, rec.orderId, rec.contactHash],
+           WHERE order_id = $2 AND consumed_at IS NULL`,
+          [rec.createdAt, rec.orderId],
         );
       }
       await client.query(

@@ -242,6 +242,28 @@ describe("OTA-040 order lookup (TC-26/TC-27)", () => {
     expect(ok.status).toBe(200);
   });
 
+  it("resend via the other contact channel supersedes the earlier OTP", async () => {
+    const order = await makeOrder({ name: "G", email: "g@example.com", phone: "0907777888" });
+    const device = await newClient();
+    const byPhone = await device.call("POST", "/api/v1/order-lookup/challenges", {
+      code: order.orderCode, contact: "0907777888",
+    });
+    const phoneOtp = lastOtp();
+    const byEmail = await device.call("POST", "/api/v1/order-lookup/challenges", {
+      code: order.orderCode, contact: "g@example.com",
+    });
+    const emailOtp = lastOtp();
+    // Only the newest OTP for the order can verify, whichever channel sent it.
+    const stale = await device.call("POST", "/api/v1/order-lookup/verify", {
+      challengeId: byPhone.body.challengeId, otp: phoneOtp,
+    });
+    expect(stale.status).toBe(401);
+    const ok = await device.call("POST", "/api/v1/order-lookup/verify", {
+      challengeId: byEmail.body.challengeId, otp: emailOtp,
+    });
+    expect(ok.status).toBe(200);
+  });
+
   it("missing fields 400; no grant 401; garbage challengeId generic 401", async () => {
     const device = await newClient();
     expect((await device.call("POST", "/api/v1/order-lookup/challenges", { code: "OTA1" })).status).toBe(400);
