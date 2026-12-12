@@ -716,8 +716,16 @@ export function createApp(
   const stats = new RequestStats(observabilityConfigFromEnv());
   app.use(observabilityMiddleware(stats));
   // JSON parsing first: malformed/oversized bodies keep their 400/413
-  // contract even before CSRF is checked (qa4).
-  app.use(express.json({ limit: "100kb" }));
+  // contract even before CSRF is checked (qa4). The verify hook records
+  // the raw (inflated) body length: Content-Length alone is not proof
+  // of size — chunked bodies carry none and gzip understates it
+  // (QA #131, OTA-070 2 KB analytics cap).
+  app.use(express.json({
+    limit: "100kb",
+    verify: (req, _res, buf) => {
+      (req as unknown as { rawBodyLength?: number }).rawBodyLength = buf.length;
+    },
+  }));
 
   // CSRF: every POST under /api/v1 requires the ota_session cookie plus a
   // matching x-csrf-token header (issued by GET /api/v1/session). GETs are
@@ -1594,8 +1602,16 @@ export function createApp(
         "RETRY_LATER", true,
       );
     }
+    // Measure the body actually parsed (rawBodyLength from the JSON
+    // parser's verify hook), not just the declared Content-Length:
+    // a chunked body has no Content-Length and a gzipped one declares
+    // the compressed size, so either would slip a >2 KB event past a
+    // header-only check (QA #131).
     const contentLength = Number(req.header("content-length") ?? 0);
-    if (Number.isFinite(contentLength) && contentLength > 2048) {
+    const rawBodyLength = (req as unknown as { rawBodyLength?: number }).rawBodyLength ?? 0;
+    if (Math.max(
+      Number.isFinite(contentLength) ? contentLength : 0, rawBodyLength,
+    ) > 2048) {
       return fail(res, 413, "PAYLOAD_TOO_LARGE", "Sự kiện thống kê quá lớn.", "NONE", false);
     }
     const event = validateAnalyticsEvent(req.body);

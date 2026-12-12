@@ -7,7 +7,8 @@
  * an event — and none is accepted as identity either.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import type { Server } from "node:http";
+import { request, type Server } from "node:http";
+import { gzipSync } from "node:zlib";
 import { createApp } from "../src/app.js";
 import { InMemoryStore } from "../src/store.js";
 import {
@@ -203,5 +204,85 @@ describe("HTTP analytics endpoints (OTA-070)", () => {
     const funnel = await (await getFunnel(STAFF_TOKEN)).json() as any;
     // 1 search + 3 selects accepted before the cap; spam not counted.
     expect(funnel.totalEvents).toBe(4);
+  });
+});
+
+describe("analytics 2 KB body cap measures the parsed body (QA #131)", () => {
+  // Content-Length alone is not proof of size: a chunked body carries
+  // none and a gzipped body declares the compressed length, so both
+  // used to slip a >2 KB event past the cap and get counted.
+  const TOKEN = "qa131-cap-token-fake-000001";
+  let server: Server;
+  let port: number;
+  let savedEnv: string | undefined;
+
+  beforeAll(async () => {
+    savedEnv = process.env.SUPPORT_STAFF;
+    process.env.SUPPORT_STAFF = `lead1:support_lead:${TOKEN}`;
+    server = createApp(new InMemoryStore(), undefined, {
+      analyticsRateLimitPerMin: 100,
+    }).listen(0);
+    const address = server.address();
+    if (typeof address !== "object" || address === null) throw new Error("no address");
+    port = address.port;
+  });
+  afterAll(() => {
+    server.close();
+    if (savedEnv === undefined) delete process.env.SUPPORT_STAFF;
+    else process.env.SUPPORT_STAFF = savedEnv;
+  });
+
+  const rawPost = (headers: Record<string, string>, chunks: (string | Buffer)[]) =>
+    new Promise<number>((resolve, reject) => {
+      const req = request({
+        hostname: "127.0.0.1", port, path: "/api/v1/analytics/events",
+        method: "POST", headers,
+      }, (res) => {
+        res.resume();
+        res.on("end", () => resolve(res.statusCode ?? 0));
+      });
+      req.on("error", reject);
+      for (const chunk of chunks) req.write(chunk);
+      req.end();
+    });
+  const totalEvents = async () => {
+    const res = await fetch(`http://127.0.0.1:${port}/api/v1/analytics/funnel`, {
+      headers: { authorization: `Bearer ${TOKEN}` },
+    });
+    return ((await res.json()) as any).totalEvents as number;
+  };
+  // Valid allowlisted event padded past 2 KB with JSON whitespace.
+  const padded = JSON.stringify({ event: "hold_created", outcome: "held" }) + " ".repeat(3000);
+
+  it("rejects an oversized chunked body (no Content-Length)", async () => {
+    const status = await rawPost(
+      { "content-type": "application/json", "transfer-encoding": "chunked" },
+      [padded.slice(0, 1000), padded.slice(1000)],
+    );
+    expect(status).toBe(413);
+    expect(await totalEvents()).toBe(0);
+  });
+
+  it("rejects an oversized gzip body (small declared length)", async () => {
+    const gz = gzipSync(Buffer.from(padded));
+    expect(gz.length).toBeLessThan(2048);
+    const status = await rawPost(
+      {
+        "content-type": "application/json", "content-encoding": "gzip",
+        "content-length": String(gz.length),
+      },
+      [gz],
+    );
+    expect(status).toBe(413);
+    expect(await totalEvents()).toBe(0);
+  });
+
+  it("still accepts a normal small event", async () => {
+    const status = await rawPost(
+      { "content-type": "application/json" },
+      [JSON.stringify({ event: "hold_created", outcome: "held" })],
+    );
+    expect(status).toBe(202);
+    expect(await totalEvents()).toBe(1);
   });
 });

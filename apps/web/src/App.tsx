@@ -351,8 +351,12 @@ export default function App() {
             draft={checkoutDraft} onDraftChange={setCheckoutDraft}
             onBack={() => setScreen("results")} onHeld={goOrder} />
         )}
+        {/* key: switching the hash to another order remounts OrderScreen,
+            so the previous order's observed status can never pair with
+            this order's HELD/PAID/TICKETED as a false funnel transition
+            (OTA-070, QA #131). */}
         {screen === "order" && orderId && (
-          <OrderScreen config={config} orderId={orderId} onNewBooking={resetToSearch} />
+          <OrderScreen key={orderId} config={config} orderId={orderId} onNewBooking={resetToSearch} />
         )}
         {screen === "order" && !orderId && (
           <section className="card"><p>Không tìm thấy mã đơn trong đường dẫn.</p>

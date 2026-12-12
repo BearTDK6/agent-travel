@@ -48,6 +48,9 @@ phía server — hàng rào chống PII thật sự).
   sang `HELD`, hoặc lần đầu thấy `HELD` ngay sau khi chính trang này
   gửi giữ chỗ. Hệ quả có chủ đích:
   - Tải lại trang đơn đã `HELD`/`PAID`/`TICKETED` **không đếm lại**.
+    Đổi hash sang đơn khác trong cùng lần tải trang cũng không đếm:
+    `OrderScreen` remount theo `key={orderId}` nên trạng thái quan sát
+    của đơn trước không ghép với mốc của đơn sau (QA #131).
   - Thanh toán/xuất vé hoàn tất khi không có tab nào đang theo dõi
     (đóng tab, quay lại ở tab mới đã thấy `PAID`) **không được đếm** —
     số liệu mốc cuối là cận dưới, không phải sổ cái.
@@ -60,7 +63,9 @@ phía server — hàng rào chống PII thật sự).
   không tác động phiên/đơn; chỉ tăng bộ đếm tổng hợp). Ba lớp rào:
   rate-limit theo IP (`ANALYTICS_RATE_LIMIT_PER_MIN`, mặc định
   60/phút/IP, mẫu OTA-049; `0` = tắt cho load-test local), giới hạn
-  body 2 KB, validator allowlist chặt — **bất kỳ trường lạ nào cũng bị
+  body 2 KB đo trên body thật đã parse (sau giải nén — body chunked
+  không có `Content-Length` và body gzip khai độ dài đã nén đều không
+  lách được, QA #131), validator allowlist chặt — **bất kỳ trường lạ nào cũng bị
   từ chối 400** với thông điệp chung, không echo nội dung. Body sự kiện
   không bao giờ được log (access log OTA-027 chỉ có route/status).
   Thành công: `202 {accepted: true}`, kèm `Cache-Control: no-store` và

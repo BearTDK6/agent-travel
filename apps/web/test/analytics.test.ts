@@ -219,6 +219,10 @@ describe("SEO/cache source guards (OTA-070)", () => {
     expect(app).toContain("observeOrderStatus(");
     expect(app).toContain("observePaymentStatus(");
     expect(app).toContain("applyRobotsMeta(window.location.hash)");
+    // QA #131: switching the hash to another order must remount
+    // OrderScreen, or the previous order's observed status pairs with
+    // the new order's HELD/PAID/TICKETED as a false funnel transition.
+    expect(app).toMatch(/<OrderScreen[^>]*key=\{orderId\}/);
     // The support console is a separate chunk and emits nothing.
     const support = readFileSync(new URL("../src/SupportScreen.tsx", import.meta.url), "utf8");
     expect(support).not.toContain("funnelAnalytics");
