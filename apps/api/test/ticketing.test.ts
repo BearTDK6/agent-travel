@@ -17,6 +17,7 @@ import {
   type PaymentIpnSignedPayload,
 } from "../src/payment-gateway.js";
 import { InMemoryStore } from "../src/store.js";
+import { DEFAULT_SYSTEM_CONFIG } from "@ota/contracts";
 import {
   FakeTicketingProvider,
   resolveTicketingMode,
@@ -176,7 +177,7 @@ describe("OTA-056 staff-assisted ticketing, fake provider (#57)", () => {
   beforeAll(async () => {
     savedStaffEnv = process.env.SUPPORT_STAFF;
     process.env.SUPPORT_STAFF = STAFF_ENV;
-    store = new InMemoryStore();
+    store = new InMemoryStore({ ...DEFAULT_SYSTEM_CONFIG, featureFlags: { hold: true, payment: true, ticketing: true } });
     provider = new FakeTicketingProvider("success");
     ctx = await start(store, {
       paymentGatewayMode: "fake",
@@ -471,7 +472,7 @@ describe("OTA-056 staff-assisted ticketing, fake provider (#57)", () => {
       },
       reconcile: (input) => slow.reconcile(input),
     };
-    const localStore = new InMemoryStore();
+    const localStore = new InMemoryStore({ ...DEFAULT_SYSTEM_CONFIG, featureFlags: { hold: true, payment: true, ticketing: true } });
     const local = await start(localStore, {
       paymentGatewayMode: "fake",
       paymentGatewayIpn: { merchantId: MERCHANT, secret: SECRET },
@@ -545,7 +546,7 @@ describe("OTA-056 staff-assisted ticketing, fake provider (#57)", () => {
   });
 
   it("disabled by default: both endpoints 404 even for the lead; fake refused in production", async () => {
-    const localStore = new InMemoryStore();
+    const localStore = new InMemoryStore({ ...DEFAULT_SYSTEM_CONFIG, featureFlags: { hold: true, payment: true, ticketing: true } });
     const local = await start(localStore, {
       paymentGatewayMode: "fake",
       paymentGatewayIpn: { merchantId: MERCHANT, secret: SECRET },
@@ -580,7 +581,7 @@ describe("OTA-056 staff-assisted ticketing, fake provider (#57)", () => {
       issue: async (input) => { await gate; return inner.issue(input); },
       reconcile: (input) => inner.reconcile(input),
     };
-    const localStore = new InMemoryStore();
+    const localStore = new InMemoryStore({ ...DEFAULT_SYSTEM_CONFIG, featureFlags: { hold: true, payment: true, ticketing: true } });
     const local = await start(localStore, {
       paymentGatewayMode: "fake",
       paymentGatewayIpn: { merchantId: MERCHANT, secret: SECRET },

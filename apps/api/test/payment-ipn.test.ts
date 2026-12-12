@@ -20,6 +20,7 @@ import {
   type PaymentIpnSignedPayload,
 } from "../src/payment-gateway.js";
 import { InMemoryStore } from "../src/store.js";
+import { DEFAULT_SYSTEM_CONFIG } from "@ota/contracts";
 
 const MIN = 60_000;
 const MERCHANT = "fake-merchant-054";
@@ -174,20 +175,20 @@ describe("IPN config + signature helpers (OTA-054)", () => {
     it("fake mode without merchant/secret refuses to start", () => {
       delete process.env.PAYMENT_GATEWAY_MERCHANT_ID;
       delete process.env.PAYMENT_GATEWAY_SECRET;
-      expect(() => createApp(new InMemoryStore(), undefined,
+      expect(() => createApp(new InMemoryStore({ ...DEFAULT_SYSTEM_CONFIG, featureFlags: { hold: true, payment: true, ticketing: true } }), undefined,
         { paymentGatewayMode: "fake" })).toThrow(/PAYMENT_GATEWAY_SECRET/);
       process.env.PAYMENT_GATEWAY_MODE = "fake";
-      expect(() => createApp(new InMemoryStore())).toThrow(/PAYMENT_GATEWAY_SECRET/);
+      expect(() => createApp(new InMemoryStore({ ...DEFAULT_SYSTEM_CONFIG, featureFlags: { hold: true, payment: true, ticketing: true } }))).toThrow(/PAYMENT_GATEWAY_SECRET/);
     });
 
     it("fake mode with env merchant/secret starts; production+fake still refused", () => {
       process.env.PAYMENT_GATEWAY_MODE = "fake";
       process.env.PAYMENT_GATEWAY_MERCHANT_ID = MERCHANT;
       process.env.PAYMENT_GATEWAY_SECRET = SECRET;
-      expect(() => createApp(new InMemoryStore())).not.toThrow();
+      expect(() => createApp(new InMemoryStore({ ...DEFAULT_SYSTEM_CONFIG, featureFlags: { hold: true, payment: true, ticketing: true } }))).not.toThrow();
       process.env.NODE_ENV = "production";
       process.env.SESSION_SECRET = "test-only-session-secret";
-      expect(() => createApp(new InMemoryStore())).toThrow(/refused/);
+      expect(() => createApp(new InMemoryStore({ ...DEFAULT_SYSTEM_CONFIG, featureFlags: { hold: true, payment: true, ticketing: true } }))).toThrow(/refused/);
     });
   });
 });
@@ -196,7 +197,7 @@ describe("fake-gateway IPN (OTA-054)", () => {
   let store: InMemoryStore;
   let ctx: Awaited<ReturnType<typeof start>>;
   beforeAll(async () => {
-    store = new InMemoryStore();
+    store = new InMemoryStore({ ...DEFAULT_SYSTEM_CONFIG, featureFlags: { hold: true, payment: true, ticketing: true } });
     ctx = await start(store, {
       paymentGatewayMode: "fake",
       paymentGatewayIpn: { merchantId: MERCHANT, secret: SECRET },
@@ -450,7 +451,7 @@ describe("fake-gateway IPN (OTA-054)", () => {
 
 describe("IPN disabled by default (OTA-054 keeps OTA-045)", () => {
   it("404 like an unknown route, even for a valid signed callback", async () => {
-    const store = new InMemoryStore();
+    const store = new InMemoryStore({ ...DEFAULT_SYSTEM_CONFIG, featureFlags: { hold: true, payment: true, ticketing: true } });
     const fake = await start(store, {
       paymentGatewayMode: "fake",
       paymentGatewayIpn: { merchantId: MERCHANT, secret: SECRET },

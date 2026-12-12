@@ -28,6 +28,7 @@ import {
   type PaymentIpnSignedPayload,
 } from "../src/payment-gateway.js";
 import { InMemoryStore, ticketIssuedDedupeKey } from "../src/store.js";
+import { DEFAULT_SYSTEM_CONFIG } from "@ota/contracts";
 import { FakeTicketingProvider } from "../src/ticketing.js";
 
 const MIN = 60_000;
@@ -194,7 +195,7 @@ describe("OTA-057 itinerary delivery (#58, TC-38)", () => {
     }
     process.env.SUPPORT_STAFF = STAFF_ENV;
     process.env.ITINERARY_LINK_SECRET = LINK_SECRET;
-    store = new InMemoryStore();
+    store = new InMemoryStore({ ...DEFAULT_SYSTEM_CONFIG, featureFlags: { hold: true, payment: true, ticketing: true } });
     provider = new FakeTicketingProvider("success");
     ctx = await start(store, {
       paymentGatewayMode: "fake",

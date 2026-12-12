@@ -14,6 +14,7 @@ import {
   signPaymentIpn, type PaymentIpnSignedPayload,
 } from "../src/payment-gateway.js";
 import { InMemoryStore } from "../src/store.js";
+import { DEFAULT_SYSTEM_CONFIG } from "@ota/contracts";
 import { FakeTicketingProvider } from "../src/ticketing.js";
 
 const MIN = 60_000;
@@ -180,7 +181,7 @@ describe("OTA-059 confirmation summary (#60)", () => {
   beforeAll(async () => {
     savedStaffEnv = process.env.SUPPORT_STAFF;
     process.env.SUPPORT_STAFF = STAFF_ENV;
-    store = new InMemoryStore();
+    store = new InMemoryStore({ ...DEFAULT_SYSTEM_CONFIG, featureFlags: { hold: true, payment: true, ticketing: true } });
     provider = new FakeTicketingProvider("success");
     ctx = await start(store, provider);
   });

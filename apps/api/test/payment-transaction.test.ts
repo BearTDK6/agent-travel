@@ -150,8 +150,8 @@ describe("createApp startup guard (OTA-053)", () => {
     process.env.NODE_ENV = "production";
     process.env.PAYMENT_GATEWAY_MODE = "fake";
     process.env.SESSION_SECRET = "test-only-session-secret";
-    expect(() => createApp(new InMemoryStore())).toThrow(/refused/);
-    expect(() => createApp(new InMemoryStore(), undefined,
+    expect(() => createApp(new InMemoryStore({ ...DEFAULT_SYSTEM_CONFIG, featureFlags: { hold: true, payment: true, ticketing: true } }))).toThrow(/refused/);
+    expect(() => createApp(new InMemoryStore({ ...DEFAULT_SYSTEM_CONFIG, featureFlags: { hold: true, payment: true, ticketing: true } }), undefined,
       { paymentGatewayMode: "fake" })).toThrow(/refused/);
   });
 
@@ -160,7 +160,7 @@ describe("createApp startup guard (OTA-053)", () => {
     delete process.env.PAYMENT_GATEWAY_MODE;
     process.env.SESSION_SECRET = "test-only-session-secret";
     process.env.PII_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString("base64"); // OTA-068
-    expect(() => createApp(new InMemoryStore())).not.toThrow();
+    expect(() => createApp(new InMemoryStore({ ...DEFAULT_SYSTEM_CONFIG, featureFlags: { hold: true, payment: true, ticketing: true } }))).not.toThrow();
   });
 });
 
@@ -168,7 +168,7 @@ describe("endpoint disabled by default (OTA-053 keeps OTA-045)", () => {
   let store: InMemoryStore;
   let ctx: Awaited<ReturnType<typeof start>>;
   beforeAll(async () => {
-    store = new InMemoryStore();
+    store = new InMemoryStore({ ...DEFAULT_SYSTEM_CONFIG, featureFlags: { hold: true, payment: true, ticketing: true } });
     ctx = await start(store, { paymentGatewayMode: "disabled" });
   });
 
@@ -186,7 +186,7 @@ describe("fake gateway (OTA-053)", () => {
   let store: InMemoryStore;
   let ctx: Awaited<ReturnType<typeof start>>;
   beforeAll(async () => {
-    store = new InMemoryStore();
+    store = new InMemoryStore({ ...DEFAULT_SYSTEM_CONFIG, featureFlags: { hold: true, payment: true, ticketing: true } });
     ctx = await start(store, { paymentGatewayMode: "fake" });
   });
 
@@ -373,7 +373,7 @@ describe("store expiry semantics with an explicit clock (OTA-053)", () => {
   let store: InMemoryStore;
   let ctx: Awaited<ReturnType<typeof start>>;
   beforeAll(async () => {
-    store = new InMemoryStore();
+    store = new InMemoryStore({ ...DEFAULT_SYSTEM_CONFIG, featureFlags: { hold: true, payment: true, ticketing: true } });
     ctx = await start(store, { paymentGatewayMode: "fake" });
   });
 

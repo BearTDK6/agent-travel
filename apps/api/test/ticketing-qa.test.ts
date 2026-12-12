@@ -20,6 +20,7 @@ import {
   type PaymentIpnSignedPayload,
 } from "../src/payment-gateway.js";
 import { InMemoryStore } from "../src/store.js";
+import { DEFAULT_SYSTEM_CONFIG } from "@ota/contracts";
 import {
   FakeTicketingProvider,
   type ProviderTicketDocument,
@@ -210,7 +211,7 @@ describe("OTA-062 ticketing + support QA matrix (#63)", () => {
   beforeAll(async () => {
     savedStaffEnv = process.env.SUPPORT_STAFF;
     process.env.SUPPORT_STAFF = STAFF_ENV;
-    store = new InMemoryStore();
+    store = new InMemoryStore({ ...DEFAULT_SYSTEM_CONFIG, featureFlags: { hold: true, payment: true, ticketing: true } });
     provider = new FakeTicketingProvider("success");
     ctx = await start(store, {
       paymentGatewayMode: "fake",
@@ -304,7 +305,7 @@ describe("OTA-062 ticketing + support QA matrix (#63)", () => {
         return slow.reconcile(input);
       },
     };
-    const localStore = new InMemoryStore();
+    const localStore = new InMemoryStore({ ...DEFAULT_SYSTEM_CONFIG, featureFlags: { hold: true, payment: true, ticketing: true } });
     const local = await start(localStore, {
       paymentGatewayMode: "fake",
       paymentGatewayIpn: { merchantId: MERCHANT, secret: SECRET },
@@ -370,7 +371,7 @@ describe("OTA-062 ticketing + support QA matrix (#63)", () => {
     for (const [index, variant] of variants.entries()) {
       const malformedProvider = new MalformedThenFullProvider();
       malformedProvider.malformed = variant.malformed;
-      const localStore = new InMemoryStore();
+      const localStore = new InMemoryStore({ ...DEFAULT_SYSTEM_CONFIG, featureFlags: { hold: true, payment: true, ticketing: true } });
       const local = await start(localStore, {
         paymentGatewayMode: "fake",
         paymentGatewayIpn: { merchantId: MERCHANT, secret: SECRET },

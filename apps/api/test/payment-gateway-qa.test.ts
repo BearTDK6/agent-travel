@@ -20,6 +20,7 @@ import {
   type PaymentIpnSignedPayload,
 } from "../src/payment-gateway.js";
 import { InMemoryStore } from "../src/store.js";
+import { DEFAULT_SYSTEM_CONFIG } from "@ota/contracts";
 
 const MIN = 60_000;
 const MERCHANT = "fake-merchant-061";
@@ -152,7 +153,7 @@ describe("OTA-061 fake-gateway QA matrix (#62)", () => {
     savedStaffEnv = process.env.SUPPORT_STAFF;
     process.env.SUPPORT_STAFF =
       `lead1:support_lead:${LEAD_TOKEN},agent1:support:${AGENT_TOKEN}`;
-    store = new InMemoryStore();
+    store = new InMemoryStore({ ...DEFAULT_SYSTEM_CONFIG, featureFlags: { hold: true, payment: true, ticketing: true } });
     ctx = await start(store, {
       paymentGatewayMode: "fake",
       paymentGatewayIpn: { merchantId: MERCHANT, secret: SECRET },
@@ -389,7 +390,7 @@ describe("OTA-061 fake-gateway QA matrix (#62)", () => {
   });
 
   it("gateway disabled by default: even a correctly signed IPN is 404 and writes nothing", async () => {
-    const disabled = await start(new InMemoryStore());
+    const disabled = await start(new InMemoryStore({ ...DEFAULT_SYSTEM_CONFIG, featureFlags: { hold: true, payment: true, ticketing: true } }));
     const res = await disabled.ipn(signedResult({
       paymentTransactionId: crypto.randomUUID(), amountVnd: 4283000,
     }));

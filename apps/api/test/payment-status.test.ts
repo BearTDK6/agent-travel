@@ -16,6 +16,7 @@ import type { Server } from "node:http";
 import { createApp } from "../src/app.js";
 import { signPaymentIpn, type PaymentIpnSignedPayload } from "../src/payment-gateway.js";
 import { InMemoryStore } from "../src/store.js";
+import { DEFAULT_SYSTEM_CONFIG } from "@ota/contracts";
 
 const MIN = 60_000;
 const MERCHANT = "fake-merchant-058";
@@ -149,7 +150,7 @@ describe("payment-status read, gateway disabled (OTA-058)", () => {
   let store: InMemoryStore;
   let ctx: Awaited<ReturnType<typeof start>>;
   beforeAll(async () => {
-    store = new InMemoryStore();
+    store = new InMemoryStore({ ...DEFAULT_SYSTEM_CONFIG, featureFlags: { hold: true, payment: true, ticketing: true } });
     ctx = await start(store, { paymentGatewayMode: "disabled" });
   });
 
@@ -191,7 +192,7 @@ describe("payment-status read, fake gateway (OTA-058)", () => {
   let store: InMemoryStore;
   let ctx: Awaited<ReturnType<typeof start>>;
   beforeAll(async () => {
-    store = new InMemoryStore();
+    store = new InMemoryStore({ ...DEFAULT_SYSTEM_CONFIG, featureFlags: { hold: true, payment: true, ticketing: true } });
     ctx = await start(store, {
       paymentGatewayMode: "fake",
       paymentGatewayIpn: { merchantId: MERCHANT, secret: SECRET },

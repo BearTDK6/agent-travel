@@ -76,6 +76,36 @@ export const errHoldNotAccepting = () =>
   );
 export const holdSalesOpen = (config: SystemConfig): boolean =>
   config.featureFlags?.hold === true;
+/** OTA-074 (#75) flagged rollout / rollback drill (TC-42): the same
+ *  server-side lock for the two money writes. docs/release-rollback.md
+ *  promises payment=false opens no new payment session and
+ *  ticketing=false initiates no issuance, but until now only the FE
+ *  honoured those flags — a direct API caller could still create a
+ *  payment transaction or claim a ticketing attempt during a
+ *  rollback. The store refuses NEW payment transactions / NEW
+ *  ticketing claims while the flag is off (fail-closed, explicit true
+ *  only), after the reuse/idempotency-replay check so an existing
+ *  OPEN session and an already-claimed attempt still answer, and
+ *  never for IPN, reconciliation, refunds, ticketing reconcile or
+ *  lookups of existing transactions. */
+export const errPaymentNotAccepting = () =>
+  new StoreError(
+    503, "PAYMENT_NOT_ACCEPTING",
+    "Thanh toán trực tuyến đang tạm dừng nhận giao dịch mới. " +
+      "Vui lòng thử lại sau hoặc liên hệ hỗ trợ.",
+    "RETRY", true,
+  );
+export const paymentSalesOpen = (config: SystemConfig): boolean =>
+  config.featureFlags?.payment === true;
+export const errTicketingNotAccepting = () =>
+  new StoreError(
+    503, "TICKETING_NOT_ACCEPTING",
+    "Xuất vé đang tạm dừng khởi tạo mới. " +
+      "Đơn đã thanh toán chờ xử lý qua bàn hỗ trợ.",
+    "RETRY", true,
+  );
+export const ticketingOpen = (config: SystemConfig): boolean =>
+  config.featureFlags?.ticketing === true;
 export const errQuoteExpired = () =>
   new StoreError(410, "QUOTE_EXPIRED", "Báo giá đã hết hạn, vui lòng tìm chuyến và chọn lại giá.", "REQUOTE", false);
 /** OTA-018: search cache expired — the cached offers must not be quoted. */
@@ -1997,6 +2027,11 @@ export class InMemoryStore implements Store {
       (t) => t.orderId === orderId && t.status === "OPEN",
     );
     if (open) return { transaction: { ...open }, reused: true };
+    // OTA-074: reuse above is an old transaction answering; creating
+    // a NEW session is the dangerous write the flag locks.
+    if (!paymentSalesOpen(this.systemConfig)) {
+      throw errPaymentNotAccepting();
+    }
     const paymentTransactionId = randomUUID();
     const transaction: PaymentTransactionRecord = {
       paymentTransactionId,
@@ -2250,6 +2285,11 @@ export class InMemoryStore implements Store {
         attempt: this.publicTicketingAttempt(replay),
         claimed: false, duplicate: true,
       };
+    }
+    // OTA-074: replay above answers the old attempt; a NEW claim is
+    // the dangerous write the ticketing flag locks.
+    if (!ticketingOpen(this.systemConfig)) {
+      throw errTicketingNotAccepting();
     }
     const active = this.ticketingAttempts.find(
       (a) => a.orderId === input.orderId && a.status !== "FAILED",
@@ -3672,6 +3712,14 @@ export class PgStore implements Store {
           reused: true,
         };
       }
+      // OTA-074: reuse above is an old transaction answering;
+      // creating a NEW session is what payment=false locks.
+      const cfg = await client.query(
+        `SELECT config FROM "SystemConfig" WHERE id = 'global'`,
+      );
+      const config = cfg.rows[0]
+        ? (cfg.rows[0].config as SystemConfig) : DEFAULT_SYSTEM_CONFIG;
+      if (!paymentSalesOpen(config)) throw errPaymentNotAccepting();
       const paymentTransactionId = randomUUID();
       const inserted = await client.query(
         `INSERT INTO payment_transactions
@@ -4121,6 +4169,15 @@ export class PgStore implements Store {
             );
             return { attempt, claimed: false, duplicate: true };
           }
+          // OTA-074: replay above answers the old attempt; a NEW
+          // claim is what ticketing=false locks.
+          const cfg = await client.query(
+            `SELECT config FROM "SystemConfig" WHERE id = 'global'`,
+          );
+          const config = cfg.rows[0]
+            ? (cfg.rows[0].config as SystemConfig)
+            : DEFAULT_SYSTEM_CONFIG;
+          if (!ticketingOpen(config)) throw errTicketingNotAccepting();
           const active = await client.query(
             `SELECT id FROM ticketing_attempts
              WHERE order_id = $1 AND status <> 'FAILED' LIMIT 1`,

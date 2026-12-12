@@ -18,8 +18,14 @@ Ba cờ độc lập, mặc định seed: `hold=true`, `payment=false`,
   `503 HOLD_NOT_ACCEPTING` kể cả gọi API trực tiếp; replay idempotency
   của đơn đã tạo, tra cứu, IPN/đối soát/hoàn của đơn cũ vẫn chạy.
 - `payment=false` → không mở phiên thanh toán mới (kết quả đã ghi nhận
-  trên máy chủ vẫn hiển thị, OTA-058).
-- `ticketing=false` → không khởi tạo xuất vé.
+  trên máy chủ vẫn hiển thị, OTA-058). API cũng chặn ở máy chủ
+  (OTA-074): tạo giao dịch thanh toán mới trả
+  `503 PAYMENT_NOT_ACCEPTING`; reuse phiên `OPEN` cũ, IPN/đối
+  soát/hoàn/`payment-status` của giao dịch cũ vẫn chạy.
+- `ticketing=false` → không khởi tạo xuất vé. API cũng chặn ở máy chủ
+  (OTA-074): claim xuất vé mới trả `503 TICKETING_NOT_ACCEPTING` và
+  provider không bị gọi; replay/reconcile attempt cũ vẫn chạy.
+  Diễn tập TC-42: docs/flagged-rollout-drill.md.
 
 Payload SystemConfig hỏng/thiếu `featureFlags` thì FE fail-closed:
 mọi cờ coi như tắt, không crash (chuẩn hóa từng trường trong

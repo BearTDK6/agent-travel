@@ -29,6 +29,7 @@ import {
   type PaymentIpnSignedPayload,
 } from "../src/payment-gateway.js";
 import { InMemoryStore } from "../src/store.js";
+import { DEFAULT_SYSTEM_CONFIG } from "@ota/contracts";
 
 const MIN = 60_000;
 const MERCHANT = "fake-merchant-064";
@@ -259,12 +260,12 @@ describe("accept-new-payments + previous-secret config (OTA-064)", () => {
       process.env.PAYMENT_GATEWAY_MERCHANT_ID = MERCHANT;
       process.env.PAYMENT_GATEWAY_SECRET = SECRET;
       process.env.PAYMENT_GATEWAY_SECRET_PREVIOUS = "short";
-      expect(() => createApp(new InMemoryStore()))
+      expect(() => createApp(new InMemoryStore({ ...DEFAULT_SYSTEM_CONFIG, featureFlags: { hold: true, payment: true, ticketing: true } })))
         .toThrow(/PAYMENT_GATEWAY_SECRET_PREVIOUS/);
       process.env.PAYMENT_GATEWAY_SECRET_PREVIOUS = SECRET;
-      expect(() => createApp(new InMemoryStore())).toThrow(/must differ/);
+      expect(() => createApp(new InMemoryStore({ ...DEFAULT_SYSTEM_CONFIG, featureFlags: { hold: true, payment: true, ticketing: true } }))).toThrow(/must differ/);
       process.env.PAYMENT_GATEWAY_SECRET_PREVIOUS = PREVIOUS_SECRET;
-      expect(() => createApp(new InMemoryStore())).not.toThrow();
+      expect(() => createApp(new InMemoryStore({ ...DEFAULT_SYSTEM_CONFIG, featureFlags: { hold: true, payment: true, ticketing: true } }))).not.toThrow();
     });
 
     it("fake + production still refused, acceptance flag or not", () => {
@@ -272,7 +273,7 @@ describe("accept-new-payments + previous-secret config (OTA-064)", () => {
       process.env.PAYMENT_GATEWAY_MODE = "fake";
       process.env.PAYMENT_GATEWAY_ACCEPT_NEW_PAYMENTS = "false";
       process.env.SESSION_SECRET = "fake-session-secret-064-test";
-      expect(() => createApp(new InMemoryStore())).toThrow(/refused/);
+      expect(() => createApp(new InMemoryStore({ ...DEFAULT_SYSTEM_CONFIG, featureFlags: { hold: true, payment: true, ticketing: true } }))).toThrow(/refused/);
     });
   });
 });
@@ -285,7 +286,7 @@ describe("acceptance off: new blocked, existing settles (OTA-064)", () => {
     savedStaffEnv = process.env.SUPPORT_STAFF;
     process.env.SUPPORT_STAFF =
       `lead1:support_lead:${LEAD_TOKEN},agent1:support:${AGENT_TOKEN}`;
-    store = new InMemoryStore();
+    store = new InMemoryStore({ ...DEFAULT_SYSTEM_CONFIG, featureFlags: { hold: true, payment: true, ticketing: true } });
     accepting = await start(store, {
       paymentGatewayMode: "fake",
       paymentGatewayIpn: { merchantId: MERCHANT, secret: SECRET },
@@ -429,7 +430,7 @@ describe("secret rotation window (OTA-064)", () => {
     if (savedStaffEnv === undefined) savedStaffEnv = process.env.SUPPORT_STAFF;
     process.env.SUPPORT_STAFF =
       `lead1:support_lead:${LEAD_TOKEN},agent1:support:${AGENT_TOKEN}`;
-    store = new InMemoryStore();
+    store = new InMemoryStore({ ...DEFAULT_SYSTEM_CONFIG, featureFlags: { hold: true, payment: true, ticketing: true } });
     rotating = await start(store, {
       paymentGatewayMode: "fake",
       paymentGatewayIpn: {
