@@ -261,7 +261,7 @@ describe("api demo flow", () => {
 
     // Snapshot bị sửa: breakdown cộng lại khác totalPriceVnd đã lưu.
     const tampered = await searchAndQuote(client);
-    const sessionId = client.cookie.split("=")[1];
+    const sessionId = client.cookie.split("=")[1].split(".")[0];
     const brokenTotal = tampered.quote.totalPriceVnd + 5000;
     await store.createQuote({
       quoteId: "quote-tampered-tc10",
@@ -466,7 +466,7 @@ describe("api demo flow", () => {
     expect(search.body.expiresAt).toBe(created.body.expiresAt);
 
     // Binding recorded on the store record: provider ref + fee version.
-    const rec = await store.getSearch(created.body.searchId, client.cookie.split("=")[1]);
+    const rec = await store.getSearch(created.body.searchId, client.cookie.split("=")[1].split(".")[0]);
     expect(rec).toBeTruthy();
     expect(rec!.providerRef).toMatch(/^fake-[0-9a-f-]{36}$/);
     expect(rec!.feeVersion).toBe(1); // DEFAULT_SYSTEM_CONFIG.version
@@ -538,7 +538,7 @@ describe("api demo flow", () => {
     const client = await newClient();
     const { quote } = await searchAndQuote(client);
     // Force expiry directly in the in-memory store.
-    const rec = await store.getQuote(quote.quoteId, client.cookie.split("=")[1]);
+    const rec = await store.getQuote(quote.quoteId, client.cookie.split("=")[1].split(".")[0]);
     expect(rec).toBeTruthy();
     rec!.expiresAt = new Date(Date.now() - 1000).toISOString();
     const accepted = await client.call("POST", `/api/v1/flight-quotes/${quote.quoteId}/accept`, {});

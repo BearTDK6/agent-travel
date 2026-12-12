@@ -40,7 +40,7 @@ async function newClient() {
     });
     return { status: r.status, body: await r.json().catch(() => null) as any };
   };
-  return { call, sessionId: cookie.split("=")[1] };
+  return { call, sessionId: cookie.split("=")[1].split(".")[0] };
 }
 
 const futureDate = () => new Date(Date.now() + 14 * 24 * 3600_000).toISOString().slice(0, 10);

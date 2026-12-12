@@ -72,6 +72,12 @@ import {
 } from "./support.js";
 import type { SupportAuditAction } from "./store.js";
 import {
+  assertSessionSecretConfigured,
+  sessionSecret,
+  signedSessionCookieValue,
+  verifiedSessionId,
+} from "./session.js";
+import {
   clientIp,
   FixedWindowRateLimiter,
   rateLimitConfigFromEnv,
@@ -94,23 +100,25 @@ function fail(res: Response, status: number, code: string, message: string, acti
 }
 const badRequest = (res: Response, message: string) => fail(res, 400, "VALIDATION_ERROR", message);
 
-/** Existing guest session from the cookie, or null (never creates one). */
+/**
+ * Existing guest session from the signed cookie, or null (never creates
+ * one). Unsigned/tampered cookies are not sessions (#110): POSTs get
+ * CSRF_FAILED and GET session mints a fresh signed cookie.
+ */
 function existingSessionId(req: Request): string | null {
   const cookie = req.headers.cookie ?? "";
   const match = cookie.split(";").map((c) => c.trim()).find((c) => c.startsWith("ota_session="));
-  const existing = match?.slice("ota_session=".length);
-  return existing && /^[A-Za-z0-9-]{8,128}$/.test(existing) ? existing : null;
+  return verifiedSessionId(match?.slice("ota_session=".length));
 }
 
 /**
  * CSRF token bound to the guest session: HMAC(sessionId) keyed by
- * SESSION_SECRET. The fallback is a public dev placeholder, NOT a real
- * secret — compose/production must set SESSION_SECRET (see .env.example).
- * Stateless: any API instance with the same secret verifies the token.
+ * SESSION_SECRET (see session.ts — production without the secret fails
+ * fast at startup). Stateless: any API instance with the same secret
+ * verifies the token.
  */
 function csrfTokenFor(sessionId: string): string {
-  const secret = process.env.SESSION_SECRET || "dev-only-not-a-real-secret-change-me";
-  return createHmac("sha256", secret).update(`csrf:${sessionId}`).digest("base64url");
+  return createHmac("sha256", sessionSecret()).update(`csrf:${sessionId}`).digest("base64url");
 }
 
 function csrfTokenValid(sessionId: string, presented: string | undefined): boolean {
@@ -133,7 +141,7 @@ function sessionIdOf(req: Request, res: Response): string {
       : "";
   res.setHeader(
     "Set-Cookie",
-    `ota_session=${sessionId}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${30 * 24 * 3600}${secure}`,
+    `ota_session=${signedSessionCookieValue(sessionId)}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${30 * 24 * 3600}${secure}`,
   );
   return sessionId;
 }
@@ -339,6 +347,8 @@ export function createApp(
     rateLimit?: Partial<RateLimitConfig>;
   } = {},
 ): Express {
+  // #110: production without SESSION_SECRET must not start.
+  assertSessionSecretConfigured();
   // OTA-049: per-IP abuse limits (search quota, OTP bombing/guessing).
   const rateLimit: RateLimitConfig = { ...rateLimitConfigFromEnv(), ...options.rateLimit };
   const searchLimiter = new FixedWindowRateLimiter(rateLimit.searchPerMin, 60_000);

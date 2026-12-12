@@ -144,7 +144,7 @@ describe("OTA-028 order snapshot + tamper resistance (TC-15)", () => {
       { "Idempotency-Key": "tc15-snapshot-1" },
     );
     expect(created.status).toBe(201);
-    const sessionId = client.cookie.split("=")[1];
+    const sessionId = client.cookie.split("=")[1].split(".")[0];
     const rec = await store.getOrder(created.body.orderId, sessionId);
     expect(rec).toBeTruthy();
     const snap = rec!.priceSnapshot;
@@ -173,7 +173,7 @@ describe("OTA-028 order snapshot + tamper resistance (TC-15)", () => {
       { "Idempotency-Key": "tc15-immutable-1" },
     );
     expect(created.status).toBe(201);
-    const sessionId = client.cookie.split("=")[1];
+    const sessionId = client.cookie.split("=")[1].split(".")[0];
     const rec = await store.getOrder(created.body.orderId, sessionId);
     expect(rec).toBeTruthy();
     const before = JSON.stringify(rec!.priceSnapshot);
@@ -247,7 +247,7 @@ describe("OTA-028 order snapshot + tamper resistance (TC-15)", () => {
       { "Idempotency-Key": "tc15-pricechange-1" },
     );
     expect(created.status).toBe(201);
-    const sessionId = client.cookie.split("=")[1];
+    const sessionId = client.cookie.split("=")[1].split(".")[0];
     const rec = await store.getOrder(created.body.orderId, sessionId);
     expect(rec!.priceSnapshot.totalPriceVnd).toBe(accepted.body.totalPriceVnd);
     expect(rec!.priceSnapshot.totalPriceVnd).toBeGreaterThan(quote.previousTotalPriceVnd ?? 0);
