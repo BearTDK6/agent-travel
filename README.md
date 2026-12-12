@@ -21,6 +21,13 @@ nối DB ở OTA-004/OTA-005.
 Hạ tầng local qua Docker Compose: PostgreSQL (nguồn sự thật đơn hàng),
 MongoDB (mẫu lỗi kỹ thuật đã lọc). Không có Redis: chưa code path nào dùng (#133).
 
+Hợp đồng API lõi (OTA-003): [`docs/openapi.json`](docs/openapi.json) mô tả
+luồng phiên → cấu hình → danh mục → tìm chuyến → báo giá → đơn → giữ chỗ;
+[`docs/state-dictionary.md`](docs/state-dictionary.md) là từ điển trạng thái
+search/quote/order dùng chung FE/BE. Kiểu TypeScript ở `packages/contracts`;
+test `apps/api/test/openapi-contract.test.ts` giữ spec, contracts và route
+thật khớp nhau.
+
 Phiên bản đã cài và kiểm chứng trên máy dev: Node 24, pnpm 12.28.0,
 React/ReactDOM 19.3.1, Vite 8.4.2, TypeScript 6.0.3 (bản 7.0.2 chưa tương thích peer của typescript-eslint 8.75.0, yêu cầu <6.1), Express 5.3.0,
 Vitest 5.1.2, ESLint 10.16.0.

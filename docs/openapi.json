@@ -1,0 +1,2163 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "OTA vé máy bay nội địa — API lõi (demo S0)",
+    "version": "0.1.0",
+    "description": "OpenAPI lõi cho luồng đặt vé demo S0 (OTA-003, #4): phiên khách -> cấu hình hệ thống -> danh mục sân bay/hãng -> tìm chuyến -> báo giá -> tạo đơn -> giữ chỗ -> đọc đơn.\n\nPhạm vi: chỉ các endpoint lõi trên. API còn có nhóm thanh toán, tra cứu đơn bằng OTP, hỗ trợ (support), analytics, observability và health/ready — chưa nằm trong spec này, xem `apps/api/src/app.ts` và các tài liệu `docs/*.md` tương ứng.\n\nQuy ước chung:\n- Phiên khách: cookie httpOnly `ota_session` (ký, SameSite=Lax, 30 ngày) cấp bởi `GET /api/v1/session`. Mọi đối tượng (search/quote/order) gắn với phiên sở hữu; sai phiên trả 404 NOT_FOUND như không tồn tại, không rò rỉ sự tồn tại.\n- Mọi POST cần header `x-csrf-token` khớp phiên (403 CSRF_FAILED nếu thiếu/sai). Tạo đơn và giữ chỗ cần thêm header `Idempotency-Key` chống trùng.\n- Lỗi luôn là JSON `{ code, message, traceId, action, retryable }` (schema ApiError); `message` là tiếng Việt cho người dùng, `action` là gợi ý thao tác tiếp theo cho client, `traceId` trùng header `x-trace-id` để hỗ trợ tra cứu. JSON hỏng -> 400 VALIDATION_ERROR; body quá 100 KB -> 413 PAYLOAD_TOO_LARGE; lỗi nội bộ -> 500 INTERNAL_ERROR (retryable).\n- Tiền là VND số nguyên do máy chủ tính; client không quyết giá/hạn giữ. Thương hiệu, phí hiển thị, kênh hỗ trợ và cờ tính năng đọc từ `GET /api/v1/system-config` (bảng SystemConfig trong DB), không hard-code ở client.\n- Thời gian là ISO 8601; giờ bay kèm offset +07:00. Ngày bay `departureDate` dạng YYYY-MM-DD theo giờ Việt Nam.\n- Trạng thái search/quote/order và ý nghĩa từng giá trị: xem `docs/state-dictionary.md`. Kiểu TypeScript dùng chung FE/BE nằm ở `packages/contracts`; spec này là bản mô tả máy đọc được của cùng hợp đồng (kiểm chứng tự động ở `apps/api/test/openapi-contract.test.ts`).\n- Dữ liệu hiện tại là nhà cung cấp giả (FakeFlightProvider) cho demo: chưa đặt vé thật, chưa thu tiền, chưa xuất vé thật."
+  },
+  "servers": [
+    {
+      "url": "/",
+      "description": "Cùng origin với web (proxy /api -> API). Khi chạy local trực tiếp: http://localhost:3001."
+    }
+  ],
+  "tags": [
+    {
+      "name": "session",
+      "description": "Phiên khách + CSRF"
+    },
+    {
+      "name": "config",
+      "description": "Cấu hình thương hiệu/vận hành từ DB"
+    },
+    {
+      "name": "catalog",
+      "description": "Danh mục sân bay/hãng"
+    },
+    {
+      "name": "search",
+      "description": "Tìm chuyến"
+    },
+    {
+      "name": "quote",
+      "description": "Báo giá + chấp thuận đổi giá"
+    },
+    {
+      "name": "order",
+      "description": "Tạo đơn, giữ chỗ, đọc đơn"
+    }
+  ],
+  "paths": {
+    "/api/v1/session": {
+      "get": {
+        "tags": [
+          "session"
+        ],
+        "summary": "Lấy/tạo phiên khách và mã CSRF",
+        "description": "Chưa có cookie hợp lệ thì tạo phiên mới và đặt cookie `ota_session` (HttpOnly, Path=/, SameSite=Lax, Max-Age 30 ngày; thêm Secure khi HTTPS hoặc COOKIE_SECURE=true). Cookie sai chữ ký bị coi như chưa có phiên và được cấp lại. Client gọi endpoint này trước mọi POST để lấy `csrfToken`.",
+        "operationId": "getSession",
+        "responses": {
+          "200": {
+            "description": "Phiên hiện tại (mới tạo hoặc đã có).",
+            "headers": {
+              "Set-Cookie": {
+                "description": "Chỉ xuất hiện khi tạo phiên mới: ota_session=<giá trị đã ký>; HttpOnly; Path=/; SameSite=Lax; Max-Age=2592000.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Session"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/system-config": {
+      "get": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Cấu hình thương hiệu/vận hành (SystemConfig từ DB)",
+        "description": "Nguồn sự thật cho thương hiệu, cách hiển thị phí, loại khách bật, tuyến nổi bật, kênh hỗ trợ, cờ tính năng (hold/payment/ticketing) và phiên bản điều khoản. Client không hard-code các giá trị này. Cache-Control: public, max-age=60.",
+        "operationId": "getSystemConfig",
+        "responses": {
+          "200": {
+            "description": "Cấu hình đang áp dụng.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SystemConfig"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/airports": {
+      "get": {
+        "tags": [
+          "catalog"
+        ],
+        "summary": "Danh mục/tìm sân bay đang hoạt động",
+        "description": "Cache-Control: public, max-age=300. Sân bay không hoạt động không xuất hiện và không dùng để tìm chuyến được.",
+        "operationId": "listAirports",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "description": "Từ khóa tìm theo mã/tên/thành phố, có hoặc không dấu. Bỏ trống -> toàn bộ danh mục đang hoạt động.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Danh sách sân bay khớp từ khóa (rỗng nếu không khớp).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "description": "Sân bay.",
+                  "items": {
+                    "$ref": "#/components/schemas/Airport"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/airlines": {
+      "get": {
+        "tags": [
+          "catalog"
+        ],
+        "summary": "Danh mục/tìm hãng bay đang hoạt động",
+        "description": "Cache-Control: public, max-age=300.",
+        "operationId": "listAirlines",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "description": "Từ khóa tìm theo mã/tên/thành phố, có hoặc không dấu. Bỏ trống -> toàn bộ danh mục đang hoạt động.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Danh sách hãng khớp từ khóa (rỗng nếu không khớp).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "description": "Hãng bay.",
+                  "items": {
+                    "$ref": "#/components/schemas/Airline"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/flight-searches": {
+      "post": {
+        "tags": [
+          "search"
+        ],
+        "summary": "Tạo lượt tìm chuyến (kết quả cache 30 phút)",
+        "description": "Kiểm tra: origin/destination là mã sân bay đang hoạt động và khác nhau; departureDate dạng YYYY-MM-DD, không ở quá khứ (giờ Việt Nam); adults >= 1, children/infants >= 0 (bỏ trống = 0), infants <= adults, tổng <= 9; scenario/cabinClass thuộc enum. Sai cấu trúc -> 400 VALIDATION_ERROR.\n\nKết quả được cache gắn với phiên + hạn 30 phút (`expiresAt`); đọc/báo giá sau hạn -> 410 SEARCH_EXPIRED. Giới hạn tần suất theo IP: vượt -> 429 RATE_LIMITED kèm header Retry-After.\n\n`scenario` chỉ dành cho demo dữ liệu giả (mặc định success) để diễn tập đổi giá/hết chỗ/mất phản hồi; client thật không gửi trường này.",
+        "operationId": "createFlightSearch",
+        "parameters": [
+          {
+            "name": "x-csrf-token",
+            "in": "header",
+            "required": true,
+            "description": "Mã CSRF cấp bởi GET /api/v1/session, gắn với cookie phiên ota_session. Thiếu/sai -> 403 CSRF_FAILED. Mọi POST /api/v1/* đều cần (trừ support/IPN/analytics, ngoài phạm vi spec này).",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FlightSearchRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Đã tạo lượt tìm; đọc kết quả qua GET /api/v1/flight-searches/{searchId}.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FlightSearchCreated"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Request sai cấu trúc (VALIDATION_ERROR): mã sân bay, ngày bay, số khách, scenario/cabinClass không hợp lệ, hoặc JSON hỏng.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Thiếu/sai mã CSRF hoặc chưa có phiên (CSRF_FAILED, action REFRESH_SESSION).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Body quá 100 KB (PAYLOAD_TOO_LARGE).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Tìm kiếm quá nhiều lần từ một IP (RATE_LIMITED, retryable, action RETRY_LATER).",
+            "headers": {
+              "Retry-After": {
+                "description": "Số giây nên chờ trước khi thử lại.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/flight-searches/{searchId}": {
+      "get": {
+        "tags": [
+          "search"
+        ],
+        "summary": "Đọc kết quả tìm chuyến đã cache",
+        "operationId": "getFlightSearch",
+        "parameters": [
+          {
+            "name": "searchId",
+            "in": "path",
+            "required": true,
+            "description": "Mã lượt tìm từ POST /api/v1/flight-searches.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Kết quả tìm kèm danh sách chuyến/gói giá.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FlightSearch"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Không tồn tại hoặc thuộc phiên khác (NOT_FOUND).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "Cache tìm kiếm đã hết hạn 30 phút (SEARCH_EXPIRED, action RESEARCH) — tìm lại để xem giá mới.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/flight-quotes": {
+      "post": {
+        "tags": [
+          "quote"
+        ],
+        "summary": "Báo giá một gói giá trong kết quả tìm (hạn 15 phút)",
+        "description": "Giá do máy chủ chốt từ offer đã cache. Kịch bản đổi giá: báo giá đầu tiên trả status PRICE_CHANGED kèm previousTotalPriceVnd — client phải cho khách xem giá mới và gọi accept trước khi tạo đơn. Gói hết chỗ -> 409 SOLD_OUT, không tạo báo giá.",
+        "operationId": "createFlightQuote",
+        "parameters": [
+          {
+            "name": "x-csrf-token",
+            "in": "header",
+            "required": true,
+            "description": "Mã CSRF cấp bởi GET /api/v1/session, gắn với cookie phiên ota_session. Thiếu/sai -> 403 CSRF_FAILED. Mọi POST /api/v1/* đều cần (trừ support/IPN/analytics, ngoài phạm vi spec này).",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateQuoteRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Báo giá đã tạo (ACTIVE, hoặc PRICE_CHANGED chờ chấp thuận).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FlightQuote"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Thiếu/sai kiểu searchId/offerId/packageId (VALIDATION_ERROR).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Thiếu/sai mã CSRF hoặc chưa có phiên (CSRF_FAILED).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Search hoặc chuyến/gói giá không tồn tại trong phiên (NOT_FOUND).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Gói giá vừa hết chỗ (SOLD_OUT, action CHOOSE_ANOTHER) — chọn gói khác hoặc tìm lại.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "Kết quả tìm đã hết hạn (SEARCH_EXPIRED, action RESEARCH).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/flight-quotes/{quoteId}/accept": {
+      "post": {
+        "tags": [
+          "quote"
+        ],
+        "summary": "Chấp thuận giá mới của báo giá PRICE_CHANGED",
+        "description": "Chuyển báo giá về ACTIVE ở tổng tiền mới để tạo đơn được. Gọi lại trên báo giá đã ACTIVE vẫn trả 200 với trạng thái hiện tại. Không cần body.",
+        "operationId": "acceptFlightQuote",
+        "parameters": [
+          {
+            "name": "x-csrf-token",
+            "in": "header",
+            "required": true,
+            "description": "Mã CSRF cấp bởi GET /api/v1/session, gắn với cookie phiên ota_session. Thiếu/sai -> 403 CSRF_FAILED. Mọi POST /api/v1/* đều cần (trừ support/IPN/analytics, ngoài phạm vi spec này).",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "quoteId",
+            "in": "path",
+            "required": true,
+            "description": "Mã báo giá.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Báo giá sau chấp thuận (status ACTIVE).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FlightQuote"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Thiếu/sai mã CSRF hoặc chưa có phiên (CSRF_FAILED).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Báo giá không tồn tại hoặc thuộc phiên khác (NOT_FOUND).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "Báo giá đã hết hạn 15 phút (QUOTE_EXPIRED, action REQUOTE).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/orders": {
+      "post": {
+        "tags": [
+          "order"
+        ],
+        "summary": "Tạo đơn DRAFT từ báo giá ACTIVE (chống trùng bằng Idempotency-Key)",
+        "description": "Máy chủ đóng băng ảnh chụp giá (price snapshot) từ báo giá phía máy chủ; mọi tổng tiền client gửi kèm (ngoài expectedTotalPriceVnd để đối chiếu) đều bị bỏ qua. expectedTotalPriceVnd nếu gửi phải khớp tổng báo giá, lệch -> 422 TOTAL_MISMATCH.\n\nHành khách phải khớp số lượng theo loại của báo giá; máy chủ kiểm tra lại nhóm tuổi tại ngày bay (ADT >= 12, CHD 2-11, INF < 2) và mỗi em bé liên kết đúng một người lớn riêng (associatedAdultIndex). Điều khoản phải được chấp thuận (acceptedTerms=true).\n\nMột báo giá chỉ tạo được một đơn (409 QUOTE_ALREADY_USED); retry cùng Idempotency-Key + cùng nội dung trả lại đơn cũ kể cả khi báo giá đã hết hạn sau đó. Khi cờ hold tắt, đơn mới bị từ chối 503 HOLD_NOT_ACCEPTING (retry đơn cũ vẫn trả đơn cũ).",
+        "operationId": "createOrder",
+        "parameters": [
+          {
+            "name": "x-csrf-token",
+            "in": "header",
+            "required": true,
+            "description": "Mã CSRF cấp bởi GET /api/v1/session, gắn với cookie phiên ota_session. Thiếu/sai -> 403 CSRF_FAILED. Mọi POST /api/v1/* đều cần (trừ support/IPN/analytics, ngoài phạm vi spec này).",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "description": "Khóa chống trùng do client sinh (mỗi ý định thao tác một khóa, retry giữ nguyên khóa + nội dung). Thiếu -> 400 VALIDATION_ERROR. Cùng khóa khác nội dung -> 409 IDEMPOTENCY_CONFLICT. Cùng khóa cùng nội dung -> trả lại kết quả cũ, không tạo thêm đơn/lệnh giữ chỗ.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateOrderRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Đơn đã tạo ở trạng thái DRAFT (hoặc đơn cũ khi retry idempotent).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Order"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Sai cấu trúc (VALIDATION_ERROR): thiếu Idempotency-Key/quoteId, hành khách/liên hệ không hợp lệ, sai nhóm tuổi/liên kết em bé, số khách không khớp báo giá, expectedTotalPriceVnd sai kiểu.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Thiếu/sai mã CSRF hoặc chưa có phiên (CSRF_FAILED).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Báo giá không tồn tại hoặc thuộc phiên khác (NOT_FOUND).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "IDEMPOTENCY_CONFLICT (cùng khóa khác nội dung) hoặc QUOTE_ALREADY_USED (báo giá đã tạo đơn).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "Báo giá đã hết hạn (QUOTE_EXPIRED, action REQUOTE).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "TERMS_NOT_ACCEPTED (chưa chấp thuận điều khoản), TOTAL_MISMATCH (tổng client thấy đã lệch, action REQUOTE) hoặc PRICE_NOT_ACCEPTED (báo giá PRICE_CHANGED chưa accept, action ACCEPT_PRICE).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Giữ chỗ trực tuyến đang tạm dừng nhận đơn mới (HOLD_NOT_ACCEPTING, retryable, action RETRY).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/orders/{orderId}/book": {
+      "post": {
+        "tags": [
+          "order"
+        ],
+        "summary": "Gửi lệnh giữ chỗ cho đơn DRAFT (bất đồng bộ qua worker)",
+        "description": "Chỉ tạo tối đa một lệnh giữ chỗ cho mỗi đơn: đơn DRAFT chuyển PENDING và worker xử lý với nhà cung cấp; gọi lại khi đơn đã rời DRAFT (kể cả khóa idempotency mới) chỉ trả trạng thái hiện tại, không gửi lệnh thứ hai. Mất phản hồi từ nhà cung cấp -> đơn UNKNOWN, client chờ/đọc lại đơn, tuyệt đối không đặt lại.\n\nBody không bắt buộc (nội dung body tham gia đối chiếu idempotency). Khi cờ hold tắt và đơn chưa có lệnh giữ, trả 503 HOLD_NOT_ACCEPTING.",
+        "operationId": "bookOrder",
+        "parameters": [
+          {
+            "name": "x-csrf-token",
+            "in": "header",
+            "required": true,
+            "description": "Mã CSRF cấp bởi GET /api/v1/session, gắn với cookie phiên ota_session. Thiếu/sai -> 403 CSRF_FAILED. Mọi POST /api/v1/* đều cần (trừ support/IPN/analytics, ngoài phạm vi spec này).",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "description": "Khóa chống trùng do client sinh (mỗi ý định thao tác một khóa, retry giữ nguyên khóa + nội dung). Thiếu -> 400 VALIDATION_ERROR. Cùng khóa khác nội dung -> 409 IDEMPOTENCY_CONFLICT. Cùng khóa cùng nội dung -> trả lại kết quả cũ, không tạo thêm đơn/lệnh giữ chỗ.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "orderId",
+            "in": "path",
+            "required": true,
+            "description": "Mã đơn.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "description": "Không cần trường nào; gửi {} hoặc bỏ trống.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "description": "Body rỗng.",
+                "properties": {},
+                "required": [],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Đã nhận lệnh giữ chỗ (đơn PENDING) hoặc trạng thái hiện tại nếu đã gửi trước đó.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Order"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Thiếu Idempotency-Key (VALIDATION_ERROR).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Thiếu/sai mã CSRF hoặc chưa có phiên (CSRF_FAILED).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Đơn không tồn tại hoặc thuộc phiên khác (NOT_FOUND).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "IDEMPOTENCY_CONFLICT: cùng khóa đã dùng với nội dung/đơn khác.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Giữ chỗ đang tạm dừng nhận lệnh mới (HOLD_NOT_ACCEPTING, retryable).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/orders/{orderId}": {
+      "get": {
+        "tags": [
+          "order"
+        ],
+        "summary": "Đọc trạng thái đơn của phiên sở hữu",
+        "description": "Client poll endpoint này sau khi book để thấy PENDING -> HELD/REJECTED/UNKNOWN/...; `nextStep`/`actions` do máy chủ suy ra theo trạng thái (xem docs/state-dictionary.md).",
+        "operationId": "getOrder",
+        "parameters": [
+          {
+            "name": "orderId",
+            "in": "path",
+            "required": true,
+            "description": "Mã đơn.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Đơn hiện tại.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Order"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Đơn không tồn tại hoặc thuộc phiên khác (NOT_FOUND).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "guestSession": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "ota_session",
+        "description": "Cookie phiên khách httpOnly đã ký, cấp bởi GET /api/v1/session. POST còn cần header x-csrf-token (khai báo ở từng operation)."
+      }
+    },
+    "schemas": {
+      "ApiError": {
+        "type": "object",
+        "description": "Hình dạng lỗi duy nhất của API.",
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "Mã lỗi máy đọc được, vd VALIDATION_ERROR, NOT_FOUND, CSRF_FAILED."
+          },
+          "message": {
+            "type": "string",
+            "description": "Thông điệp tiếng Việt hiển thị cho người dùng; không chứa dữ liệu nhạy cảm."
+          },
+          "traceId": {
+            "type": "string",
+            "description": "Mã truy vết của request, trùng header x-trace-id."
+          },
+          "action": {
+            "type": "string",
+            "description": "Gợi ý thao tác tiếp theo cho client, vd NONE, REFRESH_SESSION, RESEARCH, REQUOTE, ACCEPT_PRICE, CHOOSE_ANOTHER, RETRY_LATER, RETRY, ACCEPT_TERMS, CONTACT_SUPPORT."
+          },
+          "retryable": {
+            "type": "boolean",
+            "description": "True nếu thử lại sau có thể thành công mà không cần đổi nội dung."
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "traceId",
+          "action",
+          "retryable"
+        ],
+        "additionalProperties": false
+      },
+      "Session": {
+        "type": "object",
+        "properties": {
+          "sessionId": {
+            "type": "string",
+            "description": "Mã phiên khách.",
+            "format": "uuid"
+          },
+          "csrfToken": {
+            "type": "string",
+            "description": "Mã CSRF gửi kèm header x-csrf-token ở mọi POST."
+          },
+          "serverTime": {
+            "type": "string",
+            "description": "Giờ máy chủ ISO 8601 để client đối chiếu đồng hồ.",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "sessionId",
+          "csrfToken",
+          "serverTime"
+        ],
+        "additionalProperties": false
+      },
+      "SystemConfig": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "integer",
+            "description": "Phiên bản cấu hình/biểu phí; lượt tìm chuyến ghi lại version này."
+          },
+          "brandName": {
+            "type": "string",
+            "description": "Tên thương hiệu hiển thị (từ DB, không hard-code ở client)."
+          },
+          "brandTagline": {
+            "type": "string",
+            "description": "Khẩu hiệu thương hiệu."
+          },
+          "logoUrl": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "URL logo hoặc null."
+          },
+          "primaryColor": {
+            "type": "string",
+            "description": "Màu chủ đạo dạng hex, vd #0B6E63."
+          },
+          "accentColor": {
+            "type": "string",
+            "description": "Màu nhấn dạng hex."
+          },
+          "serviceFeeDisplay": {
+            "type": "string",
+            "enum": [
+              "separate",
+              "included"
+            ],
+            "description": "Phí dịch vụ hiển thị tách dòng hay gộp trong tổng."
+          },
+          "passengerTypesEnabled": {
+            "type": "object",
+            "description": "Loại khách đang mở bán.",
+            "properties": {
+              "ADT": {
+                "type": "boolean",
+                "description": "Bán vé người lớn."
+              },
+              "CHD": {
+                "type": "boolean",
+                "description": "Bán vé trẻ em."
+              },
+              "INF": {
+                "type": "boolean",
+                "description": "Bán vé em bé."
+              }
+            },
+            "required": [
+              "ADT",
+              "CHD",
+              "INF"
+            ],
+            "additionalProperties": false
+          },
+          "featuredRoutes": {
+            "type": "array",
+            "description": "Tuyến nổi bật gợi ý ở trang chủ.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "origin": {
+                  "type": "string",
+                  "description": "Mã sân bay đi (IATA)."
+                },
+                "destination": {
+                  "type": "string",
+                  "description": "Mã sân bay đến (IATA)."
+                },
+                "roundTrip": {
+                  "type": "boolean",
+                  "description": "Tuyến khứ hồi nổi bật."
+                }
+              },
+              "required": [
+                "origin",
+                "destination",
+                "roundTrip"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "supportChannelLabel": {
+            "type": "string",
+            "description": "Nhãn kênh hỗ trợ hiển thị cho khách."
+          },
+          "supportContactUrl": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "URL liên hệ hỗ trợ hoặc null."
+          },
+          "supportPhone": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Số điện thoại hỗ trợ hoặc null."
+          },
+          "supportEmail": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Email hỗ trợ hoặc null."
+          },
+          "featureFlags": {
+            "type": "object",
+            "description": "Cờ tính năng; máy chủ khóa ghi tương ứng, không chỉ ẩn ở FE.",
+            "properties": {
+              "hold": {
+                "type": "boolean",
+                "description": "Mở giữ chỗ/tạo đơn mới (tắt -> API từ chối đơn/lệnh giữ mới 503 HOLD_NOT_ACCEPTING)."
+              },
+              "payment": {
+                "type": "boolean",
+                "description": "Mở thanh toán (tắt -> không mở giao dịch mới)."
+              },
+              "ticketing": {
+                "type": "boolean",
+                "description": "Mở xuất vé (tắt -> không khởi tạo xuất vé mới)."
+              }
+            },
+            "required": [
+              "hold",
+              "payment",
+              "ticketing"
+            ],
+            "additionalProperties": false
+          },
+          "termsVersion": {
+            "type": "string",
+            "description": "Phiên bản điều khoản đang áp dụng; đơn ghi lại version đã chấp thuận."
+          },
+          "termsUrl": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "URL điều khoản hoặc null."
+          }
+        },
+        "required": [
+          "version",
+          "brandName",
+          "brandTagline",
+          "logoUrl",
+          "primaryColor",
+          "accentColor",
+          "serviceFeeDisplay",
+          "passengerTypesEnabled",
+          "featuredRoutes",
+          "supportChannelLabel",
+          "supportContactUrl",
+          "supportPhone",
+          "supportEmail",
+          "featureFlags",
+          "termsVersion",
+          "termsUrl"
+        ],
+        "additionalProperties": false
+      },
+      "Airport": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "Mã IATA viết hoa, vd HAN."
+          },
+          "name": {
+            "type": "string",
+            "description": "Tên sân bay tiếng Việt có dấu."
+          },
+          "city": {
+            "type": "string",
+            "description": "Thành phố."
+          },
+          "countryCode": {
+            "type": "string",
+            "description": "Mã quốc gia ISO, vd VN."
+          },
+          "timezone": {
+            "type": "string",
+            "description": "Múi giờ IANA, vd Asia/Ho_Chi_Minh."
+          },
+          "active": {
+            "type": "boolean",
+            "description": "Đang hoạt động (endpoint chỉ trả sân bay active)."
+          }
+        },
+        "required": [
+          "code",
+          "name",
+          "city",
+          "countryCode",
+          "timezone",
+          "active"
+        ],
+        "additionalProperties": false
+      },
+      "Airline": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "Mã hãng IATA viết hoa, vd VN."
+          },
+          "name": {
+            "type": "string",
+            "description": "Tên hãng."
+          },
+          "countryCode": {
+            "type": "string",
+            "description": "Mã quốc gia ISO."
+          },
+          "active": {
+            "type": "boolean",
+            "description": "Đang hoạt động."
+          }
+        },
+        "required": [
+          "code",
+          "name",
+          "countryCode",
+          "active"
+        ],
+        "additionalProperties": false
+      },
+      "PassengerType": {
+        "type": "string",
+        "enum": [
+          "ADT",
+          "CHD",
+          "INF"
+        ],
+        "description": "Người lớn / trẻ em (2-11 tuổi tại ngày bay) / em bé (<2 tuổi, ngồi cùng người lớn)."
+      },
+      "Scenario": {
+        "type": "string",
+        "enum": [
+          "success",
+          "price-change",
+          "lost-response",
+          "lost-response-unresolved",
+          "sold-out",
+          "rejected",
+          "partial-return-failed",
+          "schedule-changed"
+        ],
+        "description": "Kịch bản nhà cung cấp giả cho demo/diễn tập. Mặc định success; client thật không gửi."
+      },
+      "CabinClass": {
+        "type": "string",
+        "enum": [
+          "ECONOMY",
+          "PREMIUM_ECONOMY",
+          "BUSINESS",
+          "FIRST"
+        ],
+        "description": "Hạng ghế. Nhà cung cấp giả hiện chỉ có ECONOMY nên hạng khác trả danh sách rỗng."
+      },
+      "PassengerCounts": {
+        "type": "object",
+        "description": "Tổng tối đa 9 khách.",
+        "properties": {
+          "adults": {
+            "type": "integer",
+            "description": "Số người lớn (>= 1).",
+            "minimum": 1
+          },
+          "children": {
+            "type": "integer",
+            "description": "Số trẻ em (>= 0).",
+            "minimum": 0
+          },
+          "infants": {
+            "type": "integer",
+            "description": "Số em bé (>= 0, không nhiều hơn người lớn).",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "adults",
+          "children",
+          "infants"
+        ],
+        "additionalProperties": false
+      },
+      "PriceBreakdownLine": {
+        "type": "object",
+        "properties": {
+          "passengerType": {
+            "$ref": "#/components/schemas/PassengerType"
+          },
+          "count": {
+            "type": "integer",
+            "description": "Số khách loại này."
+          },
+          "unitPriceVnd": {
+            "type": "integer",
+            "description": "Giá một khách (VND nguyên)."
+          },
+          "totalVnd": {
+            "type": "integer",
+            "description": "Thành tiền dòng = unitPriceVnd * count."
+          }
+        },
+        "required": [
+          "passengerType",
+          "count",
+          "unitPriceVnd",
+          "totalVnd"
+        ],
+        "additionalProperties": false
+      },
+      "FareConditions": {
+        "type": "object",
+        "properties": {
+          "refundable": {
+            "type": "boolean",
+            "description": "Được hoàn vé (có thể kèm phí, xem description)."
+          },
+          "changeable": {
+            "type": "boolean",
+            "description": "Được đổi vé (có thể kèm phí)."
+          },
+          "description": {
+            "type": "string",
+            "description": "Điều kiện vé tiếng Việt hiển thị cho khách."
+          }
+        },
+        "required": [
+          "refundable",
+          "changeable",
+          "description"
+        ],
+        "additionalProperties": false
+      },
+      "FarePackage": {
+        "type": "object",
+        "properties": {
+          "packageId": {
+            "type": "string",
+            "description": "Mã gói giá trong chuyến (khóa chọn gói cùng offerId)."
+          },
+          "packageKey": {
+            "type": "string",
+            "description": "Định danh theo nội dung (hash offerKey + nhóm giá + hạng đặt chỗ + hành lý); hai gói cùng bookingClass khác hành lý luôn khác packageKey."
+          },
+          "name": {
+            "type": "string",
+            "description": "Tên gói hiển thị, vd Eco Tiết kiệm."
+          },
+          "fareGroup": {
+            "type": "string",
+            "description": "Mã nhóm giá chuẩn hóa, vd ECO_SAVER, ECO_FLEX."
+          },
+          "bookingClass": {
+            "type": "string",
+            "description": "Hạng đặt chỗ của hãng, vd Y, M, E."
+          },
+          "baggageKg": {
+            "type": "integer",
+            "description": "Hành lý ký gửi (kg); 0 = không gồm."
+          },
+          "cabinBaggageKg": {
+            "type": "integer",
+            "description": "Hành lý xách tay (kg)."
+          },
+          "checkedPieces": {
+            "type": "integer",
+            "description": "Số kiện ký gửi; 0 = không có."
+          },
+          "cabinPieces": {
+            "type": "integer",
+            "description": "Số kiện xách tay."
+          },
+          "totalPriceVnd": {
+            "type": "integer",
+            "description": "Tổng khách trả cho gói (VND) = tổng các dòng priceBreakdown + serviceFeeVnd."
+          },
+          "serviceFeeVnd": {
+            "type": "integer",
+            "description": "Phí dịch vụ trong tổng (hiển thị 'trong đó' khi serviceFeeDisplay=separate)."
+          },
+          "priceBreakdown": {
+            "type": "array",
+            "description": "Chi tiết giá theo loại khách.",
+            "items": {
+              "$ref": "#/components/schemas/PriceBreakdownLine"
+            }
+          },
+          "conditions": {
+            "$ref": "#/components/schemas/FareConditions"
+          }
+        },
+        "required": [
+          "packageId",
+          "packageKey",
+          "name",
+          "fareGroup",
+          "bookingClass",
+          "baggageKg",
+          "cabinBaggageKg",
+          "totalPriceVnd",
+          "serviceFeeVnd",
+          "priceBreakdown",
+          "conditions"
+        ],
+        "additionalProperties": false
+      },
+      "FlightSegment": {
+        "type": "object",
+        "properties": {
+          "leg": {
+            "type": "integer",
+            "description": "Thứ tự chặng, bắt đầu từ 1."
+          },
+          "airlineCode": {
+            "type": "string",
+            "description": "Mã hãng khai thác chặng."
+          },
+          "flightNumber": {
+            "type": "string",
+            "description": "Số hiệu chuyến, vd VN210."
+          },
+          "origin": {
+            "type": "string",
+            "description": "Mã sân bay đi của chặng."
+          },
+          "destination": {
+            "type": "string",
+            "description": "Mã sân bay đến của chặng."
+          },
+          "departureAt": {
+            "type": "string",
+            "description": "Giờ khởi hành ISO 8601 kèm +07:00.",
+            "format": "date-time"
+          },
+          "arrivalAt": {
+            "type": "string",
+            "description": "Giờ hạ cánh ISO 8601 kèm +07:00.",
+            "format": "date-time"
+          },
+          "durationMinutes": {
+            "type": "integer",
+            "description": "Thời gian bay chặng (phút)."
+          },
+          "operatingAirlineCode": {
+            "type": "string",
+            "description": "Hãng khai thác thực tế nếu khác hãng bán (codeshare)."
+          },
+          "aircraft": {
+            "type": "string",
+            "description": "Loại máy bay nếu nhà cung cấp cho biết."
+          }
+        },
+        "required": [
+          "leg",
+          "airlineCode",
+          "flightNumber",
+          "origin",
+          "destination",
+          "departureAt",
+          "arrivalAt",
+          "durationMinutes"
+        ],
+        "additionalProperties": false
+      },
+      "FlightOffer": {
+        "type": "object",
+        "properties": {
+          "offerId": {
+            "type": "string",
+            "description": "Mã chuyến trong lượt tìm (khóa chọn chuyến cùng packageId)."
+          },
+          "offerKey": {
+            "type": "string",
+            "description": "Định danh theo nội dung (hash loại hành trình + chiều + hạng + các chặng); cùng số hiệu khác giờ bay luôn khác offerKey."
+          },
+          "tripType": {
+            "type": "string",
+            "enum": [
+              "OW",
+              "RT",
+              "MC"
+            ],
+            "description": "Một chiều / khứ hồi / nhiều chặng. Demo S0 chỉ OW."
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "outbound",
+              "return"
+            ],
+            "description": "Chiều đi / chiều về."
+          },
+          "cabinClass": {
+            "$ref": "#/components/schemas/CabinClass"
+          },
+          "airlineCode": {
+            "type": "string",
+            "description": "Mã hãng."
+          },
+          "airlineName": {
+            "type": "string",
+            "description": "Tên hãng."
+          },
+          "flightNumber": {
+            "type": "string",
+            "description": "Số hiệu chuyến chính."
+          },
+          "origin": {
+            "type": "string",
+            "description": "Mã sân bay đi."
+          },
+          "destination": {
+            "type": "string",
+            "description": "Mã sân bay đến."
+          },
+          "departureAt": {
+            "type": "string",
+            "description": "Giờ khởi hành ISO 8601 kèm +07:00.",
+            "format": "date-time"
+          },
+          "arrivalAt": {
+            "type": "string",
+            "description": "Giờ hạ cánh ISO 8601 kèm +07:00.",
+            "format": "date-time"
+          },
+          "durationMinutes": {
+            "type": "integer",
+            "description": "Tổng thời gian hành trình (phút)."
+          },
+          "stops": {
+            "type": "integer",
+            "description": "Số điểm dừng = segments.length - 1."
+          },
+          "segments": {
+            "type": "array",
+            "description": "Các chặng theo thứ tự bay; bay thẳng có đúng một chặng.",
+            "items": {
+              "$ref": "#/components/schemas/FlightSegment"
+            }
+          },
+          "farePackages": {
+            "type": "array",
+            "description": "Các gói giá của chuyến (ở báo giá/đơn chỉ còn gói đã chọn).",
+            "items": {
+              "$ref": "#/components/schemas/FarePackage"
+            }
+          },
+          "selectedPackage": {
+            "$ref": "#/components/schemas/FarePackage",
+            "description": "Gói khách đã chọn; chỉ có ở ảnh chụp báo giá/đơn."
+          }
+        },
+        "required": [
+          "offerId",
+          "offerKey",
+          "tripType",
+          "direction",
+          "cabinClass",
+          "airlineCode",
+          "airlineName",
+          "flightNumber",
+          "origin",
+          "destination",
+          "departureAt",
+          "arrivalAt",
+          "durationMinutes",
+          "stops",
+          "segments",
+          "farePackages"
+        ],
+        "additionalProperties": false
+      },
+      "FlightSearchRequest": {
+        "type": "object",
+        "properties": {
+          "origin": {
+            "type": "string",
+            "description": "Mã sân bay đi (IATA, không phân biệt hoa thường; phải đang hoạt động).",
+            "example": "HAN"
+          },
+          "destination": {
+            "type": "string",
+            "description": "Mã sân bay đến, khác origin.",
+            "example": "SGN"
+          },
+          "departureDate": {
+            "type": "string",
+            "description": "Ngày bay YYYY-MM-DD, không ở quá khứ theo giờ Việt Nam.",
+            "format": "date",
+            "example": "2026-12-20"
+          },
+          "passengers": {
+            "type": "object",
+            "description": "Số khách theo loại; tổng tối đa 9.",
+            "properties": {
+              "adults": {
+                "type": "integer",
+                "description": "Số người lớn (>= 1).",
+                "minimum": 1
+              },
+              "children": {
+                "type": "integer",
+                "description": "Số trẻ em; bỏ trống = 0.",
+                "minimum": 0
+              },
+              "infants": {
+                "type": "integer",
+                "description": "Số em bé; bỏ trống = 0, không nhiều hơn người lớn.",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "adults"
+            ],
+            "additionalProperties": false
+          },
+          "scenario": {
+            "$ref": "#/components/schemas/Scenario"
+          },
+          "cabinClass": {
+            "$ref": "#/components/schemas/CabinClass"
+          },
+          "directOnly": {
+            "type": "boolean",
+            "description": "True = chỉ chuyến bay thẳng (stops = 0)."
+          }
+        },
+        "required": [
+          "origin",
+          "destination",
+          "departureDate",
+          "passengers"
+        ],
+        "additionalProperties": false
+      },
+      "FlightSearchCreated": {
+        "type": "object",
+        "properties": {
+          "searchId": {
+            "type": "string",
+            "description": "Mã lượt tìm để đọc kết quả.",
+            "format": "uuid"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "COMPLETED"
+            ],
+            "description": "Tìm đồng bộ: kết quả sẵn sàng ngay khi đọc."
+          },
+          "expiresAt": {
+            "type": "string",
+            "description": "Hạn cache kết quả (30 phút); sau hạn đọc/báo giá trả 410 SEARCH_EXPIRED.",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "searchId",
+          "status",
+          "expiresAt"
+        ],
+        "additionalProperties": false
+      },
+      "FlightSearch": {
+        "type": "object",
+        "properties": {
+          "searchId": {
+            "type": "string",
+            "description": "Mã lượt tìm.",
+            "format": "uuid"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "COMPLETED"
+            ],
+            "description": "Trạng thái lượt tìm; hiện chỉ COMPLETED (tìm đồng bộ)."
+          },
+          "origin": {
+            "type": "string",
+            "description": "Mã sân bay đi."
+          },
+          "destination": {
+            "type": "string",
+            "description": "Mã sân bay đến."
+          },
+          "departureDate": {
+            "type": "string",
+            "description": "Ngày bay YYYY-MM-DD.",
+            "format": "date"
+          },
+          "passengers": {
+            "$ref": "#/components/schemas/PassengerCounts"
+          },
+          "scenario": {
+            "$ref": "#/components/schemas/Scenario"
+          },
+          "expiresAt": {
+            "type": "string",
+            "description": "Hạn cache kết quả.",
+            "format": "date-time"
+          },
+          "offers": {
+            "type": "array",
+            "description": "Chuyến khả dụng (có thể rỗng, vd hạng ghế nhà cung cấp không phục vụ).",
+            "items": {
+              "$ref": "#/components/schemas/FlightOffer"
+            }
+          }
+        },
+        "required": [
+          "searchId",
+          "status",
+          "origin",
+          "destination",
+          "departureDate",
+          "passengers",
+          "scenario",
+          "expiresAt",
+          "offers"
+        ],
+        "additionalProperties": false
+      },
+      "CreateQuoteRequest": {
+        "type": "object",
+        "properties": {
+          "searchId": {
+            "type": "string",
+            "description": "Mã lượt tìm còn hạn của phiên.",
+            "format": "uuid"
+          },
+          "offerId": {
+            "type": "string",
+            "description": "Mã chuyến trong lượt tìm."
+          },
+          "packageId": {
+            "type": "string",
+            "description": "Mã gói giá trong chuyến."
+          }
+        },
+        "required": [
+          "searchId",
+          "offerId",
+          "packageId"
+        ],
+        "additionalProperties": false
+      },
+      "FlightQuote": {
+        "type": "object",
+        "properties": {
+          "quoteId": {
+            "type": "string",
+            "description": "Mã báo giá.",
+            "format": "uuid"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ACTIVE",
+              "PRICE_CHANGED"
+            ],
+            "description": "ACTIVE = tạo đơn được; PRICE_CHANGED = giá đã đổi, phải accept giá mới trước."
+          },
+          "totalPriceVnd": {
+            "type": "integer",
+            "description": "Tổng khách trả theo báo giá (VND)."
+          },
+          "previousTotalPriceVnd": {
+            "type": "integer",
+            "description": "Tổng trước khi đổi giá; chỉ có khi status PRICE_CHANGED."
+          },
+          "serviceFeeVnd": {
+            "type": "integer",
+            "description": "Phí dịch vụ trong tổng."
+          },
+          "expiresAt": {
+            "type": "string",
+            "description": "Hạn báo giá (15 phút); sau hạn accept/tạo đơn trả 410 QUOTE_EXPIRED.",
+            "format": "date-time"
+          },
+          "offer": {
+            "$ref": "#/components/schemas/FlightOffer"
+          },
+          "passengers": {
+            "$ref": "#/components/schemas/PassengerCounts"
+          }
+        },
+        "required": [
+          "quoteId",
+          "status",
+          "totalPriceVnd",
+          "serviceFeeVnd",
+          "expiresAt",
+          "offer",
+          "passengers"
+        ],
+        "additionalProperties": false
+      },
+      "OrderPassenger": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "$ref": "#/components/schemas/PassengerType"
+          },
+          "firstName": {
+            "type": "string",
+            "description": "Tên hành khách (không trống)."
+          },
+          "lastName": {
+            "type": "string",
+            "description": "Họ hành khách (không trống)."
+          },
+          "dateOfBirth": {
+            "type": "string",
+            "description": "Ngày sinh YYYY-MM-DD, trước hôm nay; nhóm tuổi phải khớp type tại ngày bay.",
+            "format": "date"
+          },
+          "associatedAdultIndex": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Chỉ INF: chỉ số (0-based) của người lớn đi cùng trong danh sách; mỗi người lớn tối đa một em bé. ADT/CHD để null/bỏ trống."
+          }
+        },
+        "required": [
+          "type",
+          "firstName",
+          "lastName",
+          "dateOfBirth"
+        ],
+        "additionalProperties": false
+      },
+      "OrderContact": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Tên người liên hệ."
+          },
+          "email": {
+            "type": "string",
+            "description": "Email liên hệ hợp lệ.",
+            "format": "email"
+          },
+          "phone": {
+            "type": "string",
+            "description": "Số điện thoại liên hệ (ít nhất 9 chữ số)."
+          }
+        },
+        "required": [
+          "name",
+          "email",
+          "phone"
+        ],
+        "additionalProperties": false
+      },
+      "CreateOrderRequest": {
+        "type": "object",
+        "properties": {
+          "quoteId": {
+            "type": "string",
+            "description": "Mã báo giá ACTIVE còn hạn của phiên.",
+            "format": "uuid"
+          },
+          "passengers": {
+            "type": "array",
+            "description": "Hành khách, khớp số lượng theo loại của báo giá.",
+            "items": {
+              "$ref": "#/components/schemas/OrderPassenger"
+            }
+          },
+          "contact": {
+            "$ref": "#/components/schemas/OrderContact"
+          },
+          "acceptedTerms": {
+            "type": "boolean",
+            "enum": [
+              true
+            ],
+            "description": "Phải là true (đã chấp thuận điều kiện vé); khác true -> 422 TERMS_NOT_ACCEPTED."
+          },
+          "expectedTotalPriceVnd": {
+            "type": "integer",
+            "description": "Tổng tiền client đã hiển thị cho khách để đối chiếu; lệch tổng báo giá -> 422 TOTAL_MISMATCH. Bỏ trống nếu client cũ.",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "quoteId",
+          "passengers",
+          "contact",
+          "acceptedTerms"
+        ],
+        "additionalProperties": false
+      },
+      "OrderLegStatus": {
+        "type": "string",
+        "enum": [
+          "PENDING",
+          "HELD",
+          "REJECTED",
+          "UNKNOWN"
+        ],
+        "description": "Trạng thái một chiều theo nhà cung cấp."
+      },
+      "OrderLeg": {
+        "type": "object",
+        "properties": {
+          "direction": {
+            "type": "string",
+            "enum": [
+              "outbound",
+              "return"
+            ],
+            "description": "Chiều đi / chiều về. Đơn một chiều có đúng một leg outbound."
+          },
+          "status": {
+            "$ref": "#/components/schemas/OrderLegStatus"
+          },
+          "pnr": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Mã đặt chỗ của chiều này khi đã giữ; null nếu chưa. Dữ liệu nhạy cảm: không log/ghi ra ngoài."
+          },
+          "passengerCount": {
+            "type": "integer",
+            "description": "Số hành khách của chiều."
+          },
+          "departureAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Giờ khởi hành hiện tại của chiều.",
+            "format": "date-time"
+          },
+          "previousDepartureAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Giờ khởi hành trước khi hãng đổi lịch, nếu có.",
+            "format": "date-time"
+          },
+          "scheduleChanged": {
+            "type": "boolean",
+            "description": "Hãng đã đổi giờ khởi hành của chiều này."
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Mã lý do từ chối khi status REJECTED, còn lại null."
+          }
+        },
+        "required": [
+          "direction",
+          "status",
+          "pnr",
+          "passengerCount",
+          "departureAt",
+          "previousDepartureAt",
+          "scheduleChanged",
+          "reason"
+        ],
+        "additionalProperties": false
+      },
+      "OrderStatus": {
+        "type": "string",
+        "enum": [
+          "DRAFT",
+          "PENDING",
+          "HELD",
+          "UNKNOWN",
+          "REJECTED",
+          "SUPPORT_REVIEW",
+          "EXPIRED",
+          "PARTIAL",
+          "TICKETED"
+        ],
+        "description": "Trạng thái đơn; ý nghĩa + chuyển trạng thái xem docs/state-dictionary.md."
+      },
+      "PaymentTransactionStatus": {
+        "type": "string",
+        "enum": [
+          "OPEN",
+          "EXPIRED",
+          "PAID",
+          "FAILED",
+          "LATE_PAID",
+          "REFUNDED"
+        ],
+        "description": "Trạng thái giao dịch thanh toán (chỉ xuất hiện rút gọn trong confirmation của đơn ở spec lõi này)."
+      },
+      "PaymentStatusSummary": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "$ref": "#/components/schemas/PaymentTransactionStatus"
+          },
+          "amountVnd": {
+            "type": "integer",
+            "description": "Số tiền giao dịch theo ảnh chụp máy chủ (VND)."
+          },
+          "currency": {
+            "type": "string",
+            "enum": [
+              "VND"
+            ],
+            "description": "Tiền tệ."
+          },
+          "expiresAt": {
+            "type": "string",
+            "description": "Hạn phiên thanh toán.",
+            "format": "date-time"
+          },
+          "resultAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Thời điểm ghi nhận kết quả đã xác minh; null nếu chưa có.",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "status",
+          "amountVnd",
+          "currency",
+          "expiresAt",
+          "resultAt"
+        ],
+        "additionalProperties": false
+      },
+      "TicketDocument": {
+        "type": "object",
+        "properties": {
+          "passengerIndex": {
+            "type": "integer",
+            "description": "Chỉ số hành khách (0-based) trong Order.passengers."
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "outbound",
+              "return"
+            ],
+            "description": "Chiều của chứng từ vé."
+          },
+          "documentMasked": {
+            "type": "string",
+            "description": "Số chứng từ đã che, vd ***4821 — không bao giờ trả số đầy đủ."
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ISSUED"
+            ],
+            "description": "Chứng từ đã xuất và kiểm chứng."
+          }
+        },
+        "required": [
+          "passengerIndex",
+          "direction",
+          "documentMasked",
+          "status"
+        ],
+        "additionalProperties": false
+      },
+      "OrderConfirmationSummary": {
+        "type": "object",
+        "properties": {
+          "stage": {
+            "type": "string",
+            "enum": [
+              "awaiting-payment",
+              "payment-received",
+              "ticketing",
+              "ticketed",
+              "refund-processing",
+              "refunded",
+              "late-payment-support"
+            ],
+            "description": "Giai đoạn xác nhận do máy chủ suy ra từ trạng thái đơn/giao dịch/hoàn tiền/xuất vé; client không tự suy từ URL trả về."
+          },
+          "payment": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PaymentStatusSummary"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Giao dịch thanh toán gần nhất (rút gọn) hoặc null nếu chưa mở."
+          },
+          "refundedTotalVnd": {
+            "type": "integer",
+            "description": "Tổng hoàn tiền đã ghi nhận cho đơn (VND)."
+          },
+          "ticketingStatus": {
+            "type": "string",
+            "enum": [
+              "not-started",
+              "processing",
+              "unknown",
+              "ticketed",
+              "failed"
+            ],
+            "description": "Trạng thái xuất vé diễn đạt cho khách."
+          },
+          "documents": {
+            "type": "array",
+            "description": "Chứng từ vé đã che; chỉ có khi stage ticketed.",
+            "items": {
+              "$ref": "#/components/schemas/TicketDocument"
+            }
+          }
+        },
+        "required": [
+          "stage",
+          "payment",
+          "refundedTotalVnd",
+          "ticketingStatus",
+          "documents"
+        ],
+        "additionalProperties": false
+      },
+      "Order": {
+        "type": "object",
+        "properties": {
+          "orderId": {
+            "type": "string",
+            "description": "Mã đơn.",
+            "format": "uuid"
+          },
+          "orderCode": {
+            "type": "string",
+            "description": "Mã đơn hiển thị cho khách, dạng OTA + 6 ký tự."
+          },
+          "status": {
+            "$ref": "#/components/schemas/OrderStatus"
+          },
+          "totalPriceVnd": {
+            "type": "integer",
+            "description": "Tổng khách phải trả theo ảnh chụp giá đã chấp thuận (VND)."
+          },
+          "serviceFeeVnd": {
+            "type": "integer",
+            "description": "Phí dịch vụ trong tổng."
+          },
+          "holdCode": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Mã giữ chỗ phía hệ thống khi đã giữ; null nếu chưa."
+          },
+          "holdUntil": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Hạn giữ chỗ.",
+            "format": "date-time"
+          },
+          "payBy": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Hạn thanh toán; null khi thanh toán đang bị khóa (paymentBlocked) hoặc chưa giữ chỗ.",
+            "format": "date-time"
+          },
+          "pnr": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Mã đặt chỗ nhà cung cấp xác nhận khi giữ chỗ; null tới khi worker ghi nhận kết quả. Không đoán/không log."
+          },
+          "bookedTotalPriceVnd": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Tổng nhà cung cấp xác nhận lúc giữ chỗ; null nếu chưa."
+          },
+          "priceDeltaVnd": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "bookedTotalPriceVnd - totalPriceVnd; khác 0 -> priceMismatch, khóa thanh toán chờ hỗ trợ."
+          },
+          "passengers": {
+            "type": "array",
+            "description": "Hành khách của đơn.",
+            "items": {
+              "$ref": "#/components/schemas/OrderPassenger"
+            }
+          },
+          "contact": {
+            "$ref": "#/components/schemas/OrderContact"
+          },
+          "offer": {
+            "$ref": "#/components/schemas/FlightOffer"
+          },
+          "scenario": {
+            "$ref": "#/components/schemas/Scenario"
+          },
+          "createdAt": {
+            "type": "string",
+            "description": "Thời điểm tạo đơn.",
+            "format": "date-time"
+          },
+          "retrieveVersion": {
+            "type": "integer",
+            "description": "Phiên bản trạng thái nhà cung cấp đã áp vào đơn (0 = chưa đồng bộ lần nào)."
+          },
+          "lastRetrievedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Lần đồng bộ trạng thái từ nhà cung cấp gần nhất; null = chưa.",
+            "format": "date-time"
+          },
+          "paymentLockExpiresAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Hạn khóa thanh toán (= hạn giữ); quá hạn đơn HELD/UNKNOWN chuyển EXPIRED.",
+            "format": "date-time"
+          },
+          "supportEscalatedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Thời điểm chuyển đơn cho bộ phận hỗ trợ; null nếu chưa.",
+            "format": "date-time"
+          },
+          "legs": {
+            "type": "array",
+            "description": "Trạng thái từng chiều (multi-PNR).",
+            "items": {
+              "$ref": "#/components/schemas/OrderLeg"
+            }
+          },
+          "paymentBlocked": {
+            "type": "boolean",
+            "description": "True khi không được thu tiền: đơn PARTIAL/TICKETED, đổi lịch chờ xác nhận, hoặc lệch giá sau giữ chỗ."
+          },
+          "scheduleChanged": {
+            "type": "boolean",
+            "description": "Hãng đã đổi giờ khởi hành (xem legs)."
+          },
+          "priceMismatch": {
+            "type": "boolean",
+            "description": "Tổng hãng xác nhận khác tổng đã chấp thuận; khóa thanh toán chờ hỗ trợ."
+          },
+          "confirmation": {
+            "$ref": "#/components/schemas/OrderConfirmationSummary"
+          },
+          "nextStep": {
+            "type": "string",
+            "description": "Hướng dẫn bước tiếp theo tiếng Việt do máy chủ suy ra theo trạng thái."
+          },
+          "actions": {
+            "type": "array",
+            "description": "Thao tác client được phép gợi ý: BOOK, WAIT, SEARCH_AGAIN, CONTACT_SUPPORT (rỗng = không thao tác, vd HELD chờ thanh toán theo luồng riêng).",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "orderId",
+          "orderCode",
+          "status",
+          "totalPriceVnd",
+          "serviceFeeVnd",
+          "holdCode",
+          "holdUntil",
+          "payBy",
+          "pnr",
+          "bookedTotalPriceVnd",
+          "priceDeltaVnd",
+          "passengers",
+          "contact",
+          "offer",
+          "scenario",
+          "createdAt",
+          "retrieveVersion",
+          "lastRetrievedAt",
+          "paymentLockExpiresAt",
+          "supportEscalatedAt",
+          "legs",
+          "paymentBlocked",
+          "scheduleChanged",
+          "priceMismatch",
+          "confirmation",
+          "nextStep",
+          "actions"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "security": [
+    {
+      "guestSession": []
+    }
+  ]
+}
