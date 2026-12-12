@@ -20,6 +20,12 @@
 #                          from the backup must never be reused — the
 #                          customer opens a fresh one if still eligible.
 #                          Skipped when the backup predates the table)
+#   ticketing_attempts     ISSUING -> UNKNOWN (OTA-056; a restored
+#                          in-flight issuance is unproven — it must
+#                          block re-initiation until reconcile, never
+#                          blindly re-issue. TICKETED/UNKNOWN/FAILED
+#                          attempts and ticket_documents are history,
+#                          kept and only counted)
 #   payment_refunds        kept untouched (OTA-055; refund recordings
 #                          are history, never an outbound command — a
 #                          drill must not erase or replay them. Only
@@ -118,6 +124,25 @@ else
   echo "payment_transactions_table=absent (pre-OTA-053 backup, nothing to quarantine)"
   echo "quarantined_payment_transactions=0"
 fi
+# OTA-056: an ISSUING ticketing attempt in the backup may or may not
+# have issued provider-side; mark it UNKNOWN so it blocks any fresh
+# initiation until staff reconcile by attempt reference. Guarded for
+# pre-OTA-056 backups without the table.
+has_ticketing_attempts="$(psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -Atc \
+  "SELECT to_regclass('public.ticketing_attempts') IS NOT NULL")"
+if [ "$has_ticketing_attempts" = "t" ]; then
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -At <<'SQL'
+WITH q AS (
+  UPDATE ticketing_attempts
+     SET status = 'UNKNOWN', failure_reason = 'RESTORE_DRILL',
+         updated_at = now()
+   WHERE status = 'ISSUING' RETURNING 1)
+SELECT 'quarantined_ticketing_attempts', count(*) FROM q;
+SQL
+else
+  echo "ticketing_attempts_table=absent (pre-OTA-056 backup, nothing to quarantine)"
+  echo "quarantined_ticketing_attempts=0"
+fi
 quarantine_end="$(now_ms)"
 echo "quarantine_ms=$((quarantine_end - quarantine_start))"
 
@@ -166,6 +191,17 @@ SQL
 else
   echo "payment_refunds_table=absent (pre-OTA-055 backup, no refund history)"
   echo "payment_refunds_total=0"
+fi
+# OTA-056: ticketing attempts/documents are history — count only.
+if [ "$has_ticketing_attempts" = "t" ]; then
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -At <<'SQL'
+SELECT 'ticketing_attempts_by_status.' || status, count(*)
+  FROM ticketing_attempts GROUP BY status ORDER BY status;
+SELECT 'ticket_documents_total', count(*) FROM ticket_documents;
+SQL
+else
+  echo "ticketing_attempts_total=0"
+  echo "ticket_documents_total=0"
 fi
 
 pending="$(psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -Atc "

@@ -473,6 +473,12 @@ const EXPIRED_LOCK_CANDIDATE_SQL = `
   FROM orders o
   JOIN hold_commands h ON h.order_id = o.id
   WHERE o.status IN ('HELD', 'UNKNOWN')
+    -- OTA-056: never expire a hold while a ticketing attempt is
+    -- ISSUING/UNKNOWN — the provider may already hold tickets.
+    AND NOT EXISTS (
+      SELECT 1 FROM ticketing_attempts t
+      WHERE t.order_id = o.id AND t.status IN ('ISSUING', 'UNKNOWN')
+    )
     AND o.payment_lock_expires_at IS NOT NULL
     AND o.payment_lock_expires_at <= $1::timestamptz
   ORDER BY o.payment_lock_expires_at ASC
@@ -497,7 +503,7 @@ const MARK_COMMAND_ESCALATED_SQL = `
   SET status = 'ESCALATED', reconcile_attempts = $2,
       next_reconcile_at = NULL, escalated_at = $1::timestamptz,
       updated_at = $1::timestamptz
-  WHERE id = $3`;
+  WHERE id = $3 AND status <> 'TICKETED'`;
 
 /**
  * OTA-032: escalate the order to support and release the payment lock
@@ -509,7 +515,7 @@ const MARK_ORDER_SUPPORT_REVIEW_SQL = `
   UPDATE orders
   SET status = 'SUPPORT_REVIEW', support_escalated_at = $1::timestamptz,
       payment_lock_expires_at = $1::timestamptz, updated_at = $1::timestamptz
-  WHERE id = $2 AND status <> 'HELD'`;
+  WHERE id = $2 AND status NOT IN ('HELD', 'TICKETED')`;
 
 /** OTA-032: take the payment lock when the hold is dispatched. */
 const TAKE_PAYMENT_LOCK_SQL = `
@@ -771,14 +777,14 @@ const MARK_ORDER_BOOKED_SQL = `
       payment_lock_expires_at = COALESCE(payment_lock_expires_at, $3::timestamptz),
       pay_by = COALESCE(pay_by, $3::timestamptz),
       updated_at = $1::timestamptz
-  WHERE id = $7`;
+  WHERE id = $7 AND status <> 'TICKETED'`;
 
 // The <> 'HELD' guard: a hold that was already recorded must never be
 // overwritten by a late rejection for the same order.
 const MARK_ORDER_REJECTED_SQL = `
   UPDATE orders
   SET status = 'REJECTED', updated_at = $1::timestamptz
-  WHERE id = $2 AND status <> 'HELD'`;
+  WHERE id = $2 AND status NOT IN ('HELD', 'TICKETED')`;
 
 /**
  * OTA-030: one row of the safe reconciliation log, written in the same
@@ -801,7 +807,7 @@ const INSERT_EVENT_SQL = `
 const MARK_ORDER_UNKNOWN_SQL = `
   UPDATE orders
   SET status = 'UNKNOWN', updated_at = $1::timestamptz
-  WHERE id = $2 AND status <> 'HELD'`;
+  WHERE id = $2 AND status NOT IN ('HELD', 'TICKETED')`;
 
 /** OTA-031 (TC-25): retrieve-request outbox (see docs/retrieve.md). */
 const CLAIM_RETRIEVE_SQL = `
@@ -849,7 +855,7 @@ const APPLY_RETRIEVED_SQL = `
       pay_by = COALESCE(pay_by, $4::timestamptz),
       last_retrieved_at = $9::timestamptz,
       updated_at = $9::timestamptz
-  WHERE id = $1 AND retrieve_version < $8`;
+  WHERE id = $1 AND status <> 'TICKETED' AND retrieve_version < $8`;
 
 /** OTA-031: rejection apply — same version guard, plus never downgrade
  *  an order that is already HELD (a hold that exists must not be erased
@@ -860,7 +866,7 @@ const APPLY_RETRIEVED_REJECTED_SQL = `
       retrieve_version = $2,
       last_retrieved_at = $3::timestamptz,
       updated_at = $3::timestamptz
-  WHERE id = $1 AND status <> 'HELD' AND retrieve_version < $2`;
+  WHERE id = $1 AND status NOT IN ('HELD', 'TICKETED') AND retrieve_version < $2`;
 
 /**
  * OTA-031: mark the hold command DONE once retrieve has confirmed its
@@ -884,7 +890,7 @@ const APPLY_RETRIEVED_PARTIAL_SQL = `
       retrieve_version = $6,
       last_retrieved_at = $5::timestamptz,
       updated_at = $5::timestamptz
-  WHERE id = $1 AND status <> 'HELD' AND retrieve_version < $6`;
+  WHERE id = $1 AND status NOT IN ('HELD', 'TICKETED') AND retrieve_version < $6`;
 
 const MARK_COMMAND_DONE_KEEP_VERSION_SQL = `
   UPDATE hold_commands SET status = 'DONE' WHERE id = $1`;
@@ -977,6 +983,12 @@ async function processRetrieve(client: DbClient, now: Date): Promise<ProcessOutc
   // one (DRAFT / PENDING, or book never reached the worker). Close the
   // request instead of queueing forever — the customer retries after
   // the hold resolves.
+  if (order.status === "TICKETED") {
+    // OTA-056: issued tickets are terminal for hold retrieve — a
+    // provider re-read must never downgrade a ticketed order.
+    await done("NOT_READY", null, "Đơn đã xuất vé, không đồng bộ lại giữ chỗ.");
+    return { action: "retrieve-skipped", retrieveId: req.id, orderId: req.order_id, scenario: order.scenario };
+  }
   if (order.status === "EXPIRED") {
     // OTA-032: an expired payment lock is terminal — a late retrieve
     // must not resurrect the order.

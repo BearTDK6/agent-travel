@@ -335,6 +335,7 @@ export type OrderTrackingCategory =
   | "partial" // HELD but confirmation incomplete
   | "unknown" // UNKNOWN / SUPPORT_REVIEW / unrecognised status
   | "expired" // EXPIRED: hold / payment-lock deadline passed
+  | "ticketed" // TICKETED: documents verified for every passenger (OTA-056)
   | "failed"; // REJECTED: definite provider refusal
 
 export interface OrderTrackingView {
@@ -387,6 +388,10 @@ export function orderTrackingView(order: {
       }
       return { ...base, category: "held", showPayment: true };
     }
+    case "TICKETED":
+      // OTA-056: issued and verified — no payment, no polling, and
+      // never a second booking for the same trip.
+      return { ...base, category: "ticketed", doNotRebook: true };
     case "EXPIRED":
       return { ...base, category: "expired" };
     case "REJECTED":
@@ -531,6 +536,7 @@ export const SUPPORT_STATUSES: { id: string; label: string }[] = [
   { id: "SUPPORT_REVIEW", label: "Chờ hỗ trợ kiểm tra" },
   { id: "EXPIRED", label: "Hết hạn giữ" },
   { id: "PARTIAL", label: "Giữ một phần" },
+  { id: "TICKETED", label: "Đã xuất vé" },
 ];
 export function supportStatusLabel(status: string): string {
   return SUPPORT_STATUSES.find((s) => s.id === status)?.label ?? status;
@@ -738,6 +744,10 @@ export function orderStatusGuidance(order: {
     unknown: {
       label: "Đang kiểm tra đặt chỗ",
       nextStep: "Vui lòng không đặt lại và chưa thanh toán. Hệ thống đang đối soát với hãng; bấm “Tải lại trạng thái” sau ít phút hoặc liên hệ hỗ trợ kèm mã đơn.",
+    },
+    ticketed: {
+      label: "Đã xuất vé thành công",
+      nextStep: "Vé đã được xuất. Vui lòng giữ lại mã đơn để tra cứu khi cần và không đặt lại chuyến này.",
     },
     expired: {
       label: "Hạn giữ chỗ đã hết",

@@ -8,7 +8,7 @@
  * keeps plaintext; never point production traffic at it.
  */
 import { DEFAULT_SYSTEM_CONFIG } from "@ota/contracts";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type {
   FareConditions,
   FlightOffer,
@@ -20,6 +20,8 @@ import type {
   PaymentRefund,
   PaymentRefundReason,
   PaymentTransactionStatus,
+  TicketDocument,
+  TicketingAttemptStatus,
   PriceBreakdownLine,
   Scenario,
   SystemConfig,
@@ -29,6 +31,7 @@ import { decryptContact, decryptPassenger, encryptContact, encryptPassenger, enc
 import { hashesEqual, type LookupChannel } from "./order-lookup.js";
 import type { WorkerHealthInput } from "./observability.js";
 import type { SupportRole } from "./support.js";
+import type { ProviderTicketDocument } from "./ticketing.js";
 import {
   fakeGatewayRedirectUrl,
   PAYMENT_SAFETY_BUFFER_MS,
@@ -253,7 +256,21 @@ export type OrderEventType =
   /** OTA-055: staff recorded a refund (evidence-backed, cumulative
    *  total capped at the paid amount). Recording only — no money
    *  moves through this API. */
-  | "PAYMENT_REFUND_RECORDED";
+  | "PAYMENT_REFUND_RECORDED"
+  /** OTA-056: a staff member claimed the single ticketing initiation
+   *  for the order (attempt ISSUING). Exactly once per attempt. */
+  | "TICKETING_INITIATED"
+  /** OTA-056: provider outcome unknown (timeout/error) or documents
+   *  failed verification — attempt UNKNOWN, re-initiation blocked
+   *  until reconcile. The order is NOT ticketed. */
+  | "TICKETING_UNKNOWN"
+  /** OTA-056: documents verified for every passenger x leg; the
+   *  order became TICKETED in the same unit of work. Payload carries
+   *  counts only — never document numbers. */
+  | "TICKETING_TICKETED"
+  /** OTA-056: definitively not issued (provider rejection, or
+   *  reconcile proved NOT_ISSUED) — a fresh initiation is safe. */
+  | "TICKETING_FAILED";
 export interface OrderEvent {
   seq: number;
   orderId: string;
@@ -362,6 +379,8 @@ export type SupportAuditAction =
   | "SEARCH" | "VIEW" | "CLAIM" | "REASSIGN" | "RELEASE" | "NOTE" | "SYNC"
   /** OTA-055: staff payment reconciliation / refund recording. */
   | "PAYMENT_RECONCILIATION" | "PAYMENT_REFUND"
+  /** OTA-056: staff ticket issuance / ticketing reconcile. */
+  | "TICKETING" | "TICKETING_RECONCILE"
   | "DENIED" | "AUTH_DENIED";
 export interface SupportAuditEntry {
   orderId: string | null;
@@ -510,6 +529,218 @@ export interface RecordPaymentRefundResult {
   transactionStatus: PaymentTransactionStatus;
   /** Cumulative recorded refund total for the transaction, VND. */
   refundedTotalVnd: number;
+}
+
+
+/**
+ * OTA-056 (#57): one staff-assisted ticket issuance attempt
+ * (ticketing_attempts table; docs/ticketing.md). Exactly one
+ * ISSUING/UNKNOWN/TICKETED attempt may exist per order (partial
+ * unique index in Postgres, the check in InMemoryStore) — that is
+ * the single-initiator guarantee. UNKNOWN means the provider
+ * outcome is not proven (timeout, or documents failed
+ * verification): re-initiation stays blocked until reconcile
+ * either verifies the full document set (TICKETED) or proves
+ * NOT_ISSUED (FAILED, the only state a fresh initiation may
+ * follow). expectedPassengerCount/expectedDirections snapshot the
+ * document set verification requires at claim time. Documents are
+ * exposed masked only; the full numbers are hashed, never stored.
+ */
+export interface TicketingAttemptRecord {
+  attemptId: string;
+  orderId: string;
+  paymentTransactionId: string;
+  status: TicketingAttemptStatus;
+  provider: "fake";
+  initiatedBy: string;
+  expectedPassengerCount: number;
+  expectedDirections: ("outbound" | "return")[];
+  failureReason: string | null;
+  documents: TicketDocument[];
+  createdAt: string;
+  updatedAt: string;
+}
+export interface ClaimTicketingInput {
+  orderId: string;
+  staffId: string;
+  role: SupportRole;
+  paymentTransactionId: string;
+  idempotencyKey: string;
+  nowIso: string;
+}
+export interface ClaimTicketingResult {
+  attempt: TicketingAttemptRecord;
+  /** True only for the one caller that created the ISSUING attempt —
+   *  only that caller may call the provider's issue(). */
+  claimed: boolean;
+  /** True when the Idempotency-Key replayed an earlier attempt. */
+  duplicate: boolean;
+}
+export interface TicketingTransitionInput {
+  orderId: string;
+  staffId: string;
+  role: SupportRole;
+  attemptId: string;
+  nowIso: string;
+}
+export interface CompleteTicketingInput extends TicketingTransitionInput {
+  documents: ProviderTicketDocument[];
+  source: "ISSUE" | "RECONCILE";
+}
+
+/** A second initiation while an attempt is active/ticketed. */
+export const errTicketingAlreadyInitiated = () =>
+  new StoreError(
+    409, "TICKETING_ALREADY_INITIATED",
+    "Đơn này đã có một lượt xuất vé đang xử lý hoặc đã xuất vé. " +
+    "Không khởi tạo lượt thứ hai; hãy đối chiếu lượt hiện tại trước.",
+    "RECONCILE_TICKETING", false,
+  );
+/** Order state does not allow issuance (not HELD, blocked, no PNR,
+ *  deadline passed, legs incomplete...). */
+export const errTicketingNotAllowed = (message: string) =>
+  new StoreError(422, "TICKETING_NOT_ALLOWED", message, "CONTACT_SUPPORT", false);
+/** Funding transaction is not a clean PAID for the order total. */
+export const errTicketingPaymentNotPaid = () =>
+  new StoreError(
+    422, "TICKETING_PAYMENT_NOT_PAID",
+    "Chỉ xuất vé khi giao dịch thanh toán đã PAID đúng tổng tiền đơn " +
+    "và chưa ghi nhận hoàn tiền nào.",
+    "CONTACT_SUPPORT", false,
+  );
+
+/**
+ * OTA-056 eligibility, shared verbatim by both stores. Throws the
+ * 422s above; the caller claims nothing in that case. Only a fully
+ * HELD, unblocked order (every leg HELD with the full party, PNR
+ * confirmed, hold deadline still ahead) funded by a PAID
+ * transaction for exactly the order total with no recorded refund
+ * may be issued. LATE_PAID deliberately does not qualify: that
+ * money arrived after expiry and support must resolve the hold
+ * first (OTA-055), never ticket on a possibly-dead hold.
+ */
+function checkTicketingEligibility(input: {
+  status: OrderStatus;
+  scheduleChanged: boolean;
+  priceMismatch: boolean;
+  pnr: string | null;
+  holdUntil: string | null;
+  payBy: string | null;
+  passengerCount: number;
+  legs: { direction: string; status: string; passengerCount: number }[];
+  totalPriceVnd: number;
+  transaction: { status: PaymentTransactionStatus; amountVnd: number; currency: string };
+  refundedTotalVnd: number;
+  nowIso: string;
+}): ("outbound" | "return")[] {
+  if (input.status === "PARTIAL" || input.scheduleChanged || input.priceMismatch) {
+    throw errTicketingNotAllowed(
+      "Đơn đang bị chặn (giữ một phần, đổi giờ bay hoặc chênh giá) nên chưa thể xuất vé.",
+    );
+  }
+  if (input.status !== "HELD") {
+    throw errTicketingNotAllowed("Chỉ xuất vé cho đơn đang giữ chỗ thành công (HELD).");
+  }
+  if (!input.pnr) {
+    throw errTicketingNotAllowed("Đơn chưa có mã đặt chỗ (PNR) đã xác nhận nên chưa thể xuất vé.");
+  }
+  const deadline = input.holdUntil ?? input.payBy;
+  if (!deadline || deadline <= input.nowIso) {
+    throw errTicketingNotAllowed(
+      "Hạn giữ chỗ đã hết hoặc chưa rõ nên không xuất vé; bộ phận hỗ trợ cần kiểm tra lại với hãng.",
+    );
+  }
+  if (input.passengerCount <= 0) {
+    throw errTicketingNotAllowed("Đơn không có khách nào để xuất vé.");
+  }
+  const directions: ("outbound" | "return")[] = [];
+  for (const leg of input.legs) {
+    if (leg.direction !== "outbound" && leg.direction !== "return") {
+      throw errTicketingNotAllowed("Đơn có chặng không hợp lệ nên chưa thể xuất vé.");
+    }
+    if (directions.includes(leg.direction)) {
+      throw errTicketingNotAllowed("Đơn có chặng trùng lặp nên chưa thể xuất vé.");
+    }
+    if (leg.status !== "HELD" || leg.passengerCount !== input.passengerCount) {
+      throw errTicketingNotAllowed(
+        "Mọi chặng phải giữ chỗ đủ mọi khách mới xuất vé được.",
+      );
+    }
+    directions.push(leg.direction);
+  }
+  if (directions.length === 0) {
+    throw errTicketingNotAllowed("Đơn không có chặng nào để xuất vé.");
+  }
+  if (input.transaction.status !== "PAID" ||
+      input.transaction.amountVnd !== input.totalPriceVnd ||
+      input.transaction.currency !== "VND" ||
+      input.refundedTotalVnd !== 0) {
+    throw errTicketingPaymentNotPaid();
+  }
+  return directions;
+}
+
+/**
+ * OTA-056 document verification, shared verbatim by both stores:
+ * the provider set must contain exactly one ISSUED document for
+ * every passenger on every expected leg — no missing, no extra, no
+ * duplicate passenger/leg, no duplicate document number. Anything
+ * else returns null and the attempt stays UNKNOWN (never TICKETED
+ * on a partial set). Returns the storable form: sha256 + last4.
+ */
+interface VerifiedTicketDocument {
+  passengerIndex: number;
+  direction: "outbound" | "return";
+  documentHash: string;
+  documentLast4: string;
+}
+function verifyTicketDocuments(
+  attempt: Pick<TicketingAttemptRecord, "expectedPassengerCount" | "expectedDirections">,
+  documents: ProviderTicketDocument[],
+): VerifiedTicketDocument[] | null {
+  const expected = attempt.expectedPassengerCount * attempt.expectedDirections.length;
+  if (!Array.isArray(documents) || documents.length !== expected) return null;
+  const seenSlots = new Set<string>();
+  const seenNumbers = new Set<string>();
+  const verified: VerifiedTicketDocument[] = [];
+  for (const doc of documents) {
+    if (!doc || doc.status !== "ISSUED" ||
+        !Number.isSafeInteger(doc.passengerIndex) ||
+        doc.passengerIndex < 0 ||
+        doc.passengerIndex >= attempt.expectedPassengerCount ||
+        !attempt.expectedDirections.includes(doc.direction) ||
+        typeof doc.documentNumber !== "string" ||
+        !/^[A-Za-z0-9][A-Za-z0-9-]{3,63}$/.test(doc.documentNumber)) {
+      return null;
+    }
+    const slot = `${doc.direction}:${doc.passengerIndex}`;
+    if (seenSlots.has(slot) || seenNumbers.has(doc.documentNumber)) return null;
+    seenSlots.add(slot);
+    seenNumbers.add(doc.documentNumber);
+    verified.push({
+      passengerIndex: doc.passengerIndex,
+      direction: doc.direction,
+      documentHash: createHash("sha256").update(doc.documentNumber).digest("hex"),
+      documentLast4: doc.documentNumber.slice(-4),
+    });
+  }
+  return seenSlots.size === expected ? verified : null;
+}
+
+/** OTA-056: masked public form of verified/stored documents. */
+function publicTicketDocuments(
+  documents: VerifiedTicketDocument[],
+): TicketDocument[] {
+  return documents
+    .map((d) => ({
+      passengerIndex: d.passengerIndex,
+      direction: d.direction,
+      documentMasked: `***${d.documentLast4}`,
+      status: "ISSUED" as const,
+    }))
+    .sort((a, b) =>
+      a.direction.localeCompare(b.direction) ||
+      a.passengerIndex - b.passengerIndex);
 }
 
 /** Refund against a transaction that is not PAID/LATE_PAID. */
@@ -839,6 +1070,47 @@ export interface Store {
   recordPaymentRefund(
     input: RecordPaymentRefundInput,
   ): Promise<RecordPaymentRefundResult>;
+  /** OTA-056: claim the single ticketing initiation for an order
+   *  (assignee-or-lead scope). Idempotency-Key replay returns the
+   *  earlier attempt (duplicate, claimed=false — the caller must
+   *  NOT call the provider again); a different key while an attempt
+   *  is ISSUING/UNKNOWN/TICKETED is 409 TICKETING_ALREADY_INITIATED;
+   *  only a FAILED (definitively not issued) history allows a fresh
+   *  claim. Eligibility (HELD unblocked, PAID exact total, no
+   *  refund, deadline ahead, every leg HELD for the full party) is
+   *  checked under the order lock before the attempt row + event
+   *  are written in the same unit of work. */
+  claimTicketing(input: ClaimTicketingInput): Promise<ClaimTicketingResult>;
+  /** OTA-056: the attempt a reconcile should query — by id, or the
+   *  latest ISSUING/UNKNOWN/TICKETED attempt (else the latest
+   *  FAILED, else null). Scope-checked like every support write. */
+  getTicketingAttempt(
+    orderId: string, staffId: string, role: SupportRole,
+    attemptId?: string,
+  ): Promise<TicketingAttemptRecord | null>;
+  /** OTA-056: record provider documents for an attempt. Verifies
+   *  exactly one ISSUED document per passenger per leg; only then
+   *  attempt + order become TICKETED (documents + event in the same
+   *  unit of work). A partial/duplicate/extra set leaves the
+   *  attempt UNKNOWN with DOCUMENT_VERIFICATION_FAILED — the order
+   *  is never marked ticketed on an unverified set. Completing an
+   *  already-TICKETED attempt is a duplicate no-op. */
+  completeTicketing(
+    input: CompleteTicketingInput,
+  ): Promise<TicketingAttemptRecord>;
+  /** OTA-056: provider outcome unproven (timeout/error/reconcile
+   *  still unknown): ISSUING -> UNKNOWN + event; already UNKNOWN /
+   *  terminal states are returned unchanged. Blocks re-initiation. */
+  markTicketingUnknown(
+    input: TicketingTransitionInput & { reason: string },
+  ): Promise<TicketingAttemptRecord>;
+  /** OTA-056: definitively not issued (provider rejection or
+   *  reconcile NOT_ISSUED): ISSUING/UNKNOWN -> FAILED + event, order
+   *  stays HELD and a fresh initiation becomes safe. A TICKETED
+   *  attempt is never un-ticketed here. */
+  markTicketingFailed(
+    input: TicketingTransitionInput & { reason: string },
+  ): Promise<TicketingAttemptRecord>;
   close(): Promise<void>;
 }
 
@@ -892,6 +1164,11 @@ export class InMemoryStore implements Store {
   private paymentTransactions: PaymentTransactionRecord[] = [];
   /** OTA-055: mirror of payment_refunds (idempotency_key unique). */
   private paymentRefunds: (PaymentRefund & { idempotencyKey: string })[] = [];
+  /** OTA-056: mirror of ticketing_attempts / ticket_documents. */
+  private ticketingAttempts: (TicketingAttemptRecord & {
+    idempotencyKey: string;
+    verifiedDocuments: VerifiedTicketDocument[];
+  })[] = [];
 
   private recordEvent(orderId: string, type: OrderEventType, payload: Record<string, unknown>): void {
     this.events.push({ seq: this.nextSeq++, orderId, type, payload, createdAt: new Date().toISOString() });
@@ -1401,6 +1678,12 @@ export class InMemoryStore implements Store {
     );
     // Unknown and other-order transactions answer the same 404.
     if (!tx || tx.orderId !== input.orderId) throw errNotFound("Giao dịch thanh toán");
+    // OTA-056: a ticketed order must not record a refund without a
+    // void/cancel flow (later OTA) — that would leave live tickets
+    // on returned money.
+    if (this.orders.get(input.orderId)?.status === "TICKETED") {
+      throw errPaymentRefundNotAllowed();
+    }
     if (tx.status !== "PAID" && tx.status !== "LATE_PAID") {
       throw errPaymentRefundNotAllowed();
     }
@@ -1435,6 +1718,225 @@ export class InMemoryStore implements Store {
       refund, duplicate: false,
       transactionStatus: tx.status, refundedTotalVnd,
     };
+  }
+
+  /** OTA-056: public copy of a stored attempt (no idempotency key,
+   *  documents masked only). */
+  private publicTicketingAttempt(
+    stored: (typeof this.ticketingAttempts)[number],
+  ): TicketingAttemptRecord {
+    const { idempotencyKey, verifiedDocuments, ...attempt } = stored;
+    void idempotencyKey;
+    return {
+      ...attempt,
+      expectedDirections: [...attempt.expectedDirections],
+      documents: publicTicketDocuments(verifiedDocuments),
+    };
+  }
+  async claimTicketing(input: ClaimTicketingInput): Promise<ClaimTicketingResult> {
+    // No awaits: scope, replay, single-initiator, eligibility and
+    // insert are atomic in-process, mirroring the Postgres order
+    // lock + partial unique index — two staff racing still produce
+    // exactly one claimed attempt.
+    const order = this.supportOrderOrThrow(input.orderId);
+    this.checkSupportScope(input.orderId, input.staffId, input.role);
+    const replay = this.ticketingAttempts.find(
+      (a) => a.idempotencyKey === input.idempotencyKey,
+    );
+    if (replay) {
+      if (replay.orderId !== input.orderId ||
+          replay.paymentTransactionId !== input.paymentTransactionId) {
+        throw errIdempotencyConflict();
+      }
+      return {
+        attempt: this.publicTicketingAttempt(replay),
+        claimed: false, duplicate: true,
+      };
+    }
+    const active = this.ticketingAttempts.find(
+      (a) => a.orderId === input.orderId && a.status !== "FAILED",
+    );
+    if (active) throw errTicketingAlreadyInitiated();
+    const tx = this.paymentTransactions.find(
+      (t) => t.paymentTransactionId === input.paymentTransactionId,
+    );
+    // Unknown and other-order transactions answer the same 404.
+    if (!tx || tx.orderId !== input.orderId) {
+      throw errNotFound("Giao dịch thanh toán");
+    }
+    const directions = checkTicketingEligibility({
+      status: order.status,
+      scheduleChanged:
+        order.scheduleChangedAt !== null ||
+        order.legs.some((l) => l.scheduleChanged),
+      priceMismatch: order.priceMismatchAt !== null,
+      pnr: order.pnr,
+      holdUntil: order.holdUntil,
+      payBy: order.payBy,
+      passengerCount: order.passengers.length,
+      legs: order.legs,
+      totalPriceVnd: order.totalPriceVnd,
+      transaction: tx,
+      refundedTotalVnd: this.paymentRefunds
+        .filter((r) => r.paymentTransactionId === tx.paymentTransactionId)
+        .reduce((sum, r) => sum + r.amountVnd, 0),
+      nowIso: input.nowIso,
+    });
+    const attempt: (typeof this.ticketingAttempts)[number] = {
+      attemptId: randomUUID(),
+      orderId: input.orderId,
+      paymentTransactionId: input.paymentTransactionId,
+      status: "ISSUING",
+      provider: "fake",
+      initiatedBy: input.staffId,
+      expectedPassengerCount: order.passengers.length,
+      expectedDirections: directions,
+      failureReason: null,
+      documents: [],
+      createdAt: input.nowIso,
+      updatedAt: input.nowIso,
+      idempotencyKey: input.idempotencyKey,
+      verifiedDocuments: [],
+    };
+    this.ticketingAttempts.push(attempt);
+    this.recordEvent(input.orderId, "TICKETING_INITIATED", {
+      attemptId: attempt.attemptId,
+      paymentTransactionId: input.paymentTransactionId,
+      provider: "fake",
+      initiatedBy: input.staffId,
+      expectedPassengerCount: attempt.expectedPassengerCount,
+      expectedDirections: directions,
+    });
+    return {
+      attempt: this.publicTicketingAttempt(attempt),
+      claimed: true, duplicate: false,
+    };
+  }
+  async getTicketingAttempt(
+    orderId: string, staffId: string, role: SupportRole, attemptId?: string,
+  ): Promise<TicketingAttemptRecord | null> {
+    this.supportOrderOrThrow(orderId);
+    this.checkSupportScope(orderId, staffId, role);
+    const mine = this.ticketingAttempts.filter((a) => a.orderId === orderId);
+    const found = attemptId
+      ? mine.find((a) => a.attemptId === attemptId)
+      : (mine.filter((a) => a.status !== "FAILED").at(-1) ?? mine.at(-1));
+    return found ? this.publicTicketingAttempt(found) : null;
+  }
+  /** OTA-056 shared transition lookup: scope + attempt ownership. */
+  private ticketingAttemptOrThrow(
+    input: TicketingTransitionInput,
+  ): (typeof this.ticketingAttempts)[number] {
+    this.supportOrderOrThrow(input.orderId);
+    this.checkSupportScope(input.orderId, input.staffId, input.role);
+    const attempt = this.ticketingAttempts.find(
+      (a) => a.attemptId === input.attemptId && a.orderId === input.orderId,
+    );
+    if (!attempt) throw errNotFound("Lượt xuất vé");
+    return attempt;
+  }
+  async completeTicketing(
+    input: CompleteTicketingInput,
+  ): Promise<TicketingAttemptRecord> {
+    const attempt = this.ticketingAttemptOrThrow(input);
+    if (attempt.status === "TICKETED") {
+      return this.publicTicketingAttempt(attempt);
+    }
+    const order = this.orders.get(input.orderId) as OrderRecord;
+    const verified = verifyTicketDocuments(attempt, input.documents);
+    // One document number must never ticket two attempts/orders.
+    const hashUsedElsewhere = verified !== null && this.ticketingAttempts.some(
+      (a) => a.attemptId !== attempt.attemptId &&
+        a.verifiedDocuments.some((d) =>
+          verified.some((v) => v.documentHash === d.documentHash)),
+    );
+    // A verified set arriving for a FAILED attempt (provider said
+    // NOT_ISSUED, then documents appear) or for an order that left
+    // HELD contradicts what was proven — park it UNKNOWN for a
+    // human instead of ticketing or freeing a second initiation.
+    if (!verified || hashUsedElsewhere ||
+        attempt.status === "FAILED" || order.status !== "HELD") {
+      const reason = !verified || hashUsedElsewhere
+        ? "DOCUMENT_VERIFICATION_FAILED"
+        : "TICKETING_STATE_CONFLICT";
+      if (attempt.status !== "UNKNOWN" || attempt.failureReason !== reason) {
+        attempt.status = "UNKNOWN";
+        attempt.failureReason = reason;
+        attempt.updatedAt = input.nowIso;
+        if (order.supportEscalatedAt === null) {
+          order.supportEscalatedAt = input.nowIso;
+        }
+        this.recordEvent(input.orderId, "TICKETING_UNKNOWN", {
+          attemptId: attempt.attemptId,
+          paymentTransactionId: attempt.paymentTransactionId,
+          reason,
+          source: input.source,
+          expectedDocumentCount:
+            attempt.expectedPassengerCount * attempt.expectedDirections.length,
+          receivedDocumentCount: Array.isArray(input.documents)
+            ? input.documents.length : 0,
+        });
+      }
+      return this.publicTicketingAttempt(attempt);
+    }
+    attempt.verifiedDocuments = verified;
+    attempt.status = "TICKETED";
+    attempt.failureReason = null;
+    attempt.updatedAt = input.nowIso;
+    order.status = "TICKETED";
+    order.paymentLockExpiresAt = null;
+    this.recordEvent(input.orderId, "TICKETING_TICKETED", {
+      attemptId: attempt.attemptId,
+      paymentTransactionId: attempt.paymentTransactionId,
+      provider: "fake",
+      source: input.source,
+      documentCount: verified.length,
+      passengerCount: attempt.expectedPassengerCount,
+      directions: attempt.expectedDirections,
+    });
+    return this.publicTicketingAttempt(attempt);
+  }
+  async markTicketingUnknown(
+    input: TicketingTransitionInput & { reason: string },
+  ): Promise<TicketingAttemptRecord> {
+    const attempt = this.ticketingAttemptOrThrow(input);
+    if (attempt.status === "ISSUING") {
+      attempt.status = "UNKNOWN";
+      attempt.failureReason = input.reason;
+      attempt.updatedAt = input.nowIso;
+      const order = this.orders.get(input.orderId);
+      if (order && order.supportEscalatedAt === null) {
+        order.supportEscalatedAt = input.nowIso;
+      }
+      this.recordEvent(input.orderId, "TICKETING_UNKNOWN", {
+        attemptId: attempt.attemptId,
+        paymentTransactionId: attempt.paymentTransactionId,
+        reason: input.reason,
+      });
+    }
+    return this.publicTicketingAttempt(attempt);
+  }
+  async markTicketingFailed(
+    input: TicketingTransitionInput & { reason: string },
+  ): Promise<TicketingAttemptRecord> {
+    const attempt = this.ticketingAttemptOrThrow(input);
+    if (attempt.status === "ISSUING" || attempt.status === "UNKNOWN") {
+      attempt.status = "FAILED";
+      attempt.failureReason = input.reason;
+      attempt.updatedAt = input.nowIso;
+      this.recordEvent(input.orderId, "TICKETING_FAILED", {
+        attemptId: attempt.attemptId,
+        paymentTransactionId: attempt.paymentTransactionId,
+        reason: input.reason,
+      });
+    }
+    return this.publicTicketingAttempt(attempt);
+  }
+  /** OTA-056 test helper: stored attempts for one order (copies). */
+  ticketingAttemptsFor(orderId: string): TicketingAttemptRecord[] {
+    return this.ticketingAttempts
+      .filter((a) => a.orderId === orderId)
+      .map((a) => this.publicTicketingAttempt(a));
   }
   /** OTA-053 test helper: stored transactions for one order (copies). */
   paymentTransactionsFor(orderId: string): PaymentTransactionRecord[] {
@@ -1547,6 +2049,32 @@ const PAYMENT_REFUND_COLUMNS =
   "id, payment_transaction_id, order_id, amount_vnd, currency, reason, " +
   "evidence_ref, recorded_by, created_at";
 
+
+/** OTA-056: ticketing_attempts columns mapTicketingAttempt reads. */
+const TICKETING_ATTEMPT_COLUMNS =
+  "id, order_id, payment_transaction_id, provider, status, initiated_by, " +
+  "expected_passenger_count, expected_directions, failure_reason, " +
+  "created_at, updated_at";
+function mapTicketingAttempt(
+  r: Row, documents: TicketDocument[] = [],
+): TicketingAttemptRecord {
+  return {
+    attemptId: String(r.id),
+    orderId: String(r.order_id),
+    paymentTransactionId: String(r.payment_transaction_id),
+    status: r.status as TicketingAttemptStatus,
+    provider: "fake",
+    initiatedBy: String(r.initiated_by),
+    expectedPassengerCount: Number(r.expected_passenger_count),
+    expectedDirections:
+      r.expected_directions as ("outbound" | "return")[],
+    failureReason: (r.failure_reason as string | null) ?? null,
+    documents,
+    createdAt: iso(r.created_at) as string,
+    updatedAt: iso(r.updated_at) as string,
+  };
+}
+
 export class PgStore implements Store {
   constructor(private pool: Pool) {}
 
@@ -1658,7 +2186,8 @@ export class PgStore implements Store {
         }))
       : [{
           direction: "outbound",
-          status: r.status === "HELD" || r.status === "PARTIAL"
+          status: r.status === "HELD" || r.status === "PARTIAL" ||
+              r.status === "TICKETED"
             ? "HELD"
             : r.status === "REJECTED"
               ? "REJECTED"
@@ -2588,6 +3117,11 @@ export class PgStore implements Store {
           if (!tx || tx.orderId !== input.orderId) {
             throw errNotFound("Giao dịch thanh toán");
           }
+          // OTA-056: no refund recording on a ticketed order without
+          // a void/cancel flow (later OTA).
+          if (_order.status === "TICKETED") {
+            throw errPaymentRefundNotAllowed();
+          }
           if (tx.status !== "PAID" && tx.status !== "LATE_PAID") {
             throw errPaymentRefundNotAllowed();
           }
@@ -2670,6 +3204,392 @@ export class PgStore implements Store {
         refundedTotalVnd: Number((sum.rows[0] as Row).total),
       };
     }
+  }
+  /** OTA-056: stored documents for one attempt, masked. */
+  private async ticketDocumentsFor(
+    client: Pool | PoolClient, attemptId: string,
+  ): Promise<TicketDocument[]> {
+    const { rows } = await client.query(
+      `SELECT passenger_index, direction, document_last4
+       FROM ticket_documents WHERE attempt_id = $1
+       ORDER BY direction ASC, passenger_index ASC`,
+      [attemptId],
+    );
+    return (rows as Row[]).map((r) => ({
+      passengerIndex: Number(r.passenger_index),
+      direction: r.direction as "outbound" | "return",
+      documentMasked: `***${String(r.document_last4)}`,
+      status: "ISSUED" as const,
+    }));
+  }
+  async claimTicketing(input: ClaimTicketingInput): Promise<ClaimTicketingResult> {
+    try {
+      // withSupportCaseLock serialises every claim for this order
+      // (order row lock); the partial unique index is the backstop.
+      return await this.withSupportCaseLock(
+        input.orderId, async (client, _order, assignee) => {
+          if (assignee !== input.staffId && input.role !== "support_lead") {
+            throw errSupportForbidden();
+          }
+          const replay = await client.query(
+            `SELECT ${TICKETING_ATTEMPT_COLUMNS}, idempotency_key
+             FROM ticketing_attempts WHERE idempotency_key = $1`,
+            [input.idempotencyKey],
+          );
+          if (replay.rows[0]) {
+            const attempt = mapTicketingAttempt(replay.rows[0] as Row);
+            if (attempt.orderId !== input.orderId ||
+                attempt.paymentTransactionId !== input.paymentTransactionId) {
+              throw errIdempotencyConflict();
+            }
+            attempt.documents = await this.ticketDocumentsFor(
+              client, attempt.attemptId,
+            );
+            return { attempt, claimed: false, duplicate: true };
+          }
+          const active = await client.query(
+            `SELECT id FROM ticketing_attempts
+             WHERE order_id = $1 AND status <> 'FAILED' LIMIT 1`,
+            [input.orderId],
+          );
+          if (active.rows[0]) throw errTicketingAlreadyInitiated();
+          const orderRows = await client.query(
+            `SELECT status, total_price_vnd, pnr, hold_until, pay_by,
+                    schedule_changed_at, price_mismatch_at,
+                    (SELECT count(*) FROM order_passengers
+                      WHERE order_id = orders.id) AS passenger_count
+             FROM orders WHERE id = $1`,
+            [input.orderId],
+          );
+          const o = orderRows.rows[0] as Row;
+          const legRows = await client.query(
+            `SELECT direction, status, passenger_count, schedule_changed
+             FROM order_pnrs WHERE order_id = $1
+             ORDER BY CASE direction WHEN 'outbound' THEN 0 ELSE 1 END`,
+            [input.orderId],
+          );
+          const passengerCount = Number(o.passenger_count);
+          // Orders written before order_pnrs have no leg rows:
+          // synthesize the outbound leg like fetchOrder does.
+          const legs = legRows.rows.length > 0
+            ? (legRows.rows as Row[]).map((l) => ({
+                direction: String(l.direction),
+                status: String(l.status),
+                passengerCount: Number(l.passenger_count ?? 0),
+              }))
+            : [{
+                direction: "outbound",
+                status: o.status === "HELD" ? "HELD" : String(o.status),
+                passengerCount,
+              }];
+          const locked = await client.query(
+            `SELECT ${PAYMENT_TRANSACTION_COLUMNS}
+             FROM payment_transactions WHERE id = $1 FOR UPDATE`,
+            [input.paymentTransactionId],
+          );
+          const tx = locked.rows[0]
+            ? mapPaymentTransaction(locked.rows[0] as Row)
+            : null;
+          // Unknown and other-order transactions answer the same 404.
+          if (!tx || tx.orderId !== input.orderId) {
+            throw errNotFound("Giao dịch thanh toán");
+          }
+          const refundSum = await client.query(
+            `SELECT COALESCE(SUM(amount_vnd), 0) AS total
+             FROM payment_refunds WHERE payment_transaction_id = $1`,
+            [tx.paymentTransactionId],
+          );
+          const directions = checkTicketingEligibility({
+            status: o.status as OrderStatus,
+            scheduleChanged:
+              o.schedule_changed_at !== null ||
+              (legRows.rows as Row[]).some((l) => l.schedule_changed === true),
+            priceMismatch: o.price_mismatch_at !== null,
+            pnr: (o.pnr as string | null) ?? null,
+            holdUntil: iso(o.hold_until),
+            payBy: iso(o.pay_by),
+            passengerCount,
+            legs,
+            totalPriceVnd: Number(o.total_price_vnd),
+            transaction: tx,
+            refundedTotalVnd: Number((refundSum.rows[0] as Row).total),
+            nowIso: input.nowIso,
+          });
+          const inserted = await client.query(
+            `INSERT INTO ticketing_attempts
+               (id, order_id, payment_transaction_id, provider, status,
+                initiated_by, idempotency_key, expected_passenger_count,
+                expected_directions, created_at, updated_at)
+             VALUES ($1,$2,$3,'fake','ISSUING',$4,$5,$6,$7::jsonb,$8,$8)
+             RETURNING ${TICKETING_ATTEMPT_COLUMNS}`,
+            [randomUUID(), input.orderId, input.paymentTransactionId,
+             input.staffId, input.idempotencyKey, passengerCount,
+             JSON.stringify(directions), input.nowIso],
+          );
+          const attempt = mapTicketingAttempt(inserted.rows[0] as Row);
+          await client.query(
+            `INSERT INTO order_events (order_id, type, payload)
+             VALUES ($1,'TICKETING_INITIATED',$2::jsonb)`,
+            [input.orderId, JSON.stringify({
+              attemptId: attempt.attemptId,
+              paymentTransactionId: input.paymentTransactionId,
+              provider: "fake",
+              initiatedBy: input.staffId,
+              expectedPassengerCount: passengerCount,
+              expectedDirections: directions,
+            })],
+          );
+          return { attempt, claimed: true, duplicate: false };
+        },
+      );
+    } catch (e) {
+      // Same Idempotency-Key raced on a DIFFERENT order: the unique
+      // index rejected the insert. Re-read the winner and answer
+      // replay/conflict like the sequential path (OTA-055 pattern).
+      const pgErr = e as { code?: string; constraint?: string };
+      if (pgErr.code !== "23505" ||
+          pgErr.constraint !== "ticketing_attempts_idempotency_key_unique") {
+        throw e;
+      }
+      const existing = await this.pool.query(
+        `SELECT ${TICKETING_ATTEMPT_COLUMNS} FROM ticketing_attempts
+         WHERE idempotency_key = $1`,
+        [input.idempotencyKey],
+      );
+      if (!existing.rows[0]) throw e;
+      const attempt = mapTicketingAttempt(existing.rows[0] as Row);
+      if (attempt.orderId !== input.orderId ||
+          attempt.paymentTransactionId !== input.paymentTransactionId) {
+        throw errIdempotencyConflict();
+      }
+      attempt.documents = await this.ticketDocumentsFor(
+        this.pool, attempt.attemptId,
+      );
+      return { attempt, claimed: false, duplicate: true };
+    }
+  }
+  async getTicketingAttempt(
+    orderId: string, staffId: string, role: SupportRole, attemptId?: string,
+  ): Promise<TicketingAttemptRecord | null> {
+    return this.withSupportCaseLock(orderId, async (client, _order, assignee) => {
+      if (assignee !== staffId && role !== "support_lead") {
+        throw errSupportForbidden();
+      }
+      const { rows } = attemptId
+        ? await client.query(
+            `SELECT ${TICKETING_ATTEMPT_COLUMNS} FROM ticketing_attempts
+             WHERE order_id = $1 AND id = $2`,
+            [orderId, attemptId],
+          )
+        : await client.query(
+            `SELECT ${TICKETING_ATTEMPT_COLUMNS} FROM ticketing_attempts
+             WHERE order_id = $1
+             ORDER BY (status = 'FAILED') ASC, created_at DESC LIMIT 1`,
+            [orderId],
+          );
+      if (!rows[0]) return null;
+      const attempt = mapTicketingAttempt(rows[0] as Row);
+      attempt.documents = await this.ticketDocumentsFor(
+        client, attempt.attemptId,
+      );
+      return attempt;
+    });
+  }
+  /** OTA-056 shared Pg transition: scope + attempt row lock inside
+   *  the support-case (order) lock, then `fn` decides the write. */
+  private async withTicketingAttempt<T>(
+    input: TicketingTransitionInput,
+    fn: (
+      client: PoolClient,
+      orderStatus: string,
+      attempt: TicketingAttemptRecord,
+    ) => Promise<T>,
+  ): Promise<T> {
+    return this.withSupportCaseLock(
+      input.orderId, async (client, order, assignee) => {
+        if (assignee !== input.staffId && input.role !== "support_lead") {
+          throw errSupportForbidden();
+        }
+        const locked = await client.query(
+          `SELECT ${TICKETING_ATTEMPT_COLUMNS} FROM ticketing_attempts
+           WHERE id = $1 AND order_id = $2 FOR UPDATE`,
+          [input.attemptId, input.orderId],
+        );
+        if (!locked.rows[0]) throw errNotFound("Lượt xuất vé");
+        const attempt = mapTicketingAttempt(locked.rows[0] as Row);
+        attempt.documents = await this.ticketDocumentsFor(
+          client, attempt.attemptId,
+        );
+        return fn(client, String(order.status), attempt);
+      },
+    );
+  }
+  async completeTicketing(
+    input: CompleteTicketingInput,
+  ): Promise<TicketingAttemptRecord> {
+    return this.withTicketingAttempt(input, async (client, orderStatus, attempt) => {
+      if (attempt.status === "TICKETED") return attempt;
+      const verified = verifyTicketDocuments(attempt, input.documents);
+      // One document number must never ticket two attempts/orders
+      // (the hash unique index is the backstop, this keeps the
+      // outcome a clean UNKNOWN instead of a 500).
+      let hashUsedElsewhere = false;
+      if (verified) {
+        const clash = await client.query(
+          `SELECT 1 FROM ticket_documents
+           WHERE attempt_id <> $1 AND document_hash = ANY($2::text[])
+           LIMIT 1`,
+          [attempt.attemptId, verified.map((d) => d.documentHash)],
+        );
+        hashUsedElsewhere = clash.rows.length > 0;
+      }
+      if (!verified || hashUsedElsewhere ||
+          attempt.status === "FAILED" || orderStatus !== "HELD") {
+        const reason = !verified || hashUsedElsewhere
+          ? "DOCUMENT_VERIFICATION_FAILED"
+          : "TICKETING_STATE_CONFLICT";
+        if (attempt.status !== "UNKNOWN" || attempt.failureReason !== reason) {
+          const updated = await client.query(
+            `UPDATE ticketing_attempts
+             SET status = 'UNKNOWN', failure_reason = $2, updated_at = $3
+             WHERE id = $1
+             RETURNING ${TICKETING_ATTEMPT_COLUMNS}`,
+            [attempt.attemptId, reason, input.nowIso],
+          );
+          await client.query(
+            `UPDATE orders
+             SET support_escalated_at = COALESCE(support_escalated_at, $2),
+                 updated_at = $2
+             WHERE id = $1`,
+            [input.orderId, input.nowIso],
+          );
+          await client.query(
+            `INSERT INTO order_events (order_id, type, payload)
+             VALUES ($1,'TICKETING_UNKNOWN',$2::jsonb)`,
+            [input.orderId, JSON.stringify({
+              attemptId: attempt.attemptId,
+              paymentTransactionId: attempt.paymentTransactionId,
+              reason,
+              source: input.source,
+              expectedDocumentCount:
+                attempt.expectedPassengerCount *
+                attempt.expectedDirections.length,
+              receivedDocumentCount: Array.isArray(input.documents)
+                ? input.documents.length : 0,
+            })],
+          );
+          return mapTicketingAttempt(updated.rows[0] as Row);
+        }
+        return attempt;
+      }
+      for (const doc of verified) {
+        await client.query(
+          `INSERT INTO ticket_documents
+             (id, attempt_id, order_id, passenger_index, direction,
+              document_hash, document_last4, status, created_at)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,'ISSUED',$8)`,
+          [randomUUID(), attempt.attemptId, input.orderId,
+           doc.passengerIndex, doc.direction, doc.documentHash,
+           doc.documentLast4, input.nowIso],
+        );
+      }
+      const updated = await client.query(
+        `UPDATE ticketing_attempts
+         SET status = 'TICKETED', failure_reason = NULL,
+             updated_at = $2, completed_at = $2
+         WHERE id = $1
+         RETURNING ${TICKETING_ATTEMPT_COLUMNS}`,
+        [attempt.attemptId, input.nowIso],
+      );
+      // Guarded HELD -> TICKETED; the order lock + status read above
+      // make a miss unreachable, but never ticket a moved order.
+      const orderUpdated = await client.query(
+        `UPDATE orders
+         SET status = 'TICKETED', payment_lock_expires_at = NULL,
+             updated_at = $2
+         WHERE id = $1 AND status = 'HELD'`,
+        [input.orderId, input.nowIso],
+      );
+      if (orderUpdated.rowCount !== 1) {
+        throw errTicketingNotAllowed(
+          "Đơn không còn ở trạng thái HELD nên chưa đánh dấu đã xuất vé.",
+        );
+      }
+      await client.query(
+        `INSERT INTO order_events (order_id, type, payload)
+         VALUES ($1,'TICKETING_TICKETED',$2::jsonb)`,
+        [input.orderId, JSON.stringify({
+          attemptId: attempt.attemptId,
+          paymentTransactionId: attempt.paymentTransactionId,
+          provider: "fake",
+          source: input.source,
+          documentCount: verified.length,
+          passengerCount: attempt.expectedPassengerCount,
+          directions: attempt.expectedDirections,
+        })],
+      );
+      const done = mapTicketingAttempt(updated.rows[0] as Row);
+      done.documents = publicTicketDocuments(verified);
+      return done;
+    });
+  }
+  async markTicketingUnknown(
+    input: TicketingTransitionInput & { reason: string },
+  ): Promise<TicketingAttemptRecord> {
+    return this.withTicketingAttempt(input, async (client, _status, attempt) => {
+      if (attempt.status !== "ISSUING") return attempt;
+      const updated = await client.query(
+        `UPDATE ticketing_attempts
+         SET status = 'UNKNOWN', failure_reason = $2, updated_at = $3
+         WHERE id = $1
+         RETURNING ${TICKETING_ATTEMPT_COLUMNS}`,
+        [attempt.attemptId, input.reason, input.nowIso],
+      );
+      await client.query(
+        `UPDATE orders
+         SET support_escalated_at = COALESCE(support_escalated_at, $2),
+             updated_at = $2
+         WHERE id = $1`,
+        [input.orderId, input.nowIso],
+      );
+      await client.query(
+        `INSERT INTO order_events (order_id, type, payload)
+         VALUES ($1,'TICKETING_UNKNOWN',$2::jsonb)`,
+        [input.orderId, JSON.stringify({
+          attemptId: attempt.attemptId,
+          paymentTransactionId: attempt.paymentTransactionId,
+          reason: input.reason,
+        })],
+      );
+      return mapTicketingAttempt(updated.rows[0] as Row);
+    });
+  }
+  async markTicketingFailed(
+    input: TicketingTransitionInput & { reason: string },
+  ): Promise<TicketingAttemptRecord> {
+    return this.withTicketingAttempt(input, async (client, _status, attempt) => {
+      if (attempt.status !== "ISSUING" && attempt.status !== "UNKNOWN") {
+        return attempt;
+      }
+      const updated = await client.query(
+        `UPDATE ticketing_attempts
+         SET status = 'FAILED', failure_reason = $2, updated_at = $3,
+             completed_at = $3
+         WHERE id = $1
+         RETURNING ${TICKETING_ATTEMPT_COLUMNS}`,
+        [attempt.attemptId, input.reason, input.nowIso],
+      );
+      await client.query(
+        `INSERT INTO order_events (order_id, type, payload)
+         VALUES ($1,'TICKETING_FAILED',$2::jsonb)`,
+        [input.orderId, JSON.stringify({
+          attemptId: attempt.attemptId,
+          paymentTransactionId: attempt.paymentTransactionId,
+          reason: input.reason,
+        })],
+      );
+      return mapTicketingAttempt(updated.rows[0] as Row);
+    });
   }
   async close(): Promise<void> {
     await this.pool.end();

@@ -44,6 +44,13 @@ import {
   type PaymentCapability,
 } from "./payment-capability.js";
 import {
+  FakeTicketingProvider,
+  resolveTicketingMode,
+  type TicketingMode,
+  type TicketingProvider,
+} from "./ticketing.js";
+import type { TicketingAttemptRecord } from "./store.js";
+import {
   resolvePaymentGatewayIpnConfig,
   resolvePaymentGatewayMode,
   verifyPaymentIpnSignature,
@@ -245,7 +252,9 @@ function orderPriceMismatch(o: OrderRecord): boolean {
 /** OTA-043/044: PARTIAL, schedule-changed or price-mismatch orders
  *  must not be paid. */
 function orderPaymentBlocked(o: OrderRecord): boolean {
-  return o.status === "PARTIAL" || orderScheduleChanged(o) || orderPriceMismatch(o);
+  // OTA-056: a ticketed order must never be paid again (payBy null).
+  return o.status === "PARTIAL" || o.status === "TICKETED" ||
+    orderScheduleChanged(o) || orderPriceMismatch(o);
 }
 
 function orderView(o: OrderRecord): Order {
@@ -332,6 +341,7 @@ function lookupOrderView(o: OrderRecord): OrderLookupOrderView {
 /** OTA-042: every order status support may filter by (contracts). */
 const ORDER_STATUSES: OrderStatus[] = [
   "DRAFT", "PENDING", "HELD", "UNKNOWN", "REJECTED", "SUPPORT_REVIEW", "EXPIRED", "PARTIAL",
+  "TICKETED",
 ];
 const SUPPORT_SEARCH_LIMIT = 50;
 const SUPPORT_NOTE_MAX_CHARS = 2000;
@@ -397,6 +407,10 @@ export function createApp(
      *  PAYMENT_GATEWAY_MERCHANT_ID / PAYMENT_GATEWAY_SECRET. Required
      *  (fail-fast) whenever the fake gateway is enabled. */
     paymentGatewayIpn?: PaymentGatewayIpnConfig;
+    /** OTA-056: injectable for tests; default reads TICKETING_MODE. */
+    ticketingMode?: TicketingMode;
+    /** OTA-056: injectable fake provider for tests (scenarios). */
+    ticketingProvider?: TicketingProvider;
     rateLimit?: Partial<RateLimitConfig>;
   } = {},
 ): Express {
@@ -408,6 +422,11 @@ export function createApp(
   const paymentGatewayIpn = resolvePaymentGatewayIpnConfig(
     paymentGatewayMode, options.paymentGatewayIpn,
   );
+  // OTA-056: fake ticketing is opt-in only and refused in
+  // production — fail fast at startup, before serving anything.
+  const ticketingMode = resolveTicketingMode(options.ticketingMode);
+  const ticketingProvider: TicketingProvider =
+    options.ticketingProvider ?? new FakeTicketingProvider();
   // #110: production without SESSION_SECRET must not start.
   assertSessionSecretConfigured();
   // OTA-049: per-IP abuse limits (search quota, OTP bombing/guessing).
@@ -1455,6 +1474,221 @@ export function createApp(
       refundedTotalVnd: result.refundedTotalVnd,
       recordedOnly: true,
     });
+  }));
+
+  // OTA-056 (#57): staff-assisted ticket issuance + reconcile — see
+  // docs/ticketing.md. Both exist only with TICKETING_MODE=fake
+  // (never production); disabled they are the same plain 404 as an
+  // unknown route, checked before staff auth. Assignee-or-lead
+  // scope via supportWrite, audited. The store claim is the single
+  // initiator: only the caller that claimed the ISSUING attempt may
+  // call provider.issue(); idempotent replays and second initiators
+  // never reach the provider. A provider timeout/error marks the
+  // attempt UNKNOWN (202, nextAction RECONCILE) — re-initiation is
+  // blocked until reconcile proves the outcome. Documents verify
+  // in the store for every passenger x leg before TICKETED.
+  const ticketingView = (
+    attempt: TicketingAttemptRecord, duplicate: boolean,
+  ) => ({
+    attemptId: attempt.attemptId,
+    orderId: attempt.orderId,
+    paymentTransactionId: attempt.paymentTransactionId,
+    status: attempt.status,
+    provider: attempt.provider,
+    documents: attempt.documents,
+    duplicate,
+    nextAction: attempt.status === "TICKETED"
+      ? "NONE"
+      : attempt.status === "FAILED"
+        ? "RETRY_WITH_NEW_KEY"
+        : "RECONCILE",
+    createdAt: attempt.createdAt,
+    updatedAt: attempt.updatedAt,
+  });
+  const ticketingStatusCode = (
+    attempt: TicketingAttemptRecord, duplicate: boolean,
+  ): number => duplicate
+    ? 200
+    : attempt.status === "UNKNOWN" || attempt.status === "ISSUING"
+      ? 202
+      : 201;
+
+  app.post("/api/v1/support/orders/:orderId/ticketing", wrap(async (req, res) => {
+    if (ticketingMode !== "fake") {
+      return fail(res, 404, "NOT_FOUND", "Đường dẫn không tồn tại.");
+    }
+    const staff = await requireSupport(req, res);
+    if (!staff) return;
+    const orderId = String(req.params.orderId);
+    if (!UUID_RE.test(orderId)) throw errNotFound("Đơn hàng");
+    const idempotencyKey = req.header("Idempotency-Key")?.trim() ?? "";
+    if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(idempotencyKey)) {
+      return badRequest(res, "Thiếu hoặc sai header Idempotency-Key.");
+    }
+    const body = req.body as unknown;
+    const paymentTransactionId = isRecord(body)
+      ? body.paymentTransactionId : undefined;
+    if (typeof paymentTransactionId !== "string" ||
+        !UUID_RE.test(paymentTransactionId)) {
+      return badRequest(res, "Xuất vé cần paymentTransactionId hợp lệ.");
+    }
+    const claim = await supportWrite(staff, "TICKETING", orderId, () =>
+      store.claimTicketing({
+        orderId,
+        staffId: staff.id,
+        role: staff.role,
+        paymentTransactionId,
+        idempotencyKey,
+        nowIso: new Date().toISOString(),
+      }));
+    if (!claim.claimed) {
+      // Idempotent replay: return the earlier attempt as-is. The
+      // provider is NOT called again — if it is UNKNOWN, reconcile
+      // is the only way forward.
+      await store.supportAudit(staff.id, "TICKETING", orderId, {
+        attemptId: claim.attempt.attemptId,
+        paymentTransactionId,
+        status: claim.attempt.status,
+        duplicate: true,
+      });
+      res.status(200).json(ticketingView(claim.attempt, true));
+      return;
+    }
+    const attempt = claim.attempt;
+    await store.supportAudit(staff.id, "TICKETING", orderId, {
+      attemptId: attempt.attemptId,
+      paymentTransactionId,
+      status: attempt.status,
+      duplicate: false,
+    });
+    const providerInput = {
+      attemptId: attempt.attemptId,
+      orderId,
+      paymentTransactionId,
+      passengerCount: attempt.expectedPassengerCount,
+      directions: attempt.expectedDirections,
+    };
+    let result: TicketingAttemptRecord;
+    try {
+      const issued = await ticketingProvider.issue(providerInput);
+      result = issued.outcome === "ISSUED"
+        ? await store.completeTicketing({
+            orderId, staffId: staff.id, role: staff.role,
+            attemptId: attempt.attemptId,
+            documents: issued.documents,
+            source: "ISSUE",
+            nowIso: new Date().toISOString(),
+          })
+        : await store.markTicketingFailed({
+            orderId, staffId: staff.id, role: staff.role,
+            attemptId: attempt.attemptId,
+            reason: issued.reason,
+            nowIso: new Date().toISOString(),
+          });
+    } catch {
+      // Timeout / provider error: outcome unproven. Never guess,
+      // never retry issue — UNKNOWN blocks re-initiation until
+      // reconcile queries the provider by attempt reference. The
+      // error itself is not logged with any provider payload.
+      result = await store.markTicketingUnknown({
+        orderId, staffId: staff.id, role: staff.role,
+        attemptId: attempt.attemptId,
+        reason: "PROVIDER_TIMEOUT",
+        nowIso: new Date().toISOString(),
+      });
+    }
+    await store.supportAudit(staff.id, "TICKETING", orderId, {
+      attemptId: result.attemptId,
+      paymentTransactionId,
+      status: result.status,
+      documentCount: result.documents.length,
+      duplicate: false,
+    });
+    res.status(ticketingStatusCode(result, false))
+      .json(ticketingView(result, false));
+  }));
+
+  app.post("/api/v1/support/orders/:orderId/ticketing/reconcile", wrap(async (req, res) => {
+    if (ticketingMode !== "fake") {
+      return fail(res, 404, "NOT_FOUND", "Đường dẫn không tồn tại.");
+    }
+    const staff = await requireSupport(req, res);
+    if (!staff) return;
+    const orderId = String(req.params.orderId);
+    if (!UUID_RE.test(orderId)) throw errNotFound("Đơn hàng");
+    const body = req.body as unknown;
+    const attemptId = isRecord(body) ? body.attemptId : undefined;
+    if (attemptId !== undefined &&
+        (typeof attemptId !== "string" || !UUID_RE.test(attemptId))) {
+      return badRequest(res, "attemptId không hợp lệ.");
+    }
+    const attempt = await supportWrite(
+      staff, "TICKETING_RECONCILE", orderId, () =>
+        store.getTicketingAttempt(orderId, staff.id, staff.role, attemptId),
+    );
+    if (!attempt) throw errNotFound("Lượt xuất vé");
+    if (attempt.status === "TICKETED" || attempt.status === "FAILED") {
+      // Already proven either way: no provider call, no re-issue.
+      await store.supportAudit(staff.id, "TICKETING_RECONCILE", orderId, {
+        attemptId: attempt.attemptId,
+        status: attempt.status,
+        duplicate: true,
+      });
+      res.status(200).json(ticketingView(attempt, true));
+      return;
+    }
+    // Timeout rule: query the provider by attempt reference FIRST.
+    // Reconcile never calls issue(); only a definitive NOT_ISSUED
+    // frees a fresh initiation, and only a verified full document
+    // set tickets the order.
+    let result: TicketingAttemptRecord;
+    try {
+      const reconciled = await ticketingProvider.reconcile({
+        attemptId: attempt.attemptId,
+        orderId,
+        paymentTransactionId: attempt.paymentTransactionId,
+        passengerCount: attempt.expectedPassengerCount,
+        directions: attempt.expectedDirections,
+      });
+      if (reconciled.outcome === "ISSUED") {
+        result = await store.completeTicketing({
+          orderId, staffId: staff.id, role: staff.role,
+          attemptId: attempt.attemptId,
+          documents: reconciled.documents,
+          source: "RECONCILE",
+          nowIso: new Date().toISOString(),
+        });
+      } else if (reconciled.outcome === "NOT_ISSUED") {
+        result = await store.markTicketingFailed({
+          orderId, staffId: staff.id, role: staff.role,
+          attemptId: attempt.attemptId,
+          reason: "RECONCILE_NOT_ISSUED",
+          nowIso: new Date().toISOString(),
+        });
+      } else {
+        result = await store.markTicketingUnknown({
+          orderId, staffId: staff.id, role: staff.role,
+          attemptId: attempt.attemptId,
+          reason: "RECONCILE_UNKNOWN",
+          nowIso: new Date().toISOString(),
+        });
+      }
+    } catch {
+      result = await store.markTicketingUnknown({
+        orderId, staffId: staff.id, role: staff.role,
+        attemptId: attempt.attemptId,
+        reason: "RECONCILE_UNKNOWN",
+        nowIso: new Date().toISOString(),
+      });
+    }
+    await store.supportAudit(staff.id, "TICKETING_RECONCILE", orderId, {
+      attemptId: result.attemptId,
+      status: result.status,
+      documentCount: result.documents.length,
+      duplicate: false,
+    });
+    res.status(result.status === "UNKNOWN" ? 202 : 200)
+      .json(ticketingView(result, false));
   }));
 
   app.use((_req, res) => fail(res, 404, "NOT_FOUND", "Đường dẫn không tồn tại."));

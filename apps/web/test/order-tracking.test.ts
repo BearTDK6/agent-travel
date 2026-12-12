@@ -54,6 +54,11 @@ describe("orderTrackingView (OTA-035)", () => {
       .toMatchObject({ category: "failed", showPayment: false, shouldPoll: false });
   });
 
+  it("TICKETED (OTA-056) is terminal: no payment, no polling, no re-booking", () => {
+    expect(orderTrackingView({ status: "TICKETED" }))
+      .toMatchObject({ category: "ticketed", showPayment: false, shouldPoll: false, doNotRebook: true });
+  });
+
   it("an unrecognised status is treated as unknown, never payable", () => {
     const v = orderTrackingView({ status: "SOMETHING_NEW", holdCode: "X", pnr: "Y", bookedTotalPriceVnd: 1 });
     expect(v).toMatchObject({ category: "unknown", showPayment: false, shouldPoll: true, doNotRebook: true });

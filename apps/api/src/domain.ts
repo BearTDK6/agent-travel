@@ -323,6 +323,11 @@ export function orderPresentation(
         nextStep: "Chỉ một chiều của chuyến đi được giữ chỗ, chiều còn lại hãng chưa giữ được. Vui lòng chưa thanh toán và không đặt lại — bộ phận hỗ trợ đang xử lý đơn này và sẽ liên hệ với bạn.",
         actions: ["CONTACT_SUPPORT"],
       };
+    case "TICKETED":
+      return {
+        nextStep: "Vé đã được xuất thành công. Vui lòng giữ lại mã đơn để tra cứu khi cần.",
+        actions: [],
+      };
     case "EXPIRED":
       return {
         nextStep: "Hạn giữ chỗ / khóa thanh toán đã hết. Vui lòng tìm chuyến và đặt lại nếu vẫn muốn đi.",

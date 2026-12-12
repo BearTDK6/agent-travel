@@ -70,7 +70,10 @@ export type OrderStatus =
   | "EXPIRED"
   /** OTA-043: some legs held, some refused (multi-PNR). Payment is
    *  blocked and support owns the order — never pay for a half trip. */
-  | "PARTIAL";
+  | "PARTIAL"
+  /** OTA-056: ticket documents verified for every passenger on every
+   *  leg. Terminal for hold/retrieve/expiry — never downgraded. */
+  | "TICKETED";
 
 export interface ApiError {
   code: string;
@@ -551,4 +554,58 @@ export interface OrderLookupOrderView {
   priceMismatch: boolean;
   nextStep: string;
   actions: string[];
+}
+
+/**
+ * OTA-056 (#57): staff-assisted ticket issuance —
+ * POST /api/v1/support/orders/:orderId/ticketing (assignee-or-lead,
+ * Idempotency-Key required) and .../ticketing/reconcile. Exists only
+ * with TICKETING_MODE=fake outside production; otherwise both 404
+ * like unknown routes and the SystemConfig ticketing flag stays off
+ * (no agency/BGT ticketing right yet, OTA-045/051). Exactly one
+ * initiator may claim an order: a second initiation while an attempt
+ * is ISSUING/UNKNOWN/TICKETED is a 409 and never calls the provider.
+ * A provider timeout leaves the attempt UNKNOWN — reconcile queries
+ * the provider by attempt reference before any retry, and only a
+ * definitive NOT_ISSUED answer frees a new initiation. The order
+ * becomes TICKETED only after documents verify for every passenger
+ * on every leg; document numbers are never returned in full (masked
+ * last-4 only, hash stored server-side). See docs/ticketing.md.
+ */
+export type TicketingAttemptStatus =
+  | "ISSUING" | "UNKNOWN" | "TICKETED" | "FAILED";
+export interface TicketingRequest {
+  /** The PAID payment transaction funding this issuance. */
+  paymentTransactionId: string;
+}
+export interface TicketingReconcileRequest {
+  /** Attempt to reconcile; omitted = latest active/ticketed attempt. */
+  attemptId?: string;
+}
+export interface TicketDocument {
+  /** 0-based index into Order.passengers. */
+  passengerIndex: number;
+  direction: "outbound" | "return";
+  /** Masked document reference, e.g. "***4821" — never the full number. */
+  documentMasked: string;
+  status: "ISSUED";
+}
+export interface TicketingResponse {
+  attemptId: string;
+  orderId: string;
+  paymentTransactionId: string;
+  status: TicketingAttemptStatus;
+  /** Only the fake provider exists; a real one widens this union. */
+  provider: "fake";
+  /** Verified documents; non-empty only when status is TICKETED. */
+  documents: TicketDocument[];
+  /** True when an Idempotency-Key replay / already-terminal attempt
+   *  was returned without calling the provider again. */
+  duplicate: boolean;
+  /** RECONCILE: query the provider before anything else (UNKNOWN).
+   *  RETRY_WITH_NEW_KEY: definitively not issued, a fresh initiation
+   *  is safe. NONE: ticketed. */
+  nextAction: "NONE" | "RECONCILE" | "RETRY_WITH_NEW_KEY";
+  createdAt: string;
+  updatedAt: string;
 }

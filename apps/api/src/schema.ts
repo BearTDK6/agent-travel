@@ -458,6 +458,66 @@ CREATE INDEX IF NOT EXISTS payment_refunds_transaction_idx
   ON payment_refunds(payment_transaction_id, created_at);
 CREATE INDEX IF NOT EXISTS payment_refunds_order_idx
   ON payment_refunds(order_id, created_at);
+-- OTA-056 (#57): staff-assisted ticket issuance (see
+-- docs/ticketing.md). One row per initiation attempt against a PAID
+-- payment transaction. The partial unique index is the last line of
+-- defence for "only one initiator": at most one ISSUING / UNKNOWN /
+-- TICKETED attempt per order, so a second staff member (or an
+-- automatic retry) can never start a parallel issuance, and an
+-- UNKNOWN attempt (provider timeout) blocks re-initiation until
+-- reconcile proves NOT_ISSUED (attempt -> FAILED) or the documents
+-- verify (attempt + order -> TICKETED). idempotency_key is unique
+-- so a staff retry replays the same attempt. expected_* snapshot
+-- the document set verification requires (every passenger x every
+-- leg) at claim time. provider is 'fake' until a real agency/BGT
+-- adapter exists (OTA-045/051); the endpoints are disabled unless
+-- TICKETING_MODE=fake outside production. Rows are never deleted:
+-- FAILED attempts are the audit trail that a retry was safe.
+CREATE TABLE IF NOT EXISTS ticketing_attempts (
+  id UUID PRIMARY KEY,
+  order_id UUID NOT NULL REFERENCES orders(id),
+  payment_transaction_id UUID NOT NULL REFERENCES payment_transactions(id),
+  provider TEXT NOT NULL DEFAULT 'fake',
+  status TEXT NOT NULL DEFAULT 'ISSUING'
+    CHECK (status IN ('ISSUING','UNKNOWN','TICKETED','FAILED')),
+  initiated_by TEXT NOT NULL,
+  idempotency_key TEXT NOT NULL,
+  expected_passenger_count INTEGER NOT NULL CHECK (expected_passenger_count > 0),
+  expected_directions JSONB NOT NULL,
+  failure_reason TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  completed_at TIMESTAMPTZ,
+  CONSTRAINT ticketing_attempts_idempotency_key_unique
+    UNIQUE (idempotency_key)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ticketing_attempts_one_active_idx
+  ON ticketing_attempts(order_id)
+  WHERE status IN ('ISSUING','UNKNOWN','TICKETED');
+CREATE INDEX IF NOT EXISTS ticketing_attempts_order_idx
+  ON ticketing_attempts(order_id, created_at);
+-- OTA-056: verified ticket documents, one per passenger per leg.
+-- Only the sha256 of the document number + its last 4 characters
+-- are stored — never the full number (matching a provider record
+-- is done by hashing, like reconciliation_log). The unique
+-- constraints stop one document covering two passengers/legs and
+-- stop a second document for the same passenger/leg.
+CREATE TABLE IF NOT EXISTS ticket_documents (
+  id UUID PRIMARY KEY,
+  attempt_id UUID NOT NULL REFERENCES ticketing_attempts(id),
+  order_id UUID NOT NULL REFERENCES orders(id),
+  passenger_index INTEGER NOT NULL CHECK (passenger_index >= 0),
+  direction TEXT NOT NULL CHECK (direction IN ('outbound','return')),
+  document_hash TEXT NOT NULL,
+  document_last4 TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'ISSUED' CHECK (status IN ('ISSUED')),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CONSTRAINT ticket_documents_attempt_passenger_leg_unique
+    UNIQUE (attempt_id, passenger_index, direction),
+  CONSTRAINT ticket_documents_hash_unique UNIQUE (document_hash)
+);
+CREATE INDEX IF NOT EXISTS ticket_documents_order_idx
+  ON ticket_documents(order_id, created_at);
 `;
 
 export async function runMigrations(pool: Pool): Promise<void> {
