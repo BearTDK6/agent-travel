@@ -99,6 +99,8 @@ describe("OTA-048 source affordances", () => {
 
   it("countdown is not inside a live region; status is announced once", () => {
     expect(app).not.toContain('<div aria-live="polite">\n          <div className="status-banner info">');
+    // QA #109: the per-second quote countdown must not be live either.
+    expect(app).not.toContain('aria-live="polite">Báo giá giữ tới');
     expect(app).toContain('className="visually-hidden" role="status"');
   });
 

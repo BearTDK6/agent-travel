@@ -1018,7 +1018,8 @@ function CheckoutScreen(p: {
             </table>
           </div>
           <p>Liên hệ nhận thông tin đơn: <strong>{contact.name.trim()}</strong> · {contact.email.trim()} · {contact.phone.trim()}</p>
-          <p className="muted" aria-live="polite">Báo giá giữ tới {formatDateTimeVi(p.quote.expiresAt)}
+          {/* OTA-048 QA: per-second countdown stays out of live regions. */}
+          <p className="muted">Báo giá giữ tới {formatDateTimeVi(p.quote.expiresAt)}
             {quoteExpired ? " (đã hết hạn)" :
               ` (còn ${Math.floor(remainSec / 60)} phút ${String(remainSec % 60).padStart(2, "0")} giây)`}.
             Điều khoản phiên bản {p.config.termsVersion}.</p>
