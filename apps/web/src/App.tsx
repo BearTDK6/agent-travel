@@ -721,11 +721,13 @@ function PackageComparisonTable(p: {
             <th scope="row">Giá vé (trước phí)</th>
             {rows.map((r) => <td key={r.packageId}>{formatVnd(r.fareBeforeFeeVnd)}</td>)}
           </tr>
-          <tr>
-            <th scope="row">{p.config.serviceFeeDisplay === "separate"
-              ? "Phí dịch vụ (trong tổng)" : "Phí dịch vụ (đã gồm trong tổng)"}</th>
-            {rows.map((r) => <td key={r.packageId}>{formatVnd(r.serviceFeeVnd)}</td>)}
-          </tr>
+          {rows.some((r) => serviceFeeNote(p.config.serviceFeeDisplay, r.serviceFeeVnd)) && (
+            <tr>
+              <th scope="row">{p.config.serviceFeeDisplay === "separate"
+                ? "Phí dịch vụ (trong tổng)" : "Phí dịch vụ (đã gồm trong tổng)"}</th>
+              {rows.map((r) => <td key={r.packageId}>{formatVnd(r.serviceFeeVnd)}</td>)}
+            </tr>
+          )}
           <tr>
             <th scope="row">Tổng</th>
             {rows.map((r) => <td key={r.packageId}><strong>{formatVnd(r.totalPriceVnd)}</strong></td>)}
@@ -1938,7 +1940,8 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
                 {order.paymentBlocked && !order.scheduleChanged && !order.priceMismatch
                   ? " trước khi thanh toán" : ""}.</p>
             )}
-            <p><strong>Vui lòng không đặt lại và chưa thanh toán</strong> — hệ thống đang đối soát
+            <p><strong>Vui lòng không đặt lại và chưa thanh toán</strong> — đơn chưa có vé,
+              hệ thống đang đối soát
               {polling ? "…" : ", bạn có thể bấm “Tải lại trạng thái” để kiểm tra lại."}</p>
             {order.holdCode && <p>Mã giữ chỗ: <strong className="hold-code">{order.holdCode}</strong></p>}
             {order.pnr && <p>Mã đặt chỗ (PNR): <strong className="hold-code">{order.pnr}</strong></p>}
@@ -1983,13 +1986,15 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
           <div className="status-banner info">
             <h2>Đang xử lý giữ chỗ…</h2>
             <p>{order.nextStep ?? "Vui lòng chờ trong giây lát, trạng thái sẽ tự cập nhật."}</p>
-            <p><strong>Vui lòng không đặt lại</strong> — yêu cầu giữ chỗ đã được gửi, tải lại trang cũng không gửi thêm yêu cầu nào.</p>
+            <p><strong>Vui lòng không đặt lại và chưa thanh toán</strong> — yêu cầu giữ chỗ đã được gửi,
+              chưa thu tiền và chưa có vé; tải lại trang cũng không gửi thêm yêu cầu nào.</p>
           </div>
         )}
         {tracking.category === "not-sent" && (
           <div className="status-banner warn">
             <h2>Đơn chưa gửi yêu cầu giữ chỗ</h2>
-            <p>Đơn này mới được lưu, chưa có yêu cầu giữ chỗ nào được gửi tới hãng và chưa phát sinh thanh toán.
+            <p>Đơn này mới được lưu, chưa có yêu cầu giữ chỗ nào được gửi tới hãng,
+              chưa phát sinh thanh toán và chưa có vé.
               Tải lại trang sẽ không tự gửi yêu cầu giữ chỗ.</p>
             {order.nextStep && <p>{order.nextStep}</p>}
           </div>
@@ -2007,8 +2012,8 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
         {tracking.category === "unknown" && order.status !== "UNKNOWN" && order.status !== "SUPPORT_REVIEW" && (
           <div className="status-banner info">
             <h2>Đang kiểm tra đặt chỗ</h2>
-            <p><strong>Vui lòng không đặt lại.</strong> Trạng thái đơn ({order.status}) chưa xác định được,
-              hệ thống đang kiểm tra lại{polling ? "…" : "."}</p>
+            <p><strong>Vui lòng không đặt lại và chưa thanh toán.</strong> Trạng thái đơn ({order.status})
+              chưa xác định được và chưa có vé, hệ thống đang kiểm tra lại{polling ? "…" : "."}</p>
             {order.nextStep && <p>{order.nextStep}</p>}
           </div>
         )}
@@ -2230,7 +2235,10 @@ function LookupScreen(p: { config: SystemConfig; onNewBooking: () => void }) {
               <dd>{formatDateTimeVi((order.holdUntil ?? order.payBy) as string)}</dd></div>
           ) : order.status === "HELD" ? (
             <div><dt>Hạn giữ / thanh toán</dt>
-              <dd>Chưa được hãng xác nhận — liên hệ {p.config.supportChannelLabel} kèm mã đơn</dd></div>
+              <dd>Chưa được hãng xác nhận — vui lòng chưa thanh toán, liên hệ{" "}
+                {p.config.supportChannelLabel}
+                {p.config.supportPhone ? ` · ${p.config.supportPhone}` : ""}
+                {p.config.supportEmail ? ` · ${p.config.supportEmail}` : ""} kèm mã đơn</dd></div>
           ) : null}
           <div><dt>Liên hệ</dt><dd>{order.contactMasked}</dd></div>
         </dl>

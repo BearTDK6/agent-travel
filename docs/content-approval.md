@@ -65,7 +65,8 @@ chờ duyệt D6).
   "Trong đó phí dịch vụ: X"; sau vá K4, `included` → "Tổng đã gồm
   phí dịch vụ X" / hàng bảng ghi "(đã gồm trong tổng)" ở kết quả,
   so sánh gói, modal đổi giá, checkout, rà soát, màn đơn, tra cứu.
-  Phí bằng 0/không có thì không hiện dòng phí (`serviceFeeNote`).
+  Phí bằng 0/không có thì không hiện dòng phí (`serviceFeeNote`;
+  bảng so sánh gói ẩn hàng phí khi không gói nào có phí — QA #150).
 - FE không tự tính giá: mọi số lấy từ offer/quote/order máy chủ.
 
 ### 1.3 Hạn giữ giá, hạn giữ chỗ, hạn thanh toán

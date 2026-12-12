@@ -54,6 +54,11 @@ describe("serviceFeeNote (OTA-013)", () => {
     expect(serviceFeeNote("separate", null)).toBeNull();
     expect(serviceFeeNote("included", undefined)).toBeNull();
   });
+  it("non-finite fee reads as no note, never NaN/∞ ₫ (QA #150)", () => {
+    expect(serviceFeeNote("separate", Number.NaN)).toBeNull();
+    expect(serviceFeeNote("included", Number.POSITIVE_INFINITY)).toBeNull();
+    expect(serviceFeeNote("separate", -50_000)).toBeNull();
+  });
 });
 
 describe("customer screens carry the notices, brand stays in config", () => {
@@ -68,6 +73,18 @@ describe("customer screens carry the notices, brand stays in config", () => {
     expect(app).toContain("Hạn giữ giá của báo giá");
     expect(app).toContain("chưa phải hạn giữ chỗ/thanh toán");
     expect(app).not.toContain("Báo giá giữ tới");
+  });
+
+  it("every pre-ticket banner says no ticket yet (QA #150)", () => {
+    // partial / processing / not-sent / unrecognised-status banners
+    expect(app).toContain("đơn chưa có vé");
+    expect(app).toContain("chưa thu tiền và chưa có vé; tải lại trang");
+    expect(app).toContain("chưa phát sinh thanh toán và chưa có vé");
+    expect(app).toContain("chưa xác định được và chưa có vé");
+  });
+
+  it("comparison fee row hides when no package has a fee (QA #150)", () => {
+    expect(app).toContain("rows.some((r) => serviceFeeNote(");
   });
 
   it("no hard-coded brand or support channel in the customer UI", () => {

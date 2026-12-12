@@ -919,7 +919,7 @@ export function serviceFeeNote(
   display: "separate" | "included",
   feeVnd: number | null | undefined,
 ): ServiceFeeNote {
-  if (typeof feeVnd !== "number" || feeVnd <= 0) return null;
+  if (typeof feeVnd !== "number" || !Number.isFinite(feeVnd) || feeVnd <= 0) return null;
   return display;
 }
 
