@@ -2,12 +2,18 @@ import { Pool } from "pg";
 import { createApp } from "./app.js";
 import { InMemoryStore, PgStore, type Store } from "./store.js";
 import { createSampleSink } from "./samples.js";
+import { poolConfigFromEnv } from "./perf.js";
 
 const port = Number(process.env.API_PORT ?? 3001);
 
 let store: Store;
 if (process.env.DATABASE_URL) {
-  store = new PgStore(new Pool({ connectionString: process.env.DATABASE_URL }));
+  // OTA-067: explicit pool sizing/timeouts (DB_POOL_* env, fail-safe
+  // defaults in perf.ts) instead of implicit pg defaults.
+  store = new PgStore(new Pool({
+    connectionString: process.env.DATABASE_URL,
+    ...poolConfigFromEnv(),
+  }));
   console.log("[api] PostgreSQL store (source of truth)");
 } else {
   // Local dev without Docker only; compose always sets DATABASE_URL.

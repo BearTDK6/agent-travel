@@ -116,6 +116,7 @@ import {
   validateAnalyticsEvent,
 } from "./analytics.js";
 import type { ItineraryRecord } from "./store.js";
+import { fakeProviderLatencyMsFromEnv } from "./perf.js";
 
 const QUOTE_TTL_MS = 15 * 60_000;
 /** OTA-018: search-cache lifetime. A search older than this is stale:
@@ -889,6 +890,14 @@ export function createApp(
     }
     const directOnly = body.directOnly === true;
 
+    // OTA-067: artificial source latency for mock load measurement
+    // (FAKE_PROVIDER_LATENCY_MS, default 0 = off). Lets load runs
+    // separate provider time from application time; the fake provider
+    // is in-process, so without this the "source" would measure ~0.
+    const fakeLatencyMs = fakeProviderLatencyMsFromEnv();
+    if (fakeLatencyMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, fakeLatencyMs));
+    }
     const searchId = randomUUID();
     // OTA-018: bind the cached result to this session, to the provider's
     // search reference, to a 30-minute expiry, and to the fee-schedule
