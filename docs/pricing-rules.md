@@ -1,10 +1,20 @@
-# Quy tắc giá và điều kiện bán — OTA-026 (bản nháp v1.0, chờ PO duyệt)
+# Quy tắc giá và điều kiện bán — OTA-026 (bản chốt v1.0, theo ủy quyền PO)
 
-> **Trạng thái:** BẢN NHÁP. Số liệu dưới đây đã đối soát đến 1 đồng với code
-> trên `main` (test `apps/api/test/pricing-rules.test.ts`, 8 test).
-> Đây **chưa phải** quyết định chốt: OTA-002 (#3) và OTA-013 (#14) vẫn mở,
-> và chỉ Nguyen/PO mới duyệt phí + điều kiện bán (xem "Ai duyệt thay đổi phí").
-> Phần nào phụ thuộc BGT thật được ghi rõ "chờ đối tác".
+> **Trạng thái:** BẢN CHỐT v1.0 theo ủy quyền PO (xem "Biên bản chốt" dưới
+> đây). Số liệu dưới đây đã đối soát đến 1 đồng với code trên `main`
+> (test `apps/api/test/pricing-rules.test.ts`). OTA-013 (#14, nội dung khách
+> hàng) đã đóng; phần phụ thuộc BGT thật (OTA-002, #3) vẫn ghi rõ
+> "chờ đối tác" ở §7 và không được coi là đã chốt để bán thật.
+
+## Biên bản chốt (OTA-026, #27)
+
+| Hạng mục | Nội dung |
+|---|---|
+| Ngày chốt | 2026-12-12 |
+| Người chốt | Muse (PM), **theo ủy quyền** của Nguyen/PO |
+| Căn cứ ủy quyền | Tối 2026-12-12 Nguyen giao đội "hoàn thiện theo plan" và trao toàn quyền quyết định cho dự án OTA, không chờ duyệt từng mục PO. Đây là quyết định theo ủy quyền đó, **không phải chữ ký duyệt trực tiếp của PO**; PO có thể thay đổi bất kỳ mức nào ở §2 bất cứ lúc nào theo §8. |
+| Nội dung chốt | Mức phí dịch vụ, tỉ lệ giá CHD/INF, làm tròn, hiển thị tách dòng, hạn tìm/báo giá/giữ chỗ và quy tắc giá đổi ở §1–§6 — giữ nguyên đúng bản nháp v1.0 (commit `4495552`) đã đối soát số đến 1 đồng. |
+| Phạm vi hiệu lực | Mặc định của sản phẩm cho demo/pilot với dữ liệu giả lập. Trước khi bán thật phải có xác nhận của đối tác về fare-rules + tách thuế nguồn (§7) và quyết định thu tiền/xuất vé/hóa đơn (OTA-051/OTA-063); bản chốt này không tự mở các cổng đó. |
 
 Nguồn: Plan §05 (Mục 05 / Trải nghiệm), `apps/api/src/domain.ts`
 (`pricePackage`), `apps/api/src/app.ts` (hạn tìm/báo giá),
@@ -22,7 +32,7 @@ Nguồn: Plan §05 (Mục 05 / Trải nghiệm), `apps/api/src/domain.ts`
 | Làm tròn | Mọi đơn giá làm tròn đến **1.000đ gần nhất** (nửa lên, `Math.round`). Tổng chỉ cộng các dòng đã làm tròn. |
 | Hiển thị phí | Tách dòng riêng (`serviceFeeDisplay: "separate"` trong SystemConfig): khách thấy giá vé từng nhóm + phí dịch vụ riêng, rồi mới thấy tổng. |
 
-## 2. Bảng phí dịch vụ (mức hiện hành, bản nháp)
+## 2. Bảng phí dịch vụ (mức đã chốt v1.0)
 
 | Khoản | Mức | Ghi chú |
 |---|---|---|
@@ -115,24 +125,31 @@ lọc, cho khách chọn chuyến khác. Không bao giờ đặt vé trên tổn
 | UNKNOWN | Mất phản hồi, đang đối soát (không gửi lại Book) | Chưa | Chưa |
 | REJECTED | Hãng từ chối giữ chỗ | Chưa | Chưa |
 
-Hiện tại hệ thống **chỉ dừng ở giữ chỗ**: cờ `payment: false`,
-`ticketing: false` trong SystemConfig. Thu tiền, xuất vé, hoàn tiền thuộc
-S3–S4 (OTA-051→OTA-063) và cần quyết định riêng của PO + đối tác.
+Mặc định hệ thống **chỉ dừng ở giữ chỗ**: cờ `payment: false`,
+`ticketing: false` trong SystemConfig mặc định, và capability gate phía BE
+(`apps/api/src/payment-capability.ts`) ép hai cờ này tắt khi chưa đủ điều
+kiện vận hành thật — cấu hình trong DB không tự mở được thu tiền/xuất vé.
+Luồng thu/hoàn/xuất vé giả lập (fake) đã có để kiểm chứng quy trình S3–S4;
+thu tiền thật, xuất vé thật, hoàn tiền thật vẫn cần đối tác + quyết định
+vận hành riêng (OTA-051/OTA-063), không suy ra từ bảng phí này.
 
-## 7. Chưa chốt — chờ đối tác / chờ PO
+## 7. Chưa chốt — chờ đối tác (không nằm trong bản chốt này)
 
 | Hạng mục | Trạng thái | Cần gì để chốt |
 |---|---|---|
 | Điều kiện vé thật theo hãng (đổi/hoàn, phí đổi) | **Chờ đối tác** | Airdata `POST /flights/fare-rules` hiện trả 400 (VN1A/VU) / 500 `Method not implemented` (VJ/9G) — chưa dùng được; tạm lấy điều kiện từ `penalties` trong search (`docs/airdata-adapter.md` §8). Cần BGT xác nhận thao tác lấy điều kiện vé. |
 | Tách thuế nguồn (netFare/tax/surcharge) | **Chờ đối tác** | Airdata search trả `netFare/tax/discount/surcharge/total` theo nhóm khách; cần xác nhận: giá nguồn đã gồm thuế chưa, có cộng thuế lần nữa không. Quy tắc hiện tại (giá đã gồm thuế, không cộng thêm) giữ nguyên cho đến khi BGT xác nhận khác. |
-| Bên thu tiền, cổng thanh toán, bên xuất vé, điều kiện hoàn tiền | **Chờ PO** | Quyết định ở S3–S4 (OTA-051, OTA-063); chưa có đầu mối thu tiền/xuất hóa đơn. |
-| Mức phí dịch vụ + tỉ lệ nhóm khách (§2) | **Chờ PO duyệt** | Nguyen duyệt mức 50.000đ/ADT+CHD, CHD 75%, INF 10% thì mới thành quyết định chốt. |
+| Bên thu tiền, cổng thanh toán, bên xuất vé, bên xuất hóa đơn | **Chờ đối tác** | Quy trình giả lập đã chốt ở S3–S4 (OTA-051, OTA-063); đầu mối thật (đơn vị thu tiền/xuất hóa đơn, cổng thanh toán, quyền xuất vé) chưa có, cần đối tác trước khi bán thật. |
+| Mức phí dịch vụ + tỉ lệ nhóm khách (§2) | **Đã chốt theo ủy quyền** | 50.000đ/ADT+CHD, INF miễn, CHD 75%, INF 10% — xem Biên bản chốt. Thay đổi sau này theo §8. |
 
 ## 8. Ai duyệt thay đổi phí
 
-1. Mọi thay đổi mức phí, tỉ lệ nhóm khách, cách làm tròn hoặc cách hiển thị
-   tổng đều phải qua **Nguyen/PO duyệt** trước khi sửa code — ghi biên bản
-   vào issue OTA-026 (#27) hoặc issue mới.
+1. Người duyệt thay đổi phí: **Nguyen/PO**. Trong phạm vi ủy quyền
+   2026-12-12 ("hoàn thiện theo plan", toàn quyền cho dự án OTA), PM được
+   chốt thay đổi theo mặc định của plan và phải ghi biên bản rõ
+   "chốt theo ủy quyền" kèm bằng chứng vào issue OTA-026 (#27) hoặc issue
+   mới — không giả chữ ký PO. Ngoài phạm vi ủy quyền đó, phải có PO duyệt
+   trực tiếp trước khi sửa code.
 2. Thay đổi phí làm tăng `SystemConfig.version`; lượt tìm mới ghi
    `feeVersion` mới, lượt tìm cũ vẫn đối soát theo phiên bản lúc tìm.
 3. Test `apps/api/test/pricing-rules.test.ts` phải cập nhật cùng lúc với

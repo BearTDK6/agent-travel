@@ -10,7 +10,16 @@
  * total = sum(priceBreakdown) + serviceFeeVnd).
  */
 import { describe, expect, it } from "vitest";
-import { fakeOffers, pricePackage, roundToThousand } from "../src/domain.js";
+import { readFileSync } from "node:fs";
+import {
+  SERVICE_FEE_PER_PASSENGER_VND,
+  fakeOffers,
+  pricePackage,
+  roundToThousand,
+} from "../src/domain.js";
+
+const repoFile = (rel: string) =>
+  readFileSync(new URL(`../../../${rel}`, import.meta.url), "utf8");
 
 const ONE_ADT = { adults: 1, children: 0, infants: 0 };
 
@@ -87,5 +96,41 @@ describe("OTA-026 pricing rules (docs/pricing-rules.md)", () => {
     // (was 1.500.000, delta +116.000).
     const vn = pricePackage(roundToThousand(1_450_000 * 1.08), ONE_ADT);
     expect(vn.totalPriceVnd).toBe(1_616_000);
+  });
+});
+
+describe("OTA-026 approval record (docs/pricing-rules.md)", () => {
+  const doc = repoFile("docs/pricing-rules.md");
+
+  it("is the approved v1.0, decided under PO delegation, not a forged sign-off", () => {
+    expect(doc).toContain("bản chốt v1.0, theo ủy quyền PO");
+    expect(doc).toContain("Biên bản chốt");
+    expect(doc).toContain("không phải chữ ký duyệt trực tiếp của PO");
+    expect(doc).not.toContain("BẢN NHÁP");
+    expect(doc).not.toContain("Chờ PO duyệt");
+  });
+
+  it("approved fee in the doc matches the code constant", () => {
+    expect(SERVICE_FEE_PER_PASSENGER_VND).toBe(50_000);
+    expect(doc).toContain("50.000đ/ADT+CHD");
+    expect(doc).toContain("CHD 75%, INF 10%");
+  });
+
+  it("documented TTLs match app.ts / worker hold.ts", () => {
+    const app = repoFile("apps/api/src/app.ts");
+    const hold = repoFile("apps/worker/src/hold.ts");
+    expect(app).toContain("SEARCH_TTL_MS = 30 * 60_000");
+    expect(app).toContain("QUOTE_TTL_MS = 15 * 60_000");
+    expect(hold).toContain("HOLD_DURATION_MS = 2 * 60 * 60 * 1000");
+    expect(doc).toContain("30 phút");
+    expect(doc).toContain("15 phút");
+    expect(doc).toContain("2 giờ");
+  });
+
+  it("external limits stay explicit: partner fare-rules/tax, no real sale implied", () => {
+    expect(doc).toContain("Chờ đối tác");
+    expect(doc).toContain("không tự mở các cổng đó");
+    expect(doc).toContain("payment: false");
+    expect(doc).toContain("ticketing: false");
   });
 });
