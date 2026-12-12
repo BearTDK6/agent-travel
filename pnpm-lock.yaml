@@ -262,6 +262,9 @@ importers:
 
   apps/worker:
     dependencies:
+      '@ota/contracts':
+        specifier: workspace:*
+        version: link:../../packages/contracts
       pg:
         specifier: ^8.23.1
         version: 8.23.1

@@ -1,9 +1,12 @@
 /**
  * Demo S0 domain logic: airports, deterministic FakeFlightProvider offers,
  * VND pricing and order presentation. Pure functions (no DB) so they are
- * unit-testable without PostgreSQL. Tech debt (demo): no TypeORM /
- * routing-controllers yet; API uses Express + `pg` + plain SQL (OTA-004/005
- * can layer the ORM later without changing this contract).
+ * unit-testable without PostgreSQL. Architecture (OTA-004, #5): Express
+ * route handlers act as controllers with explicit DTO validation, DTO
+ * types come from @ota/contracts (shared API/worker/web), errors are
+ * centralized in app.ts, persistence is `pg` + plain SQL behind the
+ * Store interface. See docs/api-worker-architecture.md for why
+ * routing-controllers/TypeORM were not adopted.
  */
 import { createHash } from "node:crypto";
 import type {

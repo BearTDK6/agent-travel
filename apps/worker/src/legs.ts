@@ -12,8 +12,17 @@
  *    accepts the new departure, even when every leg is HELD.
  */
 
-export type LegDirection = "outbound" | "return";
-export type LegStatus = "PENDING" | "HELD" | "REJECTED" | "UNKNOWN";
+import type { OrderLegStatus, TripDirection } from "@ota/contracts";
+
+/**
+ * OTA-004 (#5): direction/status come from @ota/contracts, the module
+ * shared by API, worker and web — one definition, so the worker can
+ * never aggregate a status the API does not know. The Leg* names stay
+ * as aliases for existing callers/tests. Type-only import: no runtime
+ * dependency is added to the worker bundle.
+ */
+export type LegDirection = TripDirection;
+export type LegStatus = OrderLegStatus;
 
 /** One direction as the provider reported it (fake provider today; a
  *  real adapter fills the same shape per PNR). departureOffsetMinutes

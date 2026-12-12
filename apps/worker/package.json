@@ -16,6 +16,7 @@
     "tsx": "4.23.15"
   },
   "dependencies": {
+    "@ota/contracts": "workspace:*",
     "pg": "^8.23.1"
   }
 }
