@@ -192,3 +192,6 @@ fieldset { border: 1px solid var(--border); border-radius: 12px; margin: 0 0 16p
   .summary-card { position: sticky; top: 16px; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+/* OTA-033: per-field form errors */
+.field-error { color: var(--danger); font-size: 14px; margin: 2px 0 0; }
+input[aria-invalid="true"], select[aria-invalid="true"] { border-color: var(--danger); }

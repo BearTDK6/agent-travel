@@ -165,7 +165,8 @@ export function ageAt(dateOfBirth: string, atDate: string): number | null {
   if (m < 0 || (m === 0 && at.getDate() < dob.getDate())) age -= 1;
   return age;
 }
-/** Cảnh báo (không chặn) khi tuổi không khớp loại khách đã chọn. */
+/** Cảnh báo tuổi/loại khách (OTA-033: biểu mẫu dùng validatePassengerForm
+ *  chặn theo trường; hàm này giữ cho nơi chỉ cần cảnh báo). */
 export function ageWarning(type: PassengerType, dateOfBirth: string, departureDate: string): string | null {
   const age = ageAt(dateOfBirth, departureDate);
   if (age === null) return null;
@@ -173,4 +174,106 @@ export function ageWarning(type: PassengerType, dateOfBirth: string, departureDa
   if (type === "CHD" && (age < 2 || age >= 12)) return "Trẻ em thường từ 2 đến dưới 12 tuổi tại ngày bay.";
   if (type === "INF" && age >= 2) return "Em bé thường dưới 2 tuổi tại ngày bay.";
   return null;
+}
+
+/** OTA-033 (TC-13/TC-14, docs/passenger-form.md): per-field validation of
+ *  the passenger + contact form. Every problem is keyed to the exact
+ *  field (`p{i}.lastName`, `p{i}.dateOfBirth`, `p{i}.associatedAdult`,
+ *  `contact.email`, …) so the UI can mark that field and focus the
+ *  first one instead of showing a detached list. Age is checked at the
+ *  selected leg's departure date — not today — because the fare type
+ *  must still be right on the day of travel: ADT ≥ 12, CHD 2–<12,
+ *  INF < 2 (turning 2/12 exactly on departure day counts as the older
+ *  band). An infant must be linked to one adult in the same booking and
+ *  each adult carries at most one infant. The API re-checks all of
+ *  this; the FE check only saves a round trip. */
+export type FieldErrors = Record<string, string>;
+export interface PassengerFormInput {
+  passengers: { type: PassengerType; firstName: string; lastName: string;
+    dateOfBirth: string; associatedAdultIndex?: number | null }[];
+  contact: { name: string; email: string; phone: string };
+  /** Departure date (YYYY-MM-DD) of the selected leg. */
+  departureDate: string;
+  /** Traveller confirmed the display names shown on the form. */
+  namesConfirmed: boolean;
+  acceptedTerms: boolean;
+  /** Injectable for tests; defaults to today (local). */
+  today?: string;
+}
+const NAME_RE = /^[\p{L}][\p{L}\s'-]*$/u;
+function isRealDate(value: string): boolean {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!m) return false;
+  const d = new Date(`${value}T00:00:00`);
+  return !Number.isNaN(d.getTime()) &&
+    d.getFullYear() === Number(m[1]) && d.getMonth() + 1 === Number(m[2]) &&
+    d.getDate() === Number(m[3]);
+}
+/** Display name as it will appear on the booking: family name first,
+ *  upper-case, diacritics stripped (Đ→D), single spaces. */
+export function displayName(lastName: string, firstName: string): string {
+  return `${lastName} ${firstName}`
+    .normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+    .replace(/đ/g, "d").replace(/Đ/g, "D")
+    .toUpperCase().replace(/\s+/g, " ").trim();
+}
+export function validatePassengerForm(input: PassengerFormInput): FieldErrors {
+  const errors: FieldErrors = {};
+  const today = input.today ?? new Date().toISOString().slice(0, 10);
+  const linkedAdults = new Map<number, number>();
+  input.passengers.forEach((x, i) => {
+    if (!x.lastName.trim()) errors[`p${i}.lastName`] = "Vui lòng nhập họ.";
+    else if (!NAME_RE.test(x.lastName.trim()))
+      errors[`p${i}.lastName`] = "Họ chỉ gồm chữ cái, khoảng trắng, dấu gạch nối hoặc dấu nháy.";
+    if (!x.firstName.trim()) errors[`p${i}.firstName`] = "Vui lòng nhập tên đệm và tên.";
+    else if (!NAME_RE.test(x.firstName.trim()))
+      errors[`p${i}.firstName`] = "Tên chỉ gồm chữ cái, khoảng trắng, dấu gạch nối hoặc dấu nháy.";
+    if (!x.dateOfBirth) errors[`p${i}.dateOfBirth`] = "Vui lòng nhập ngày sinh.";
+    else if (!isRealDate(x.dateOfBirth))
+      errors[`p${i}.dateOfBirth`] = "Ngày sinh chưa đúng định dạng ngày.";
+    else if (x.dateOfBirth >= today)
+      errors[`p${i}.dateOfBirth`] = "Ngày sinh phải ở quá khứ.";
+    else {
+      const age = ageAt(x.dateOfBirth, input.departureDate);
+      if (age === null) errors[`p${i}.dateOfBirth`] = "Ngày sinh chưa đúng định dạng ngày.";
+      else if (x.type === "ADT" && age < 12)
+        errors[`p${i}.dateOfBirth`] =
+          "Hành khách dưới 12 tuổi tại ngày bay — vui lòng chọn loại Trẻ em khi tìm chuyến.";
+      else if (x.type === "CHD" && (age < 2 || age >= 12))
+        errors[`p${i}.dateOfBirth`] =
+          "Trẻ em phải từ 2 đến dưới 12 tuổi tại ngày bay — vui lòng kiểm tra ngày sinh hoặc loại khách.";
+      else if (x.type === "INF" && age >= 2)
+        errors[`p${i}.dateOfBirth`] =
+          "Em bé phải dưới 2 tuổi tại ngày bay — vui lòng kiểm tra ngày sinh hoặc loại khách.";
+    }
+    if (x.type === "INF") {
+      const a = x.associatedAdultIndex;
+      if (a === null || a === undefined)
+        errors[`p${i}.associatedAdult`] = "Vui lòng chọn người lớn đi cùng em bé.";
+      else if (!Number.isInteger(a) || !input.passengers[a] || input.passengers[a].type !== "ADT")
+        errors[`p${i}.associatedAdult`] = "Người đi cùng em bé phải là một người lớn trong cùng đơn.";
+      else if (linkedAdults.has(a))
+        errors[`p${i}.associatedAdult`] =
+          "Người lớn này đã đi cùng một em bé khác — mỗi người lớn chỉ đi cùng tối đa 1 em bé.";
+      else linkedAdults.set(a, i);
+    }
+  });
+  if (!input.contact.name.trim()) errors["contact.name"] = "Vui lòng nhập tên người liên hệ.";
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(input.contact.email.trim()))
+    errors["contact.email"] = "Email liên hệ chưa đúng định dạng.";
+  if (!/^\+?\d{9,12}$/.test(input.contact.phone.replace(/[\s.]/g, "")))
+    errors["contact.phone"] = "Số điện thoại liên hệ chưa đúng (9–12 chữ số).";
+  if (!input.namesConfirmed)
+    errors.namesConfirmed = "Vui lòng xác nhận tên hiển thị của hành khách là đúng như giấy tờ.";
+  if (!input.acceptedTerms)
+    errors.acceptedTerms = "Vui lòng tick chấp thuận điều khoản và điều kiện vé.";
+  return errors;
+}
+/** First invalid field in visual order, for focusing after submit. */
+export function firstErrorField(errors: FieldErrors, passengerCount: number): string | null {
+  const order: string[] = [];
+  for (let i = 0; i < passengerCount; i++)
+    order.push(`p${i}.lastName`, `p${i}.firstName`, `p${i}.dateOfBirth`, `p${i}.associatedAdult`);
+  order.push("contact.name", "contact.email", "contact.phone", "namesConfirmed", "acceptedTerms");
+  return order.find((k) => errors[k]) ?? Object.keys(errors)[0] ?? null;
 }

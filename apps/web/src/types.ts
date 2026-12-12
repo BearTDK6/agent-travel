@@ -32,7 +32,12 @@ export interface Quote {
   totalPriceVnd: number; previousTotalPriceVnd?: number; serviceFeeVnd: number;
   expiresAt: string; offer?: Offer; passengers?: PassengerCounts;
 }
-export interface PassengerInput { type: PassengerType; firstName: string; lastName: string; dateOfBirth: string }
+export interface PassengerInput {
+  type: PassengerType; firstName: string; lastName: string; dateOfBirth: string;
+  /** OTA-033: infants only — index (in the passenger list) of the adult
+   *  travelling with this infant. Null/absent for ADT/CHD. */
+  associatedAdultIndex?: number | null;
+}
 export interface ContactInput { name: string; email: string; phone: string }
 export interface Order {
   orderId: string; orderCode?: string;

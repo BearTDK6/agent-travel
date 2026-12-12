@@ -616,7 +616,7 @@ export class PgStore implements Store {
     if (!rows[0]) return null;
     const r = rows[0] as Row;
     const pax = await client.query(
-      `SELECT type, first_name, last_name, date_of_birth FROM order_passengers WHERE order_id=$1 ORDER BY id`,
+      `SELECT type, first_name, last_name, date_of_birth, associated_adult_index FROM order_passengers WHERE order_id=$1 ORDER BY id`,
       [orderId],
     );
     const offer = r.offer as FlightOffer;
@@ -638,10 +638,15 @@ export class PgStore implements Store {
       priceDeltaVnd: r.price_delta_vnd === null || r.price_delta_vnd === undefined
         ? null
         : Number(r.price_delta_vnd),
-      passengers: pax.rows.map((p: Row) => decryptPassenger({
-        type: p.type as OrderPassenger["type"],
-        firstName: String(p.first_name), lastName: String(p.last_name),
-        dateOfBirth: String(p.date_of_birth),
+      passengers: pax.rows.map((p: Row) => ({
+        ...decryptPassenger({
+          type: p.type as OrderPassenger["type"],
+          firstName: String(p.first_name), lastName: String(p.last_name),
+          dateOfBirth: String(p.date_of_birth),
+        }),
+        associatedAdultIndex: p.associated_adult_index === null ||
+            p.associated_adult_index === undefined
+          ? null : Number(p.associated_adult_index),
       })),
       contact: decryptContact(r.contact as OrderContact),
       offer,
@@ -773,9 +778,10 @@ export class PgStore implements Store {
         // OTA-028: PII is encrypted before it touches the database.
         const enc = encryptPassenger(p);
         await client.query(
-          `INSERT INTO order_passengers (order_id, type, first_name, last_name, date_of_birth)
-           VALUES ($1,$2,$3,$4,$5)`,
-          [input.orderId, p.type, enc.firstName, enc.lastName, enc.dateOfBirth],
+          `INSERT INTO order_passengers (order_id, type, first_name, last_name, date_of_birth, associated_adult_index)
+           VALUES ($1,$2,$3,$4,$5,$6)`,
+          [input.orderId, p.type, enc.firstName, enc.lastName, enc.dateOfBirth,
+           p.associatedAdultIndex ?? null],
         );
       }
       await client.query(

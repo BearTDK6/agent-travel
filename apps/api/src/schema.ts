@@ -149,6 +149,9 @@ CREATE TABLE IF NOT EXISTS order_passengers (
   last_name TEXT NOT NULL,
   date_of_birth TEXT NOT NULL
 );
+-- OTA-033: infant -> associated adult (index in the order's passenger
+-- list); NULL for ADT/CHD and pre-OTA-033 rows.
+ALTER TABLE order_passengers ADD COLUMN IF NOT EXISTS associated_adult_index INTEGER;
 -- Agreed API<->worker shape (dev3 owns apps/worker): worker polls
 -- status='PENDING', marks DISPATCHING before calling the provider, and
 -- UPDATEs orders.status/hold_code/hold_until. UNIQUE(order_id) enforces

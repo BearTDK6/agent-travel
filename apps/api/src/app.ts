@@ -105,6 +105,15 @@ function validDateString(v: unknown): v is string {
 function todayInVietnam(): string {
   return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Ho_Chi_Minh" }).format(new Date());
 }
+/** OTA-033 (TC-13): whole years of age on a YYYY-MM-DD date. Turning
+ *  2/12 exactly on departure day counts as the older band. */
+function ageOn(dateOfBirth: string, onDate: string): number {
+  const [by, bm, bd] = dateOfBirth.split("-").map(Number);
+  const [oy, om, od] = onDate.split("-").map(Number);
+  let age = oy - by;
+  if (om < bm || (om === bm && od < bd)) age -= 1;
+  return age;
+}
 
 /** OTA-018: a search whose cache expired must not be read or quoted.
  *  Wrong session still 404s first (store.getSearch), so this only fires
@@ -448,7 +457,13 @@ export function createApp(
     if (!Array.isArray(body.passengers)) return badRequest(res, "Thiếu danh sách hành khách.");
     const passengers = body.passengers.map((p) => (isRecord(p) ? p : {}));
     const counts = { ADT: 0, CHD: 0, INF: 0 } as Record<string, number>;
-    for (const p of passengers) {
+    // OTA-033 (TC-13/TC-14): the server re-checks what the form checked
+    // — age band at the selected leg's departure date and the infant
+    // -> adult link — so a tampered client cannot book an infant fare
+    // for a 5-year-old or attach two infants to one adult.
+    const departureDate = quote.offer.departureAt.slice(0, 10);
+    const linkedAdults = new Set<number>();
+    for (const [i, p] of passengers.entries()) {
       if (p.type !== "ADT" && p.type !== "CHD" && p.type !== "INF") {
         return badRequest(res, "Loại hành khách phải là ADT/CHD/INF.");
       }
@@ -456,6 +471,24 @@ export function createApp(
           typeof p.lastName !== "string" || !p.lastName.trim() ||
           !validDateString(p.dateOfBirth) || p.dateOfBirth >= todayInVietnam()) {
         return badRequest(res, "Thông tin hành khách không hợp lệ (họ tên, ngày sinh).");
+      }
+      const age = ageOn(p.dateOfBirth, departureDate);
+      if ((p.type === "ADT" && age < 12) ||
+          (p.type === "CHD" && (age < 2 || age >= 12)) ||
+          (p.type === "INF" && age >= 2)) {
+        return badRequest(res,
+          `Ngày sinh của hành khách ${i + 1} không khớp loại khách tại ngày bay.`);
+      }
+      if (p.type === "INF") {
+        const a = p.associatedAdultIndex;
+        if (typeof a !== "number" || !Number.isInteger(a) ||
+            passengers[a]?.type !== "ADT" || linkedAdults.has(a)) {
+          return badRequest(res,
+            `Em bé (hành khách ${i + 1}) phải liên kết với một người lớn riêng trong cùng đơn.`);
+        }
+        linkedAdults.add(a);
+      } else if (p.associatedAdultIndex !== undefined && p.associatedAdultIndex !== null) {
+        return badRequest(res, "Chỉ em bé mới liên kết người lớn đi cùng.");
       }
       counts[p.type as string] += 1;
     }
@@ -507,6 +540,7 @@ export function createApp(
         firstName: String(p.firstName).trim(),
         lastName: String(p.lastName).trim(),
         dateOfBirth: String(p.dateOfBirth),
+        associatedAdultIndex: p.type === "INF" ? Number(p.associatedAdultIndex) : null,
       })),
       contact: {
         name: contact.name.trim(),

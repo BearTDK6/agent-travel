@@ -7,9 +7,10 @@ import {
   formatDuration, formatTime, formatVnd,
 } from "./format.js";
 import {
-  CABIN_LABELS, CABIN_OPTIONS, TIME_BUCKETS, ageWarning,
-  comparePackages, filterAndSortOffers, passengerTypeList, resultsEmptyState, totalPassengers, validateSearchCriteria,
-  type SortMode, type TimeBucket,
+  CABIN_LABELS, CABIN_OPTIONS, TIME_BUCKETS,
+  comparePackages, displayName, filterAndSortOffers, firstErrorField, passengerTypeList,
+  resultsEmptyState, totalPassengers, validatePassengerForm, validateSearchCriteria,
+  type FieldErrors, type SortMode, type TimeBucket,
 } from "./logic.js";
 import type {
   Airport, CabinClass, FarePackage, Offer, Order, PassengerCounts, PassengerInput,
@@ -64,6 +65,11 @@ export default function App() {
   const [quoteBusy, setQuoteBusy] = useState<string | null>(null);
   const [priceChange, setPriceChange] = useState<Quote | null>(null);
   const [orderId, setOrderId] = useState<string | null>(() => orderIdFromHash());
+  // OTA-033 (TC-14): the passenger/contact draft lives here, not in
+  // CheckoutScreen, so going back to pick another flight/package and
+  // returning in the same open session does not lose the form. Memory
+  // only — never localStorage (passenger PII stays off disk).
+  const [checkoutDraft, setCheckoutDraft] = useState<CheckoutDraft | null>(null);
 
   useEffect(() => {
     void (async () => {
@@ -90,7 +96,7 @@ export default function App() {
 
   const resetToSearch = useCallback(() => {
     window.location.hash = "";
-    setOrderId(null); setResult(null); setSelected(null); setQuote(null);
+    setOrderId(null); setResult(null); setSelected(null); setQuote(null); setCheckoutDraft(null);
     setScreen("search"); window.scrollTo({ top: 0 });
   }, []);
 
@@ -182,6 +188,7 @@ export default function App() {
         {screen === "checkout" && quote && selected && (
           <CheckoutScreen config={config} quote={quote} offer={selected.offer} pkg={selected.pkg}
             counts={counts} departureDate={departureDate}
+            draft={checkoutDraft} onDraftChange={setCheckoutDraft}
             onBack={() => setScreen("results")} onHeld={goOrder} />
         )}
         {screen === "order" && orderId && (
@@ -633,44 +640,85 @@ function ResultsScreen(p: {
 
 /* ---------------- Hành khách / giữ chỗ ---------------- */
 
+interface CheckoutDraft {
+  passengers: PassengerInput[];
+  contact: { name: string; email: string; phone: string };
+  namesConfirmed: boolean;
+  accepted: boolean;
+}
+const FIELD_ID: Record<string, string> = {
+  "contact.name": "c-name", "contact.email": "c-email", "contact.phone": "c-phone",
+  namesConfirmed: "names-confirmed", acceptedTerms: "terms-accepted",
+};
+function fieldId(key: string): string {
+  const m = /^p(\d+)\.(lastName|firstName|dateOfBirth|associatedAdult)$/.exec(key);
+  if (m) return ({ lastName: `ln-${m[1]}`, firstName: `fn-${m[1]}`,
+    dateOfBirth: `dob-${m[1]}`, associatedAdult: `assoc-${m[1]}` } as Record<string, string>)[m[2]];
+  return FIELD_ID[key] ?? key;
+}
+function FieldError({ id, message }: { id: string; message?: string }) {
+  if (!message) return null;
+  return <p className="field-error" id={id} role="alert">{message}</p>;
+}
+
 function CheckoutScreen(p: {
   config: SystemConfig; quote: Quote; offer: Offer; pkg: FarePackage;
   counts: PassengerCounts; departureDate: string;
+  draft: CheckoutDraft | null; onDraftChange: (d: CheckoutDraft) => void;
   onBack: () => void; onHeld: (orderId: string) => void;
 }) {
   const types = useMemo(() => passengerTypeList(p.counts), [p.counts]);
+  // OTA-033: restore the draft when the passenger mix is unchanged;
+  // a different mix starts fresh rather than misaligning people.
+  const restored = p.draft && p.draft.passengers.length === types.length &&
+    p.draft.passengers.every((x, i) => x.type === types[i]) ? p.draft : null;
   const [passengers, setPassengers] = useState<PassengerInput[]>(
-    () => types.map((type) => ({ type, firstName: "", lastName: "", dateOfBirth: "" })));
-  const [contact, setContact] = useState({ name: "", email: "", phone: "" });
-  const [accepted, setAccepted] = useState(false);
-  const [errors, setErrors] = useState<string[]>([]);
+    () => restored?.passengers ?? types.map((type) => ({
+      type, firstName: "", lastName: "", dateOfBirth: "",
+      associatedAdultIndex: type === "INF" ? null : undefined,
+    })));
+  const [contact, setContact] = useState(restored?.contact ?? { name: "", email: "", phone: "" });
+  const [namesConfirmed, setNamesConfirmed] = useState(restored?.namesConfirmed ?? false);
+  const [accepted, setAccepted] = useState(restored?.accepted ?? false);
+  const [errors, setErrors] = useState<FieldErrors>({});
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const orderKey = useRef(newIdempotencyKey());
   const bookKey = useRef(newIdempotencyKey());
   const createdOrderId = useRef<string | null>(null);
+  const { onDraftChange } = p;
+  useEffect(() => {
+    onDraftChange({ passengers, contact, namesConfirmed, accepted });
+  }, [passengers, contact, namesConfirmed, accepted, onDraftChange]);
 
+  function clearError(key: string) {
+    setErrors((prev) => {
+      if (!prev[key]) return prev;
+      const next = { ...prev }; delete next[key]; return next;
+    });
+  }
   function setPassenger(i: number, patch: Partial<PassengerInput>) {
     setPassengers((prev) => prev.map((x, idx) => (idx === i ? { ...x, ...patch } : x)));
-  }
-  function validate(): string[] {
-    const errs: string[] = [];
-    passengers.forEach((x, i) => {
-      const who = `Hành khách ${i + 1} (${PASSENGER_LABEL[x.type]})`;
-      if (!x.lastName.trim() || !x.firstName.trim()) errs.push(`${who}: vui lòng nhập đầy đủ họ và tên.`);
-      if (!x.dateOfBirth) errs.push(`${who}: vui lòng nhập ngày sinh.`);
-      else if (x.dateOfBirth >= dateInputValue(0)) errs.push(`${who}: ngày sinh phải ở quá khứ.`);
-    });
-    if (!contact.name.trim()) errs.push("Vui lòng nhập tên người liên hệ.");
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contact.email.trim())) errs.push("Email liên hệ chưa đúng định dạng.");
-    if (!/^\+?\d{9,12}$/.test(contact.phone.replace(/[\s.]/g, ""))) errs.push("Số điện thoại liên hệ chưa đúng (9–12 chữ số).");
-    if (!accepted) errs.push("Vui lòng tick chấp thuận điều khoản và điều kiện vé.");
-    return errs;
+    Object.keys(patch).forEach((k) =>
+      clearError(`p${i}.${k === "associatedAdultIndex" ? "associatedAdult" : k}`));
+    // Editing a name invalidates the earlier display-name confirmation.
+    if (patch.firstName !== undefined || patch.lastName !== undefined) setNamesConfirmed(false);
   }
   async function hold() {
     if (submitting) return;
-    const errs = validate();
-    setErrors(errs);
-    if (errs.length) { window.scrollTo({ top: 0 }); return; }
+    // OTA-033 (TC-13): age is judged at the selected leg's departure
+    // date, errors point at the exact field and focus the first one.
+    const errs = validatePassengerForm({
+      passengers, contact,
+      departureDate: p.offer.departureAt.slice(0, 10),
+      namesConfirmed, acceptedTerms: accepted, today: dateInputValue(0),
+    });
+    setErrors(errs); setSubmitError(null);
+    if (Object.keys(errs).length) {
+      const first = firstErrorField(errs, passengers.length);
+      if (first) document.getElementById(fieldId(first))?.focus();
+      return;
+    }
     setSubmitting(true);
     try {
       let orderId = createdOrderId.current;
@@ -680,7 +728,10 @@ function CheckoutScreen(p: {
           // OTA-019: send back the total shown on this screen so the
           // server can block the order if the price moved meanwhile.
           expectedTotalPriceVnd: p.quote.totalPriceVnd,
-          passengers: passengers.map((x) => ({ ...x, firstName: x.firstName.trim(), lastName: x.lastName.trim() })),
+          passengers: passengers.map((x) => ({
+            ...x, firstName: x.firstName.trim(), lastName: x.lastName.trim(),
+            associatedAdultIndex: x.type === "INF" ? x.associatedAdultIndex ?? null : null,
+          })),
           contact: { name: contact.name.trim(), email: contact.email.trim(), phone: contact.phone.trim() },
           acceptedTerms: true,
         }, orderKey.current);
@@ -691,27 +742,31 @@ function CheckoutScreen(p: {
       catch { /* mất phản hồi khi book: sang màn đơn theo dõi trạng thái, không gửi lại */ }
       p.onHeld(orderId);
     } catch (e) {
-      setErrors([e instanceof Error ? e.message : "Không tạo được đơn giữ chỗ. Vui lòng thử lại."]);
+      setSubmitError(e instanceof Error ? e.message : "Không tạo được đơn giữ chỗ. Vui lòng thử lại.");
       setSubmitting(false);
     }
   }
 
+  const adultIndexes = passengers.map((x, i) => (x.type === "ADT" ? i : -1)).filter((i) => i >= 0);
   const typeCounters: Record<PassengerType, number> = { ADT: 0, CHD: 0, INF: 0 };
+  const labelOf = (i: number) => {
+    const counters: Record<PassengerType, number> = { ADT: 0, CHD: 0, INF: 0 };
+    for (let j = 0; j <= i; j++) counters[passengers[j].type] += 1;
+    const x = passengers[i];
+    const name = displayName(x.lastName, x.firstName);
+    return `${PASSENGER_LABEL[x.type]} ${counters[x.type]}${name ? ` — ${name}` : ""}`;
+  };
   return (
     <section className="checkout-grid">
       <div>
         <div className="card">
           <h2>Thông tin hành khách</h2>
-          <p className="muted">Nhập họ tên đúng như giấy tờ tùy thân (không dấu nếu giấy tờ ghi không dấu).</p>
-          {errors.length > 0 && (
-            <div className="alert error" role="alert">
-              <strong>Vui lòng kiểm tra lại:</strong>
-              <ul>{errors.map((e) => <li key={e}>{e}</li>)}</ul>
-            </div>
-          )}
+          <p className="muted">Nhập họ tên đúng như giấy tờ tùy thân (không dấu nếu giấy tờ ghi không dấu).
+            Tuổi được kiểm tra tại ngày bay {formatDateVi(`${p.offer.departureAt.slice(0, 10)}T00:00:00`)}.</p>
+          {submitError && <p className="alert error" role="alert">{submitError}</p>}
           {passengers.map((x, i) => {
             typeCounters[x.type] += 1;
-            const warning = x.dateOfBirth ? ageWarning(x.type, x.dateOfBirth, p.departureDate) : null;
+            const shown = displayName(x.lastName, x.firstName);
             return (
               <fieldset key={i} className="passenger-form">
                 <legend>Hành khách {i + 1} — {PASSENGER_LABEL[x.type]} {typeCounters[x.type]}</legend>
@@ -719,23 +774,59 @@ function CheckoutScreen(p: {
                   <div className="field">
                     <label htmlFor={`ln-${i}`}>Họ</label>
                     <input id={`ln-${i}`} value={x.lastName} autoComplete="family-name"
+                      aria-invalid={!!errors[`p${i}.lastName`]}
+                      aria-describedby={errors[`p${i}.lastName`] ? `err-p${i}-lastName` : undefined}
                       onChange={(e) => setPassenger(i, { lastName: e.target.value })} placeholder="Ví dụ: NGUYEN" />
+                    <FieldError id={`err-p${i}-lastName`} message={errors[`p${i}.lastName`]} />
                   </div>
                   <div className="field">
                     <label htmlFor={`fn-${i}`}>Tên đệm và tên</label>
                     <input id={`fn-${i}`} value={x.firstName} autoComplete="given-name"
+                      aria-invalid={!!errors[`p${i}.firstName`]}
+                      aria-describedby={errors[`p${i}.firstName`] ? `err-p${i}-firstName` : undefined}
                       onChange={(e) => setPassenger(i, { firstName: e.target.value })} placeholder="Ví dụ: VAN A" />
+                    <FieldError id={`err-p${i}-firstName`} message={errors[`p${i}.firstName`]} />
                   </div>
                   <div className="field">
                     <label htmlFor={`dob-${i}`}>Ngày sinh</label>
                     <input id={`dob-${i}`} type="date" max={dateInputValue(-1)} value={x.dateOfBirth}
+                      aria-invalid={!!errors[`p${i}.dateOfBirth`]}
+                      aria-describedby={errors[`p${i}.dateOfBirth`] ? `err-p${i}-dateOfBirth` : undefined}
                       onChange={(e) => setPassenger(i, { dateOfBirth: e.target.value })} />
+                    <FieldError id={`err-p${i}-dateOfBirth`} message={errors[`p${i}.dateOfBirth`]} />
                   </div>
+                  {x.type === "INF" && (
+                    <div className="field">
+                      <label htmlFor={`assoc-${i}`}>Người lớn đi cùng em bé</label>
+                      <select id={`assoc-${i}`}
+                        value={x.associatedAdultIndex === null || x.associatedAdultIndex === undefined
+                          ? "" : String(x.associatedAdultIndex)}
+                        aria-invalid={!!errors[`p${i}.associatedAdult`]}
+                        aria-describedby={errors[`p${i}.associatedAdult`] ? `err-p${i}-associatedAdult` : undefined}
+                        onChange={(e) => setPassenger(i, {
+                          associatedAdultIndex: e.target.value === "" ? null : Number(e.target.value),
+                        })}>
+                        <option value="">— Chọn người lớn —</option>
+                        {adultIndexes.map((a) => (
+                          <option key={a} value={a}>{labelOf(a)}</option>
+                        ))}
+                      </select>
+                      <FieldError id={`err-p${i}-associatedAdult`} message={errors[`p${i}.associatedAdult`]} />
+                    </div>
+                  )}
                 </div>
-                {warning && <p className="alert warn">{warning}</p>}
+                {shown && <p className="muted">Tên hiển thị trên vé: <strong>{shown}</strong></p>}
               </fieldset>
             );
           })}
+          <label className="terms">
+            <input id="names-confirmed" type="checkbox" checked={namesConfirmed}
+              aria-invalid={!!errors.namesConfirmed}
+              aria-describedby={errors.namesConfirmed ? "err-namesConfirmed" : undefined}
+              onChange={(e) => { setNamesConfirmed(e.target.checked); clearError("namesConfirmed"); }} />
+            <span>Tôi xác nhận tên hiển thị của từng hành khách ở trên là đúng như giấy tờ tùy thân.</span>
+          </label>
+          <FieldError id="err-namesConfirmed" message={errors.namesConfirmed} />
         </div>
         <div className="card">
           <h2>Thông tin liên hệ</h2>
@@ -743,17 +834,28 @@ function CheckoutScreen(p: {
             <div className="field">
               <label htmlFor="c-name">Họ tên người liên hệ</label>
               <input id="c-name" value={contact.name} autoComplete="name"
-                onChange={(e) => setContact({ ...contact, name: e.target.value })} />
+                aria-invalid={!!errors["contact.name"]}
+                aria-describedby={errors["contact.name"] ? "err-contact-name" : undefined}
+                onChange={(e) => { setContact({ ...contact, name: e.target.value }); clearError("contact.name"); }} />
+              <FieldError id="err-contact-name" message={errors["contact.name"]} />
             </div>
             <div className="field">
               <label htmlFor="c-email">Email nhận thông tin đơn</label>
               <input id="c-email" type="email" value={contact.email} autoComplete="email"
-                onChange={(e) => setContact({ ...contact, email: e.target.value })} placeholder="ban@congty.vn" />
+                aria-invalid={!!errors["contact.email"]}
+                aria-describedby={errors["contact.email"] ? "err-contact-email" : undefined}
+                onChange={(e) => { setContact({ ...contact, email: e.target.value }); clearError("contact.email"); }}
+                placeholder="ban@congty.vn" />
+              <FieldError id="err-contact-email" message={errors["contact.email"]} />
             </div>
             <div className="field">
               <label htmlFor="c-phone">Số điện thoại</label>
               <input id="c-phone" type="tel" value={contact.phone} autoComplete="tel"
-                onChange={(e) => setContact({ ...contact, phone: e.target.value })} placeholder="09xxxxxxxx" />
+                aria-invalid={!!errors["contact.phone"]}
+                aria-describedby={errors["contact.phone"] ? "err-contact-phone" : undefined}
+                onChange={(e) => { setContact({ ...contact, phone: e.target.value }); clearError("contact.phone"); }}
+                placeholder="09xxxxxxxx" />
+              <FieldError id="err-contact-phone" message={errors["contact.phone"]} />
             </div>
           </div>
         </div>
@@ -784,10 +886,14 @@ function CheckoutScreen(p: {
         </p>
         <p className="muted">Báo giá giữ tới {formatDateTimeVi(p.quote.expiresAt)}.</p>
         <label className="terms">
-          <input type="checkbox" checked={accepted} onChange={(e) => setAccepted(e.target.checked)} />
+          <input id="terms-accepted" type="checkbox" checked={accepted}
+            aria-invalid={!!errors.acceptedTerms}
+            aria-describedby={errors.acceptedTerms ? "err-acceptedTerms" : undefined}
+            onChange={(e) => { setAccepted(e.target.checked); clearError("acceptedTerms"); }} />
           <span>Tôi đã đọc và chấp thuận điều khoản đặt vé (phiên bản {p.config.termsVersion}) cùng điều kiện của gói cước đã chọn.
             Đây là bản demo dữ liệu giả lập, không phát sinh đặt vé thật.</span>
         </label>
+        <FieldError id="err-acceptedTerms" message={errors.acceptedTerms} />
         <button type="button" className="btn primary big" disabled={submitting} onClick={hold}>
           {submitting ? "Đang gửi yêu cầu giữ chỗ…" : "Giữ chỗ ngay"}
         </button>
@@ -922,7 +1028,11 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
           <ul>
             {order.passengers.map((x, i) => (
               <li key={i}>{x.lastName} {x.firstName} — {PASSENGER_LABEL[x.type] ?? x.type}
-                {x.dateOfBirth ? ` · sinh ${formatDateVi(`${x.dateOfBirth}T00:00:00`)}` : ""}</li>
+                {x.dateOfBirth ? ` · sinh ${formatDateVi(`${x.dateOfBirth}T00:00:00`)}` : ""}
+                {x.type === "INF" && x.associatedAdultIndex !== null && x.associatedAdultIndex !== undefined &&
+                  order.passengers?.[x.associatedAdultIndex]
+                  ? ` · đi cùng ${order.passengers[x.associatedAdultIndex].lastName} ${order.passengers[x.associatedAdultIndex].firstName}`
+                  : ""}</li>
             ))}
           </ul>
         </>

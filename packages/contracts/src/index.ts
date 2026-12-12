@@ -201,6 +201,10 @@ export interface OrderPassenger {
   firstName: string;
   lastName: string;
   dateOfBirth: string;
+  /** OTA-033: infants only — index of the associated adult in the
+   *  order's passenger list (each adult carries at most one infant).
+   *  Null for ADT/CHD and for orders created before OTA-033. */
+  associatedAdultIndex?: number | null;
 }
 export interface OrderContact { name: string; email: string; phone: string }
 export interface Order {

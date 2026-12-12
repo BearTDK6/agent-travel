@@ -83,7 +83,7 @@ const orderBody = (quoteId: string) => ({
     { type: "ADT", firstName: "Van A", lastName: "Nguyen", dateOfBirth: "1990-01-01" },
     { type: "ADT", firstName: "Thi B", lastName: "Tran", dateOfBirth: "1992-02-02" },
     { type: "CHD", firstName: "Van C", lastName: "Nguyen", dateOfBirth: "2018-03-03" },
-    { type: "INF", firstName: "Thi D", lastName: "Nguyen", dateOfBirth: "2025-04-04" },
+    { type: "INF", firstName: "Thi D", lastName: "Nguyen", dateOfBirth: "2025-04-04", associatedAdultIndex: 0 },
   ],
   contact: { name: "Nguyen Van A", email: "a@example.com", phone: "0901234567" },
   acceptedTerms: true,

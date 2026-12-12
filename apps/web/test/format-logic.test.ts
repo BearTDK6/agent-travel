@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { dateInputValue, dayOffset, formatDateVi, formatDuration, formatVnd } from "../src/format.js";
 import {
-  CABIN_LABELS, MAX_PASSENGERS, ageWarning, bucketOf, comparePackages, filterAndSortOffers,
-  isValidPair, pairAfterOutboundChange, pairTotalVnd, passengerTypeList, resultsEmptyState,
-  validatePair, validateSearchCriteria,
+  CABIN_LABELS, MAX_PASSENGERS, ageWarning, bucketOf, comparePackages, displayName,
+  filterAndSortOffers, firstErrorField, isValidPair, pairAfterOutboundChange, pairTotalVnd,
+  passengerTypeList, resultsEmptyState, validatePair, validatePassengerForm,
+  validateSearchCriteria,
   type PairSelection, type SelectedLeg,
 } from "../src/logic.js";
 import type { Offer } from "../src/types.js";
@@ -262,5 +263,59 @@ describe("passengers", () => {
     expect(ageWarning("ADT", "1990-01-01", "2026-12-17")).toBeNull();
     expect(ageWarning("CHD", "1990-01-01", "2026-12-17")).not.toBeNull();
     expect(ageWarning("INF", "2026-06-01", "2026-12-17")).toBeNull();
+  });
+});
+
+describe("OTA-033 passenger form (TC-13/TC-14)", () => {
+  const base = {
+    passengers: [
+      { type: "ADT" as const, firstName: "Văn A", lastName: "Nguyễn", dateOfBirth: "1990-01-01" },
+      { type: "ADT" as const, firstName: "Thi B", lastName: "Tran", dateOfBirth: "1992-02-02" },
+      { type: "CHD" as const, firstName: "Van C", lastName: "Nguyen", dateOfBirth: "2018-03-03" },
+      { type: "INF" as const, firstName: "Thi D", lastName: "Nguyen", dateOfBirth: "2025-06-01", associatedAdultIndex: 0 },
+    ],
+    contact: { name: "Nguyen Van A", email: "a@example.com", phone: "0901234567" },
+    departureDate: "2026-12-20", namesConfirmed: true, acceptedTerms: true, today: "2026-12-12",
+  };
+  it("valid form passes; display name strips diacritics, family first", () => {
+    expect(validatePassengerForm(base)).toEqual({});
+    expect(displayName("Nguyễn", "Văn A")).toBe("NGUYEN VAN A");
+    expect(displayName("Đặng", "Thu  Hằng")).toBe("DANG THU HANG");
+  });
+  it("errors point at the exact field, first in visual order", () => {
+    const errs = validatePassengerForm({ ...base,
+      passengers: base.passengers.map((x, i) => i === 2 ? { ...x, lastName: "", dateOfBirth: "" } : x),
+      contact: { ...base.contact, email: "sai" }, namesConfirmed: false });
+    expect(Object.keys(errs).sort()).toEqual(
+      ["contact.email", "namesConfirmed", "p2.dateOfBirth", "p2.lastName"]);
+    expect(firstErrorField(errs, 4)).toBe("p2.lastName");
+  });
+  it("age band is judged at departure, birthday boundary counts older", () => {
+    const withDob = (i: number, dob: string) => validatePassengerForm({ ...base,
+      passengers: base.passengers.map((x, j) => j === i ? { ...x, dateOfBirth: dob } : x) });
+    // INF turning 2 on departure day -> no longer an infant.
+    expect(withDob(3, "2024-12-20")["p3.dateOfBirth"]).toBeTruthy();
+    expect(withDob(3, "2024-12-21")["p3.dateOfBirth"]).toBeUndefined();
+    // CHD turning 12 on departure day -> adult band; turning 2 -> child.
+    expect(withDob(2, "2014-12-20")["p2.dateOfBirth"]).toBeTruthy();
+    expect(withDob(2, "2024-12-20")["p2.dateOfBirth"]).toBeUndefined();
+    // ADT under 12 at departure is blocked, not just warned.
+    expect(withDob(0, "2015-01-01")["p0.dateOfBirth"]).toBeTruthy();
+    // Nonexistent / future dates are field errors too.
+    expect(withDob(0, "1990-02-30")["p0.dateOfBirth"]).toBeTruthy();
+    expect(withDob(0, "2026-12-12")["p0.dateOfBirth"]).toBeTruthy();
+  });
+  it("infant must link to one distinct adult", () => {
+    const link = (v: number | null) => validatePassengerForm({ ...base,
+      passengers: base.passengers.map((x, j) => j === 3 ? { ...x, associatedAdultIndex: v } : x) });
+    expect(link(null)["p3.associatedAdult"]).toBeTruthy();
+    expect(link(2)["p3.associatedAdult"]).toBeTruthy(); // CHD, not an adult
+    expect(link(1)).toEqual({});
+    const twoInfants = validatePassengerForm({ ...base, passengers: [
+      ...base.passengers,
+      { type: "INF" as const, firstName: "Van E", lastName: "Nguyen",
+        dateOfBirth: "2025-07-01", associatedAdultIndex: 0 },
+    ] });
+    expect(twoInfants["p4.associatedAdult"]).toBeTruthy();
   });
 });
