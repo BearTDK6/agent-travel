@@ -137,3 +137,78 @@ describe("#110 session cookie over HTTP", () => {
     }
   });
 });
+
+describe("OTA-007 origin control + session lifecycle (#8)", () => {
+  let server: Server;
+  let base: string;
+  let cookie: string;
+  let csrf: string;
+  beforeAll(async () => {
+    server = createApp(new InMemoryStore()).listen(0);
+    const address = server.address();
+    if (typeof address !== "object" || address === null) throw new Error("no address");
+    base = `http://127.0.0.1:${address.port}`;
+    const res = await fetch(`${base}/api/v1/session`);
+    cookie = (res.headers.get("set-cookie") ?? "").split(";")[0];
+    csrf = (await res.json()).csrfToken;
+    // Cookie contract: signed, HttpOnly, SameSite=Lax, 30 days, no
+    // Secure on plain HTTP (demo), token response never cached.
+    const setCookie = res.headers.get("set-cookie") ?? "";
+    expect(setCookie).toContain("HttpOnly");
+    expect(setCookie).toContain("SameSite=Lax");
+    expect(setCookie).toContain(`Max-Age=${30 * 24 * 3600}`);
+    expect(setCookie).not.toContain("Secure");
+    expect(res.headers.get("cache-control")).toBe("no-store");
+  });
+  afterAll(() => server.close());
+
+  // Empty body: past the CSRF/origin gate the handler answers 400,
+  // blocked at the gate it answers 403 CSRF_FAILED.
+  const post = (headers: Record<string, string>) =>
+    fetch(`${base}/api/v1/flight-searches`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...headers },
+      body: "{}",
+    });
+
+  it("missing/wrong CSRF token and wrong session are rejected", async () => {
+    expect((await post({ cookie })).status).toBe(403);
+    expect((await post({ cookie, "x-csrf-token": "wrong" })).status).toBe(403);
+    expect((await post({ "x-csrf-token": csrf })).status).toBe(403);
+    const other = await fetch(`${base}/api/v1/session`);
+    const otherCookie = (other.headers.get("set-cookie") ?? "").split(";")[0];
+    // Another session's cookie with this session's token.
+    expect((await post({ cookie: otherCookie, "x-csrf-token": csrf })).status).toBe(403);
+    expect((await post({ cookie, "x-csrf-token": csrf })).status).toBe(400);
+  });
+
+  it("cross-origin POST is rejected even with a valid token", async () => {
+    const ok = { cookie, "x-csrf-token": csrf };
+    expect((await post({ ...ok, origin: "https://evil.example" })).status).toBe(403);
+    expect((await post({ ...ok, origin: "null" })).status).toBe(403);
+    expect((await post({ ...ok, origin: "not a url" })).status).toBe(403);
+    expect((await post({ ...ok, "sec-fetch-site": "cross-site" })).status).toBe(403);
+    // Same host (any port: nginx forwards Host without the public
+    // port) and no-Origin non-browser clients still pass the gate.
+    expect((await post({ ...ok, origin: "http://127.0.0.1:3000" })).status).toBe(400);
+    expect((await post({ ...ok, "sec-fetch-site": "same-origin" })).status).toBe(400);
+  });
+
+  it("duplicate differing ota_session cookies are never adopted", async () => {
+    const other = await fetch(`${base}/api/v1/session`);
+    const otherCookie = (other.headers.get("set-cookie") ?? "").split(";")[0];
+    const tossed = `${otherCookie}; ${cookie}`;
+    expect((await post({ cookie: tossed, "x-csrf-token": csrf })).status).toBe(403);
+    const sess = await fetch(`${base}/api/v1/session`, { headers: { cookie: tossed } });
+    const body = await sess.json();
+    expect(sess.headers.get("set-cookie")).toContain(`ota_session=${body.sessionId}.`);
+    // The same value twice (some proxies) is unambiguous and works.
+    expect((await post({ cookie: `${cookie}; ${cookie}`, "x-csrf-token": csrf })).status).toBe(400);
+  });
+
+  it("production spelling variants still require SESSION_SECRET", () => {
+    for (const nodeEnv of ["Production", "PRODUCTION", " production "]) {
+      expect(() => sessionSecret({ NODE_ENV: nodeEnv })).toThrow(/SESSION_SECRET/);
+    }
+  });
+});

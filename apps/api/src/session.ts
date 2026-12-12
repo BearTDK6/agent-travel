@@ -22,7 +22,9 @@ const DEV_PLACEHOLDER = "dev-only-not-a-real-secret-change-me";
 export function sessionSecret(env: NodeJS.ProcessEnv = process.env): string {
   const secret = env.SESSION_SECRET?.trim();
   if (secret) return secret;
-  if (env.NODE_ENV === "production") {
+  // Trim + lowercase like provider-mode (QA #142): NODE_ENV=Production
+  // is still production and must not fall back to the placeholder.
+  if (env.NODE_ENV?.trim().toLowerCase() === "production") {
     throw new Error(
       "SESSION_SECRET is required when NODE_ENV=production (refusing to sign guest sessions/CSRF with the public dev placeholder)",
     );

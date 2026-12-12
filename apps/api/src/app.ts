@@ -142,8 +142,43 @@ const badRequest = (res: Response, message: string) => fail(res, 400, "VALIDATIO
  */
 function existingSessionId(req: Request): string | null {
   const cookie = req.headers.cookie ?? "";
-  const match = cookie.split(";").map((c) => c.trim()).find((c) => c.startsWith("ota_session="));
-  return verifiedSessionId(match?.slice("ota_session=".length));
+  const values = cookie.split(";").map((c) => c.trim())
+    .filter((c) => c.startsWith("ota_session="))
+    .map((c) => c.slice("ota_session=".length));
+  // OTA-007: two different ota_session values (cookie tossing from a
+  // sibling subdomain) is ambiguous — never adopt either one. POSTs
+  // get CSRF_FAILED and GET /session mints a fresh cookie instead of
+  // silently accepting a planted session (fixation).
+  if (new Set(values).size > 1) return null;
+  return verifiedSessionId(values[0]);
+}
+
+/**
+ * OTA-007 origin control, second layer behind the CSRF token for
+ * cookie-authenticated POSTs. Browsers always send Origin on POST:
+ * when present it must name this host, and Sec-Fetch-Site must not
+ * say cross-site. Requests without Origin (non-browser clients) pass
+ * this layer and still need the token. Hostnames are compared
+ * without the port because the web nginx forwards `Host $host`
+ * (port stripped) while Origin keeps the public port — the token
+ * remains the primary defence, this layer stops cross-site forms
+ * and same-site subdomain posts before any handler runs.
+ */
+function originAllowed(req: Request): boolean {
+  const fetchSite = req.header("sec-fetch-site")?.trim().toLowerCase();
+  if (fetchSite === "cross-site") return false;
+  const origin = req.header("origin");
+  if (origin === undefined) return true;
+  const host = req.header("host");
+  if (!host) return false;
+  try {
+    const url = new URL(origin);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return false;
+    const hostName = new URL(`http://${host}`).hostname.toLowerCase();
+    return url.hostname.toLowerCase() === hostName;
+  } catch {
+    return false; // "null" (sandboxed/opaque origin) or malformed
+  }
 }
 
 /**
@@ -762,7 +797,7 @@ export function createApp(
       return next();
     }
     const sessionId = existingSessionId(req);
-    if (!sessionId || !csrfTokenValid(sessionId, req.header("x-csrf-token"))) {
+    if (!originAllowed(req) || !sessionId || !csrfTokenValid(sessionId, req.header("x-csrf-token"))) {
       return fail(
         res, 403, "CSRF_FAILED",
         "Phiên làm việc đã thay đổi hoặc thiếu mã bảo vệ CSRF. Vui lòng tải lại phiên và thử lại.",
@@ -824,6 +859,9 @@ export function createApp(
   }));
 
   app.get("/api/v1/session", (req, res) => {
+    // The response carries the CSRF token: never cache it, even when
+    // the API is reached without the web nginx in front.
+    res.setHeader("Cache-Control", "no-store");
     const sessionId = sessionIdOf(req, res);
     res.json({ sessionId, csrfToken: csrfTokenFor(sessionId), serverTime: new Date().toISOString() });
   });
