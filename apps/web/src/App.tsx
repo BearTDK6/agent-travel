@@ -757,7 +757,7 @@ function PackageComparisonTable(p: {
                   {pkg && (
                     <button type="button" className="btn primary" disabled={!!p.quoteBusy}
                       onClick={() => p.onChoose(p.offer, pkg)}>
-                      {p.quoteBusy === pkg.packageId ? "Đang giữ giá…" : "Chọn gói này"}
+                      {p.quoteBusy === pkg.packageId ? "Đang tạo báo giá…" : "Chọn gói này"}
                     </button>
                   )}
                 </td>
@@ -968,7 +968,7 @@ function ResultsScreen(p: {
                   <small>tổng cho {total} khách</small>
                   <button type="button" className="btn primary" disabled={!!p.quoteBusy}
                     onClick={() => p.onChoose(offer, pkg)}>
-                    {p.quoteBusy === pkg.packageId ? "Đang giữ giá…" : "Chọn gói này"}
+                    {p.quoteBusy === pkg.packageId ? "Đang tạo báo giá…" : "Chọn gói này"}
                   </button>
                 </div>
               </div>
@@ -1373,7 +1373,7 @@ function CheckoutScreen(p: {
                     </div>
                   )}
                 </div>
-                {shown && <p className="muted">Tên hiển thị trên vé: <strong>{shown}</strong></p>}
+                {shown && <p className="muted">Tên hiển thị trên đơn: <strong>{shown}</strong></p>}
               </fieldset>
             );
           })}

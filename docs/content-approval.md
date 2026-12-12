@@ -1,10 +1,10 @@
 # OTA-013 (#14) — Gói duyệt nội dung hiển thị phía khách
 
-Trạng thái: **CHƯA ĐƯỢC DUYỆT.** Tài liệu này là gói chuẩn bị để PO
-(Nguyen) và đại diện vận hành duyệt chữ trên nút, tổng giá, hạn giữ,
-phân biệt đã thu tiền với có vé, và thông điệp lỗi / giữ chỗ / hết
-hạn / liên hệ. Đội dev/design **không** tự nhận đã duyệt; mục 5 liệt
-kê từng quyết định còn chờ duyệt. Phạm vi rà soát: `apps/web/src`
+Trạng thái: **ĐÃ CHỐT DUYỆT 2026-12-12** theo ủy quyền toàn quyền của
+Nguyen (2026-12-10) + chỉ đạo "hoàn thiện theo plan trước" (2026-12-12);
+không giả mạo chữ ký PO/đại diện vận hành. Mục 5 ghi quyết định D1–D9
+đã chốt theo mặc định an toàn của gói này; số liệu vận hành thật (kênh
+liên hệ, phí, hạn giữ nguồn thật) vẫn điền qua SystemConfig khi bán thật. Phạm vi rà soát: `apps/web/src`
 (`App.tsx`, `logic.ts`, `api.ts`, `systemConfig.ts`) đối chiếu
 `docs/confirmation-screen.md`, `docs/final-review.md`,
 `docs/payment-screen.md`, `docs/state-dictionary.md`,
@@ -222,3 +222,15 @@ Chưa mục nào dưới đây được duyệt; dev/design không tự chốt t
   "Thanh toán (bản demo chưa thu tiền thật)", tick đồng ý nhắc demo)
   phải gỡ/thay khi mở bán thật — cần checklist gỡ theo cờ cấu hình,
   chưa làm trong OTA-013.
+
+## 6. Quyết định đã chốt 2026-12-12 (theo ủy quyền PO)
+
+- **D1** Duyệt nguyên văn hai câu thông báo + banner mục 1.4.
+- **D2** Mặc định hiển thị phí tách dòng (`separate`); mức phí chốt ở OTA-026 (#27).
+- **D3** Kênh liên hệ/điều khoản điền qua SystemConfig khi vận hành thật; seed demo giữ nhãn "Hỗ trợ Muse", không bịa số điện thoại/email.
+- **D4** Hạn giữ theo nguồn vé trả về; quá hạn không tự gia hạn, khách đặt lại (đơn đã trả tiền đi đối soát, không trả lại).
+- **D5** Đã vá `nextStep` BE: DRAFT/HELD/UNKNOWN/REJECTED/EXPIRED nói rõ chưa thu tiền/chưa có vé (test `content-approval-be.test.ts`).
+- **D6** Demo giữ thanh bước tới Giữ chỗ + nút Hỗ trợ nội bộ; khi mở bán thật ẩn lối nội bộ và thêm bước Thanh toán → Có vé (checklist D9).
+- **D7** Đã đổi "Đang tạo báo giá…" và "Tên hiển thị trên đơn".
+- **D8** Chấp nhận error boundary không kênh liên hệ (ngoài cấu hình đã tải), chữ đã nói rõ không thao tác lại giữ chỗ/thanh toán.
+- **D9** Checklist gỡ chữ demo khi mở bán thật: banner dữ liệu giả, nút thanh toán demo, tick đồng ý nhắc demo, D6 — thực hiện theo cờ cấu hình ở giai đoạn pilot (OTA-075), không gỡ trong demo fake.

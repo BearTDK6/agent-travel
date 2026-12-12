@@ -301,15 +301,15 @@ export function orderPresentation(
   }
   switch (status) {
     case "DRAFT":
-      return { nextStep: "Đơn đã được lưu. Vui lòng xác nhận giữ chỗ để hoàn tất đặt vé.", actions: ["BOOK"] };
+      return { nextStep: "Đơn đã được lưu, chưa gửi yêu cầu giữ chỗ, chưa thu tiền và chưa có vé. Vui lòng xác nhận giữ chỗ để tiếp tục.", actions: ["BOOK"] };
     case "PENDING":
       return { nextStep: "Đang xử lý giữ chỗ, vui lòng chờ trong giây lát và không đặt lại.", actions: ["WAIT"] };
     case "HELD":
-      return { nextStep: "Đã giữ chỗ thành công. Vui lòng thanh toán trước hạn giữ chỗ để xuất vé.", actions: [] };
+      return { nextStep: "Đã giữ chỗ thành công — chưa thu tiền và chưa có vé. Vui lòng thanh toán trước hạn giữ chỗ để hãng xuất vé.", actions: [] };
     case "UNKNOWN":
-      return { nextStep: "Đang xác minh trạng thái giữ chỗ với hãng, vui lòng không đặt lại.", actions: ["WAIT"] };
+      return { nextStep: "Đang xác minh trạng thái giữ chỗ với hãng — chưa rõ đã giữ được chỗ hay chưa, chưa thu tiền và chưa có vé. Vui lòng không đặt lại và chưa thanh toán.", actions: ["WAIT"] };
     case "REJECTED":
-      return { nextStep: "Hãng đã từ chối giữ chỗ. Vui lòng chọn chuyến khác.", actions: ["SEARCH_AGAIN"] };
+      return { nextStep: "Hãng đã từ chối giữ chỗ; chưa có khoản thanh toán nào phát sinh và chưa có vé. Vui lòng chọn chuyến khác.", actions: ["SEARCH_AGAIN"] };
     case "SUPPORT_REVIEW":
       // OTA-032: reconcile by reference stayed inconclusive past the
       // attempt limit. The support channel itself comes from
@@ -333,7 +333,7 @@ export function orderPresentation(
       };
     case "EXPIRED":
       return {
-        nextStep: "Hạn giữ chỗ / khóa thanh toán đã hết. Vui lòng tìm chuyến và đặt lại nếu vẫn muốn đi.",
+        nextStep: "Hạn giữ chỗ / khóa thanh toán đã hết; chỗ không còn được giữ và đơn này chưa có vé. Nếu đã thanh toán, vui lòng không thanh toán lại — liên hệ kênh hỗ trợ kèm mã đơn để đối soát. Nếu chưa thanh toán, vui lòng tìm chuyến và đặt lại.",
         actions: ["SEARCH_AGAIN"],
       };
   }
