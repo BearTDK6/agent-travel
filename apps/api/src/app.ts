@@ -9,7 +9,7 @@
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import express, { type Express, type NextFunction, type Request, type Response } from "express";
 import type {
-  CabinClass, FlightQuote, Order, OrderLookupOrderView, PassengerCounts, Scenario,
+  CabinClass, FlightQuote, Order, OrderLookupOrderView, OrderStatus, PassengerCounts, Scenario,
 } from "@ota/contracts";
 import { fakeOffers, filterOffersByCriteria, orderPresentation, payloadHash, roundToThousand, searchAirports, searchAirlines, isValidAirportCode } from "./domain.js";
 import {
@@ -58,6 +58,14 @@ import {
   normalizeLookupContact,
   type OtpSender,
 } from "./order-lookup.js";
+import {
+  authenticateSupport,
+  hashSupportCode,
+  maskPassengerName,
+  maskPnr,
+  type SupportStaff,
+} from "./support.js";
+import type { SupportAuditAction } from "./store.js";
 
 const QUOTE_TTL_MS = 15 * 60_000;
 /** OTA-018: search-cache lifetime. A search older than this is stale:
@@ -216,6 +224,41 @@ function lookupOrderView(o: OrderRecord): OrderLookupOrderView {
   };
 }
 
+/** OTA-042: every order status support may filter by (contracts). */
+const ORDER_STATUSES: OrderStatus[] = [
+  "DRAFT", "PENDING", "HELD", "UNKNOWN", "REJECTED", "SUPPORT_REVIEW", "EXPIRED",
+];
+const SUPPORT_SEARCH_LIMIT = 50;
+const SUPPORT_NOTE_MAX_CHARS = 2000;
+
+/**
+ * OTA-042: what staff may see — masked PNR/contact/passenger names, no
+ * date of birth, and a fixed action list that NEVER contains "book":
+ * support can claim/note/sync/release a case, never re-book it.
+ */
+function supportOrderView(o: OrderRecord, assignee: string | null) {
+  return {
+    orderId: o.orderId,
+    orderCode: o.orderCode,
+    status: o.status,
+    route: { origin: o.offer.origin, destination: o.offer.destination },
+    departureDate: o.offer.departureAt ? o.offer.departureAt.slice(0, 10) : null,
+    totalPriceVnd: o.totalPriceVnd,
+    bookedTotalPriceVnd: o.bookedTotalPriceVnd,
+    holdUntil: o.holdUntil,
+    pnrMasked: maskPnr(o.pnr),
+    contactMasked: maskContact(o.contact),
+    passengers: o.passengers.map((p) => ({
+      type: p.type,
+      nameMasked: maskPassengerName(p.firstName, p.lastName),
+    })),
+    assignee,
+    createdAt: o.createdAt,
+    supportEscalatedAt: o.supportEscalatedAt,
+    actions: ["claim", "note", "sync", "release"],
+  };
+}
+
 export function createApp(
   store: Store = new InMemoryStore(),
   sampleSink: SampleSink = createSampleSink(),
@@ -249,6 +292,12 @@ export function createApp(
   // rejected here instead of silently minting a fresh session.
   app.use("/api/v1", (req, res, next) => {
     if (req.method !== "POST") return next();
+    // OTA-042: support routes authenticate with a bearer token, not the
+    // guest cookie, so CSRF (a cookie attack) does not apply to them.
+    // req.url here is mount-relative: "/support/...".
+    if (req.url === "/support" || req.url.startsWith("/support/") || req.url.startsWith("/support?")) {
+      return next();
+    }
     const sessionId = existingSessionId(req);
     if (!sessionId || !csrfTokenValid(sessionId, req.header("x-csrf-token"))) {
       return fail(
@@ -818,6 +867,193 @@ export function createApp(
       );
     }
     res.json(lookupOrderView(order));
+  }));
+
+  // OTA-042 (#43): support console backend (docs/support-console.md).
+  // Bearer-token staff auth (support.ts), exempt from guest CSRF above.
+  // Every read/write is audited; denied scope attempts (403) are audited
+  // as DENIED. There is intentionally NO book route here — support can
+  // never re-book an order; POST .../book falls through to the 404 below.
+  async function requireSupport(req: Request, res: Response): Promise<SupportStaff | null> {
+    const result = authenticateSupport(req.header("authorization"));
+    if (result.kind === "ok") return result.staff;
+    if (result.kind === "unconfigured") {
+      fail(
+        res, 503, "SUPPORT_NOT_CONFIGURED",
+        "Kênh hỗ trợ nội bộ chưa được cấu hình (thiếu SUPPORT_STAFF).",
+        "NONE", false,
+      );
+      return null;
+    }
+    // Config exists but the token is missing/wrong: audit the attempt
+    // (actor unknown, no order identified). Best effort — an audit
+    // failure must not turn a 401 into a 500.
+    try {
+      await store.supportAudit("unknown", "AUTH_DENIED", null, {
+        method: req.method, path: req.path,
+      });
+    } catch {
+      // best effort only
+    }
+    fail(
+      res, 401, "SUPPORT_UNAUTHORIZED",
+      "Thiếu hoặc sai mã xác thực nhân viên hỗ trợ.",
+      "NONE", false,
+    );
+    return null;
+  }
+  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  /** Run a scoped support write; a 403 is audited as DENIED first. */
+  async function supportWrite<T>(
+    staff: SupportStaff, attempted: SupportAuditAction, orderId: string,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    try {
+      return await fn();
+    } catch (e) {
+      if (e instanceof StoreError && e.status === 403) {
+        await store.supportAudit(staff.id, "DENIED", orderId, { attempted });
+      }
+      throw e;
+    }
+  }
+
+  app.get("/api/v1/support/orders", wrap(async (req, res) => {
+    const staff = await requireSupport(req, res);
+    if (!staff) return;
+    const allowed = ["code", "status", "assignee", "createdFrom", "createdTo"];
+    const present = Object.keys(req.query);
+    // Only the allowed criteria: anything else (email, phone, name...)
+    // is rejected so support search can never become a PII lookup.
+    if (present.some((k) => !allowed.includes(k))) {
+      return badRequest(res, "Tiêu chí tìm kiếm không được phép. Chỉ dùng code/status/assignee/createdFrom/createdTo.");
+    }
+    const criteria: Record<string, string> = {};
+    for (const key of allowed) {
+      const value = req.query[key];
+      if (value === undefined) continue;
+      if (typeof value !== "string") return badRequest(res, `Tiêu chí ${key} không hợp lệ.`);
+      if (value.trim()) criteria[key] = value.trim();
+    }
+    if (Object.keys(criteria).length === 0) {
+      return badRequest(res, "Cần ít nhất một tiêu chí tìm kiếm (code/status/assignee/createdFrom/createdTo).");
+    }
+    const code = criteria.code?.toUpperCase();
+    if (code !== undefined && code.length > 64) return badRequest(res, "Mã đơn/PNR quá dài.");
+    const status = criteria.status as OrderStatus | undefined;
+    if (status !== undefined && !ORDER_STATUSES.includes(status)) {
+      return badRequest(res, "Trạng thái đơn không hợp lệ.");
+    }
+    let assignee: string | undefined;
+    if (criteria.assignee !== undefined) {
+      if (criteria.assignee === "me") assignee = staff.id;
+      else if (criteria.assignee === "unassigned") assignee = "unassigned";
+      else return badRequest(res, "assignee chỉ nhận me hoặc unassigned.");
+    }
+    const parseBound = (value: string, endOfDay: boolean): string | null => {
+      if (validDateString(value)) {
+        return `${value}T${endOfDay ? "23:59:59.999" : "00:00:00.000"}Z`;
+      }
+      const parsed = new Date(value);
+      return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
+    };
+    const createdFrom = criteria.createdFrom ? parseBound(criteria.createdFrom, false) : undefined;
+    const createdTo = criteria.createdTo ? parseBound(criteria.createdTo, true) : undefined;
+    if (createdFrom === null || createdTo === null) {
+      return badRequest(res, "createdFrom/createdTo phải là ngày YYYY-MM-DD hoặc thời điểm ISO hợp lệ.");
+    }
+    if (createdFrom && createdTo && createdFrom > createdTo) {
+      return badRequest(res, "createdFrom không được sau createdTo.");
+    }
+    const results = await store.supportSearchOrders({
+      code, status, assignee, createdFrom, createdTo, limit: SUPPORT_SEARCH_LIMIT,
+    });
+    // Audit criteria TYPES + code hash + count — never the raw code.
+    await store.supportAudit(staff.id, "SEARCH", null, {
+      criteria: Object.keys(criteria),
+      ...(code ? { codeHash: hashSupportCode(code) } : {}),
+      resultCount: results.length,
+    });
+    res.json({
+      orders: results.map((r) => supportOrderView(r.order, r.assignee)),
+      count: results.length,
+    });
+  }));
+
+  app.get("/api/v1/support/orders/:orderId", wrap(async (req, res) => {
+    const staff = await requireSupport(req, res);
+    if (!staff) return;
+    const orderId = String(req.params.orderId);
+    const supportCase = UUID_RE.test(orderId) ? await store.getSupportCase(orderId) : null;
+    if (!supportCase) throw errNotFound("Đơn hàng");
+    await store.supportAudit(staff.id, "VIEW", orderId, {});
+    res.json({
+      ...supportOrderView(supportCase.order, supportCase.assignee),
+      notes: supportCase.notes.map((n) => ({
+        id: n.id, author: n.author, body: n.body, createdAt: n.createdAt,
+      })),
+    });
+  }));
+
+  app.post("/api/v1/support/orders/:orderId/claim", wrap(async (req, res) => {
+    const staff = await requireSupport(req, res);
+    if (!staff) return;
+    const orderId = String(req.params.orderId);
+    if (!UUID_RE.test(orderId)) throw errNotFound("Đơn hàng");
+    const result = await store.supportClaim(orderId, staff.id, staff.role);
+    const reassigned =
+      result.previousAssignee !== null && result.previousAssignee !== staff.id;
+    await store.supportAudit(staff.id, reassigned ? "REASSIGN" : "CLAIM", orderId, {
+      previousAssignee: result.previousAssignee,
+    });
+    res.json({ orderId, assignee: result.assignee, previousAssignee: result.previousAssignee });
+  }));
+
+  app.post("/api/v1/support/orders/:orderId/release", wrap(async (req, res) => {
+    const staff = await requireSupport(req, res);
+    if (!staff) return;
+    const orderId = String(req.params.orderId);
+    if (!UUID_RE.test(orderId)) throw errNotFound("Đơn hàng");
+    const result = await supportWrite(staff, "RELEASE", orderId, () =>
+      store.supportRelease(orderId, staff.id, staff.role));
+    await store.supportAudit(staff.id, "RELEASE", orderId, {
+      previousAssignee: result.previousAssignee,
+    });
+    res.json({ orderId, assignee: result.assignee, previousAssignee: result.previousAssignee });
+  }));
+
+  app.post("/api/v1/support/orders/:orderId/notes", wrap(async (req, res) => {
+    const staff = await requireSupport(req, res);
+    if (!staff) return;
+    const orderId = String(req.params.orderId);
+    if (!UUID_RE.test(orderId)) throw errNotFound("Đơn hàng");
+    const body = req.body as unknown;
+    const text = isRecord(body) && typeof body.body === "string" ? body.body.trim() : "";
+    if (!text || text.length > SUPPORT_NOTE_MAX_CHARS) {
+      return badRequest(res, `Ghi chú phải dài 1..${SUPPORT_NOTE_MAX_CHARS} ký tự.`);
+    }
+    const note = await supportWrite(staff, "NOTE", orderId, () =>
+      store.supportAddNote(orderId, staff.id, staff.role, text));
+    // Audit the note id + length, never its body.
+    await store.supportAudit(staff.id, "NOTE", orderId, {
+      noteId: note.id, length: text.length,
+    });
+    res.status(201).json({
+      note: { id: note.id, author: note.author, body: note.body, createdAt: note.createdAt },
+    });
+  }));
+
+  app.post("/api/v1/support/orders/:orderId/sync", wrap(async (req, res) => {
+    const staff = await requireSupport(req, res);
+    if (!staff) return;
+    const orderId = String(req.params.orderId);
+    if (!UUID_RE.test(orderId)) throw errNotFound("Đơn hàng");
+    const request = await supportWrite(staff, "SYNC", orderId, () =>
+      store.supportSync(orderId, staff.id, staff.role));
+    await store.supportAudit(staff.id, "SYNC", orderId, {
+      retrieveId: request.retrieveId, status: request.status,
+    });
+    res.status(202).json({ retrieveId: request.retrieveId, orderId, status: request.status });
   }));
 
   app.use((_req, res) => fail(res, 404, "NOT_FOUND", "Đường dẫn không tồn tại."));

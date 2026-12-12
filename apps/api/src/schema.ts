@@ -312,6 +312,40 @@ CREATE TABLE IF NOT EXISTS notification_outbox (
 );
 CREATE INDEX IF NOT EXISTS notification_outbox_due_idx
   ON notification_outbox(status, scheduled_for, next_attempt_at);
+-- OTA-042 (#43): support console (see docs/support-console.md). One case
+-- row per order a staff member has touched; assignee NULL = released /
+-- unassigned (the row stays so claimed history is not lost). Notes are
+-- staff-authored and append-only in practice (no update/delete path in
+-- the API). The audit log is append-only: every search/view/claim/
+-- release/note/sync and every denied attempt, with detail limited to
+-- non-PII facts (criteria types, code hash, counts — never raw code,
+-- contact or note body). order_id is NULL only for AUTH_DENIED rows,
+-- where no order was (or could be) identified.
+CREATE TABLE IF NOT EXISTS support_cases (
+  order_id UUID PRIMARY KEY REFERENCES orders(id),
+  assignee TEXT,
+  claimed_at TIMESTAMPTZ,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS support_cases_assignee_idx ON support_cases(assignee);
+CREATE TABLE IF NOT EXISTS support_notes (
+  id UUID PRIMARY KEY,
+  order_id UUID NOT NULL REFERENCES orders(id),
+  author TEXT NOT NULL,
+  body TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS support_notes_order_idx ON support_notes(order_id, created_at);
+CREATE TABLE IF NOT EXISTS support_audit (
+  id BIGSERIAL PRIMARY KEY,
+  order_id UUID REFERENCES orders(id),
+  actor TEXT NOT NULL,
+  action TEXT NOT NULL,
+  detail JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS support_audit_order_idx ON support_audit(order_id, id);
+CREATE INDEX IF NOT EXISTS support_audit_actor_idx ON support_audit(actor, created_at);
 `;
 
 export async function runMigrations(pool: Pool): Promise<void> {

@@ -24,6 +24,7 @@ import type { Pool, PoolClient } from "pg";
 import { decryptContact, decryptPassenger, encryptContact, encryptPassenger, encryptPiiField } from "./pii.js";
 import { hashesEqual, type LookupChannel } from "./order-lookup.js";
 import type { WorkerHealthInput } from "./observability.js";
+import type { SupportRole } from "./support.js";
 
 export class StoreError extends Error {
   constructor(
@@ -283,6 +284,73 @@ export interface LookupOtpDelivery {
   otp: string;
 }
 
+/**
+ * OTA-042 (#43): support console (docs/support-console.md). Support is
+ * NOT session-scoped — a staff member works any order — but every write
+ * is scoped to the case assignee (a support_lead may act on any case).
+ * There is deliberately no support book/re-book operation anywhere in
+ * this interface: sync only queues a provider re-read (OTA-031).
+ */
+export interface SupportSearchCriteria {
+  /** Exact match on order_code OR upper(pnr); caller upper-cases. */
+  code?: string;
+  status?: OrderStatus;
+  /** A staff id (caller resolves "me"), or "unassigned". */
+  assignee?: string;
+  /** ISO instants, inclusive; caller normalises dates. */
+  createdFrom?: string;
+  createdTo?: string;
+  limit: number;
+}
+export interface SupportOrderSummary {
+  order: OrderRecord;
+  assignee: string | null;
+}
+export interface SupportNote {
+  id: string;
+  orderId: string;
+  author: string;
+  body: string;
+  createdAt: string;
+}
+export interface SupportCase {
+  order: OrderRecord;
+  assignee: string | null;
+  notes: SupportNote[];
+}
+export type SupportAuditAction =
+  | "SEARCH" | "VIEW" | "CLAIM" | "REASSIGN" | "RELEASE" | "NOTE" | "SYNC"
+  | "DENIED" | "AUTH_DENIED";
+export interface SupportAuditEntry {
+  orderId: string | null;
+  actor: string;
+  action: SupportAuditAction;
+  detail: Record<string, unknown>;
+  createdAt: string;
+}
+
+/** Another staff member already owns the case (and caller is no lead). */
+export const errSupportClaimed = () =>
+  new StoreError(
+    409, "SUPPORT_CASE_CLAIMED",
+    "Đơn này đang do nhân viên hỗ trợ khác phụ trách.",
+    "NONE", false,
+  );
+/** Caller is neither the case assignee nor a support_lead. */
+export const errSupportForbidden = () =>
+  new StoreError(
+    403, "SUPPORT_FORBIDDEN",
+    "Chỉ nhân viên đang phụ trách đơn (hoặc trưởng ca) mới thực hiện được thao tác này.",
+    "NONE", false,
+  );
+/** Support sync on a DRAFT order: nothing was ever sent to the provider. */
+export const errSupportSyncDraft = () =>
+  new StoreError(
+    422, "NOT_BOOKED",
+    "Đơn chưa gửi giữ chỗ nên chưa có mã hãng để đồng bộ.",
+    "NONE", false,
+  );
+
 export interface Store {
   getSystemConfig(): Promise<SystemConfig>;
   createSearch(rec: SearchRecord): Promise<void>;
@@ -345,6 +413,40 @@ export interface Store {
   getOrderByLookupGrant(
     grantHash: string, sessionId: string, nowIso: string,
   ): Promise<OrderRecord | null>;
+  /** OTA-042: staff search across all orders (not session-scoped),
+   *  newest first, each row carrying its case assignee (null =
+   *  unassigned). The caller guarantees at least one criterion. */
+  supportSearchOrders(criteria: SupportSearchCriteria): Promise<SupportOrderSummary[]>;
+  /** OTA-042: one order + assignee + notes (oldest first), or null
+   *  when the order does not exist. */
+  getSupportCase(orderId: string): Promise<SupportCase | null>;
+  /** OTA-042: claim a case atomically. Unassigned or already mine ->
+   *  assign/keep; another staff member's case -> a support_lead takes
+   *  it over (reassign), anyone else gets 409 SUPPORT_CASE_CLAIMED. */
+  supportClaim(
+    orderId: string, staffId: string, role: SupportRole,
+  ): Promise<{ assignee: string; previousAssignee: string | null }>;
+  /** OTA-042: release a case back to unassigned. Assignee or lead only
+   *  (else 403); the case row stays with assignee NULL. */
+  supportRelease(
+    orderId: string, staffId: string, role: SupportRole,
+  ): Promise<{ assignee: null; previousAssignee: string | null }>;
+  /** OTA-042: add a staff note. Assignee or lead only (else 403). */
+  supportAddNote(
+    orderId: string, staffId: string, role: SupportRole, body: string,
+  ): Promise<SupportNote>;
+  /** OTA-042: queue a provider re-read for the order (assignee or lead
+   *  only, else 403; DRAFT -> 422). Reuses requestRetrieve with the
+   *  order's own session, so a pending sync dedupes. Never books. */
+  supportSync(
+    orderId: string, staffId: string, role: SupportRole,
+  ): Promise<RetrieveRequest>;
+  /** OTA-042: append one audit row. detail must carry no raw code,
+   *  contact or note body (criteria types / hashes / counts only). */
+  supportAudit(
+    actor: string, action: SupportAuditAction,
+    orderId: string | null, detail: Record<string, unknown>,
+  ): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -390,6 +492,10 @@ export class InMemoryStore implements Store {
   private lookupChallenges: LookupChallengeRecord[] = [];
   private lookupGrants = new Map<string, { orderId: string; sessionId: string; expiresAt: string }>();
   private lookupOutbox: { challengeId: string; channel: LookupChannel; destination: string; otp: string; expiresAt: string }[] = [];
+  /** OTA-042: mirror of support_cases / support_notes / support_audit. */
+  private supportCases = new Map<string, { assignee: string | null; claimedAt: string | null; updatedAt: string }>();
+  private supportNotes: SupportNote[] = [];
+  private supportAuditEntries: SupportAuditEntry[] = [];
 
   private recordEvent(orderId: string, type: OrderEventType, payload: Record<string, unknown>): void {
     this.events.push({ seq: this.nextSeq++, orderId, type, payload, createdAt: new Date().toISOString() });
@@ -628,6 +734,106 @@ export class InMemoryStore implements Store {
   /** OTA-040 test helper: queued OTP deliveries (never exposed by API). */
   lookupOutboxCount(): number {
     return this.lookupOutbox.length;
+  }
+  async supportSearchOrders(criteria: SupportSearchCriteria): Promise<SupportOrderSummary[]> {
+    const code = criteria.code?.toUpperCase();
+    return [...this.orders.values()]
+      .filter((o) => {
+        if (code && o.orderCode.toUpperCase() !== code && (o.pnr ?? "").toUpperCase() !== code) return false;
+        if (criteria.status && o.status !== criteria.status) return false;
+        if (criteria.assignee !== undefined) {
+          const assignee = this.supportCases.get(o.orderId)?.assignee ?? null;
+          if (criteria.assignee === "unassigned" ? assignee !== null : assignee !== criteria.assignee) return false;
+        }
+        if (criteria.createdFrom && o.createdAt < criteria.createdFrom) return false;
+        if (criteria.createdTo && o.createdAt > criteria.createdTo) return false;
+        return true;
+      })
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .slice(0, criteria.limit)
+      .map((order) => ({
+        order,
+        assignee: this.supportCases.get(order.orderId)?.assignee ?? null,
+      }));
+  }
+  async getSupportCase(orderId: string): Promise<SupportCase | null> {
+    const order = this.orders.get(orderId);
+    if (!order) return null;
+    return {
+      order,
+      assignee: this.supportCases.get(orderId)?.assignee ?? null,
+      notes: this.supportNotes.filter((n) => n.orderId === orderId),
+    };
+  }
+  /** OTA-042: the assignee/lead scope check shared by note/sync/release. */
+  private supportOrderOrThrow(orderId: string): OrderRecord {
+    const order = this.orders.get(orderId);
+    if (!order) throw errNotFound("Đơn hàng");
+    return order;
+  }
+  private checkSupportScope(orderId: string, staffId: string, role: SupportRole): string | null {
+    const assignee = this.supportCases.get(orderId)?.assignee ?? null;
+    if (assignee !== staffId && role !== "support_lead") throw errSupportForbidden();
+    return assignee;
+  }
+  async supportClaim(
+    orderId: string, staffId: string, role: SupportRole,
+  ): Promise<{ assignee: string; previousAssignee: string | null }> {
+    this.supportOrderOrThrow(orderId);
+    const existing = this.supportCases.get(orderId);
+    const previousAssignee = existing?.assignee ?? null;
+    if (previousAssignee !== null && previousAssignee !== staffId && role !== "support_lead") {
+      throw errSupportClaimed();
+    }
+    const now = new Date().toISOString();
+    this.supportCases.set(orderId, {
+      assignee: staffId,
+      claimedAt: previousAssignee === staffId ? (existing?.claimedAt ?? now) : now,
+      updatedAt: now,
+    });
+    return { assignee: staffId, previousAssignee };
+  }
+  async supportRelease(
+    orderId: string, staffId: string, role: SupportRole,
+  ): Promise<{ assignee: null; previousAssignee: string | null }> {
+    this.supportOrderOrThrow(orderId);
+    const previousAssignee = this.checkSupportScope(orderId, staffId, role);
+    this.supportCases.set(orderId, {
+      assignee: null, claimedAt: null, updatedAt: new Date().toISOString(),
+    });
+    return { assignee: null, previousAssignee };
+  }
+  async supportAddNote(
+    orderId: string, staffId: string, role: SupportRole, body: string,
+  ): Promise<SupportNote> {
+    this.supportOrderOrThrow(orderId);
+    this.checkSupportScope(orderId, staffId, role);
+    const note: SupportNote = {
+      id: randomUUID(), orderId, author: staffId, body,
+      createdAt: new Date().toISOString(),
+    };
+    this.supportNotes.push(note);
+    return note;
+  }
+  async supportSync(
+    orderId: string, staffId: string, role: SupportRole,
+  ): Promise<RetrieveRequest> {
+    const order = this.supportOrderOrThrow(orderId);
+    this.checkSupportScope(orderId, staffId, role);
+    if (order.status === "DRAFT") throw errSupportSyncDraft();
+    return this.requestRetrieve(orderId, order.sessionId);
+  }
+  async supportAudit(
+    actor: string, action: SupportAuditAction,
+    orderId: string | null, detail: Record<string, unknown>,
+  ): Promise<void> {
+    this.supportAuditEntries.push({
+      orderId, actor, action, detail, createdAt: new Date().toISOString(),
+    });
+  }
+  /** OTA-042 test helper: the audit trail (never exposed by API). */
+  supportAuditLog(): SupportAuditEntry[] {
+    return [...this.supportAuditEntries];
   }
   async close(): Promise<void> {}
 }
@@ -1198,6 +1404,167 @@ export class PgStore implements Store {
         oldestRetrievePendingAt: iso(r.oldest_retrieve_at),
       },
     };
+  }
+  async supportSearchOrders(criteria: SupportSearchCriteria): Promise<SupportOrderSummary[]> {
+    const where: string[] = [];
+    const params: unknown[] = [];
+    const add = (clause: string, value: unknown): void => {
+      params.push(value);
+      where.push(clause.replace("?", `$${params.length}`));
+    };
+    if (criteria.code) {
+      params.push(criteria.code.toUpperCase());
+      where.push(`(upper(o.order_code) = $${params.length} OR upper(o.pnr) = $${params.length})`);
+    }
+    if (criteria.status) add("o.status = ?", criteria.status);
+    if (criteria.assignee === "unassigned") where.push("c.assignee IS NULL");
+    else if (criteria.assignee !== undefined) add("c.assignee = ?", criteria.assignee);
+    if (criteria.createdFrom) add("o.created_at >= ?", criteria.createdFrom);
+    if (criteria.createdTo) add("o.created_at <= ?", criteria.createdTo);
+    params.push(criteria.limit);
+    const { rows } = await this.pool.query(
+      `SELECT o.id, c.assignee FROM orders o
+       LEFT JOIN support_cases c ON c.order_id = o.id
+       ${where.length > 0 ? `WHERE ${where.join(" AND ")}` : ""}
+       ORDER BY o.created_at DESC LIMIT $${params.length}`,
+      params,
+    );
+    const summaries: SupportOrderSummary[] = [];
+    for (const r of rows as Row[]) {
+      const order = await this.fetchOrder(this.pool, String(r.id), null);
+      if (order) summaries.push({ order, assignee: (r.assignee as string | null) ?? null });
+    }
+    return summaries;
+  }
+  async getSupportCase(orderId: string): Promise<SupportCase | null> {
+    const order = await this.fetchOrder(this.pool, orderId, null);
+    if (!order) return null;
+    const caseRow = await this.pool.query(
+      `SELECT assignee FROM support_cases WHERE order_id = $1`, [orderId],
+    );
+    const noteRows = await this.pool.query(
+      `SELECT id, order_id, author, body, created_at FROM support_notes
+       WHERE order_id = $1 ORDER BY created_at ASC, id ASC`,
+      [orderId],
+    );
+    return {
+      order,
+      assignee: (caseRow.rows[0]?.assignee as string | null) ?? null,
+      notes: (noteRows.rows as Row[]).map((r) => ({
+        id: String(r.id), orderId: String(r.order_id), author: String(r.author),
+        body: String(r.body), createdAt: iso(r.created_at) as string,
+      })),
+    };
+  }
+  /**
+   * OTA-042: run `fn` in a transaction that first locks the order row
+   * and its case row (when one exists). Locking the order row
+   * serialises every support write for that order — two staff claiming
+   * at once cannot both win, and the previous assignee read inside is
+   * exact. Throws 404 when the order does not exist.
+   */
+  private async withSupportCaseLock<T>(
+    orderId: string,
+    fn: (client: PoolClient, order: Row, assignee: string | null) => Promise<T>,
+  ): Promise<T> {
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const orderRows = await client.query(
+        `SELECT id, session_id, status FROM orders WHERE id = $1 FOR UPDATE`, [orderId],
+      );
+      if (!orderRows.rows[0]) throw errNotFound("Đơn hàng");
+      const caseRows = await client.query(
+        `SELECT assignee FROM support_cases WHERE order_id = $1 FOR UPDATE`, [orderId],
+      );
+      const assignee = (caseRows.rows[0]?.assignee as string | null) ?? null;
+      const result = await fn(client, orderRows.rows[0] as Row, assignee);
+      await client.query("COMMIT");
+      return result;
+    } catch (e) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw e;
+    } finally {
+      client.release();
+    }
+  }
+  async supportClaim(
+    orderId: string, staffId: string, role: SupportRole,
+  ): Promise<{ assignee: string; previousAssignee: string | null }> {
+    return this.withSupportCaseLock(orderId, async (client, _order, previousAssignee) => {
+      if (previousAssignee !== null && previousAssignee !== staffId && role !== "support_lead") {
+        throw errSupportClaimed();
+      }
+      await client.query(
+        `INSERT INTO support_cases (order_id, assignee, claimed_at, updated_at)
+         VALUES ($1,$2,now(),now())
+         ON CONFLICT (order_id) DO UPDATE SET
+           assignee = EXCLUDED.assignee,
+           claimed_at = CASE WHEN support_cases.assignee = EXCLUDED.assignee
+                             THEN support_cases.claimed_at ELSE now() END,
+           updated_at = now()`,
+        [orderId, staffId],
+      );
+      return { assignee: staffId, previousAssignee };
+    });
+  }
+  async supportRelease(
+    orderId: string, staffId: string, role: SupportRole,
+  ): Promise<{ assignee: null; previousAssignee: string | null }> {
+    return this.withSupportCaseLock(orderId, async (client, _order, previousAssignee) => {
+      if (previousAssignee !== staffId && role !== "support_lead") throw errSupportForbidden();
+      await client.query(
+        `INSERT INTO support_cases (order_id, assignee, claimed_at, updated_at)
+         VALUES ($1,NULL,NULL,now())
+         ON CONFLICT (order_id) DO UPDATE SET
+           assignee = NULL, claimed_at = NULL, updated_at = now()`,
+        [orderId],
+      );
+      return { assignee: null, previousAssignee };
+    });
+  }
+  async supportAddNote(
+    orderId: string, staffId: string, role: SupportRole, body: string,
+  ): Promise<SupportNote> {
+    return this.withSupportCaseLock(orderId, async (client, _order, assignee) => {
+      if (assignee !== staffId && role !== "support_lead") throw errSupportForbidden();
+      const note: SupportNote = {
+        id: randomUUID(), orderId, author: staffId, body,
+        createdAt: new Date().toISOString(),
+      };
+      const inserted = await client.query(
+        `INSERT INTO support_notes (id, order_id, author, body)
+         VALUES ($1,$2,$3,$4) RETURNING created_at`,
+        [note.id, orderId, staffId, body],
+      );
+      note.createdAt = iso(inserted.rows[0].created_at) as string;
+      return note;
+    });
+  }
+  async supportSync(
+    orderId: string, staffId: string, role: SupportRole,
+  ): Promise<RetrieveRequest> {
+    // Scope + DRAFT checks under the case lock; the retrieve queueing
+    // itself is requestRetrieve's own atomic insert (dedupe pending),
+    // run after commit with the order's own session.
+    const sessionId = await this.withSupportCaseLock(
+      orderId, async (_client, order, assignee) => {
+        if (assignee !== staffId && role !== "support_lead") throw errSupportForbidden();
+        if (order.status === "DRAFT") throw errSupportSyncDraft();
+        return String(order.session_id);
+      },
+    );
+    return this.requestRetrieve(orderId, sessionId);
+  }
+  async supportAudit(
+    actor: string, action: SupportAuditAction,
+    orderId: string | null, detail: Record<string, unknown>,
+  ): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO support_audit (order_id, actor, action, detail)
+       VALUES ($1,$2,$3,$4::jsonb)`,
+      [orderId, actor, action, JSON.stringify(detail)],
+    );
   }
   async close(): Promise<void> {
     await this.pool.end();
