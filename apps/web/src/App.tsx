@@ -74,6 +74,7 @@ import {
   formatCountdown, isCompleteLookupOtp, lookupErrorMessage, lookupResendCooldownSeconds,
   maskLookupContactInput, nextShownCount, normalizeLookupOtpInput, passengerReviewRows, secondsUntil,
   validateLookupRequest,
+  CHECKOUT_HOLD_NOTICE, HELD_NOT_PAID_NOT_TICKETED_NOTICE, serviceFeeNote,
   confirmationDocumentRows, confirmationView,
   isFakeGatewayRedirect, orderPollDelayMs, orderStatusGuidance, orderTrackingView,
   parseHashRoute, parsePaymentReturnHint, passengerTypeList, paymentCountdownSeconds, paymentScreenState,
@@ -461,8 +462,10 @@ export default function App() {
               <div><small>Giá mới (tổng cho {totalPassengers(counts)} khách)</small>
                 <strong>{formatVnd(priceChange.totalPriceVnd)}</strong></div>
             </div>
-            {config.serviceFeeDisplay === "separate" && (
-              <p className="muted">Trong đó phí dịch vụ: {formatVnd(priceChange.serviceFeeVnd)}</p>
+            {serviceFeeNote(config.serviceFeeDisplay, priceChange.serviceFeeVnd) && (
+              <p className="muted">{config.serviceFeeDisplay === "separate"
+                ? `Trong đó phí dịch vụ: ${formatVnd(priceChange.serviceFeeVnd)}`
+                : `Tổng đã gồm phí dịch vụ ${formatVnd(priceChange.serviceFeeVnd)}`}</p>
             )}
             <div className="modal-actions">
               <button type="button" className="btn ghost" data-modal-safe disabled={!!quoteBusy}
@@ -694,6 +697,7 @@ function OfferSummary({ offer }: { offer: Offer }) {
  *  lives in logic.ts and is covered by TC-08; the demo sells one-way only,
  *  so no return leg is offered here yet. */
 function PackageComparisonTable(p: {
+  config: SystemConfig;
   offer: Offer; total: number; quoteBusy: string | null;
   onChoose: (o: Offer, pkg: FarePackage) => void;
 }) {
@@ -718,7 +722,8 @@ function PackageComparisonTable(p: {
             {rows.map((r) => <td key={r.packageId}>{formatVnd(r.fareBeforeFeeVnd)}</td>)}
           </tr>
           <tr>
-            <th scope="row">Phí dịch vụ</th>
+            <th scope="row">{p.config.serviceFeeDisplay === "separate"
+              ? "Phí dịch vụ (trong tổng)" : "Phí dịch vụ (đã gồm trong tổng)"}</th>
             {rows.map((r) => <td key={r.packageId}>{formatVnd(r.serviceFeeVnd)}</td>)}
           </tr>
           <tr>
@@ -891,7 +896,14 @@ function ResultsScreen(p: {
         {page.hiddenCount > 0 ? ` · đang hiện ${page.visible.length} chuyến đầu` : ""}
         {" · "}giá là tổng cho {total} khách
       </p>
-      {p.error && <p className="alert error" role="alert">{p.error}</p>}
+      {p.error && (
+        <p className="alert error" role="alert">{p.error}{" "}
+          Hãy chọn gói/chuyến khác hoặc sửa tìm kiếm; nếu vẫn lỗi, liên hệ{" "}
+          {p.config.supportChannelLabel}
+          {p.config.supportPhone ? ` · ${p.config.supportPhone}` : ""}
+          {p.config.supportEmail ? ` · ${p.config.supportEmail}` : ""}.
+        </p>
+      )}
       {emptyState === "no-offers" && (
         <div className="card"><p>Không có chuyến nào cho tuyến {p.origin.code} → {p.destination.code}
           {" "}vào ngày {formatDateVi(`${p.departureDate}T00:00:00`)} (hạng {CABIN_LABELS[p.cabinClass]}
@@ -921,7 +933,7 @@ function ResultsScreen(p: {
             </button>
           )}
           {compareOfferId === offer.offerId && (
-            <PackageComparisonTable offer={offer} total={total}
+            <PackageComparisonTable config={p.config} offer={offer} total={total}
               quoteBusy={p.quoteBusy} onChoose={p.onChoose} />
           )}
           <div className="packages">
@@ -941,8 +953,10 @@ function ResultsScreen(p: {
                           {PASSENGER_LABEL[line.passengerType] ?? line.passengerType} × {line.count}: {formatVnd(line.totalVnd)}
                         </li>
                       ))}
-                      {p.config.serviceFeeDisplay === "separate" && pkg.serviceFeeVnd > 0 && (
-                        <li>Trong đó phí dịch vụ: {formatVnd(pkg.serviceFeeVnd)}</li>
+                      {serviceFeeNote(p.config.serviceFeeDisplay, pkg.serviceFeeVnd) && (
+                        <li>{p.config.serviceFeeDisplay === "separate"
+                          ? `Trong đó phí dịch vụ: ${formatVnd(pkg.serviceFeeVnd)}`
+                          : `Tổng đã gồm phí dịch vụ ${formatVnd(pkg.serviceFeeVnd)}`}</li>
                       )}
                     </ul>
                   )}
@@ -1158,14 +1172,17 @@ function CheckoutScreen(p: {
             ))}
           </ul>
         )}
-        {p.config.serviceFeeDisplay === "separate" && p.quote.serviceFeeVnd > 0 && (
-          <p className="fee-line">Trong đó phí dịch vụ: {formatVnd(p.quote.serviceFeeVnd)}</p>
+        {serviceFeeNote(p.config.serviceFeeDisplay, p.quote.serviceFeeVnd) && (
+          <p className="fee-line">{p.config.serviceFeeDisplay === "separate"
+            ? `Trong đó phí dịch vụ: ${formatVnd(p.quote.serviceFeeVnd)}`
+            : `Tổng đã gồm phí dịch vụ ${formatVnd(p.quote.serviceFeeVnd)}`}</p>
         )}
         <p className="total-line">
           <span>Tổng cho {totalPassengers(p.counts)} khách</span>
           <strong>{formatVnd(p.quote.totalPriceVnd)}</strong>
         </p>
-        <p className="muted">Báo giá giữ tới {formatDateTimeVi(p.quote.expiresAt)}.</p>
+        <p className="muted">Hạn giữ giá của báo giá: {formatDateTimeVi(p.quote.expiresAt)}.
+          Đây chưa phải hạn giữ chỗ/thanh toán — hạn đó chỉ có sau khi hãng xác nhận giữ chỗ.</p>
         {!holdSales.enabled && (
           <p className="alert warn" role="status">
             {holdSales.message}
@@ -1210,7 +1227,13 @@ function CheckoutScreen(p: {
                   Đọc điều khoản đặt vé (phiên bản {p.config.termsVersion})</a>
               </p>
             )}
-            {submitError && <p className="alert error" role="alert">{submitError}</p>}
+            {submitError && (
+              <p className="alert error" role="alert">{submitError}{" "}
+                Nếu lỗi lặp lại, liên hệ {p.config.supportChannelLabel}
+                {p.config.supportPhone ? ` · ${p.config.supportPhone}` : ""}
+                {p.config.supportEmail ? ` · ${p.config.supportEmail}` : ""}.</p>
+            )}
+            <p className="muted">{CHECKOUT_HOLD_NOTICE}</p>
             <button type="button" className="btn primary big"
               disabled={submitting || !consentValid || !holdSales.enabled} onClick={hold}>
               {submitting ? "Đang gửi yêu cầu giữ chỗ…"
@@ -1267,8 +1290,10 @@ function CheckoutScreen(p: {
                     <td>{r.fareVnd === null ? "—" : formatVnd(r.fareVnd)}</td>
                   </tr>
                 ))}
-                {p.config.serviceFeeDisplay === "separate" && p.quote.serviceFeeVnd > 0 && (
-                  <tr><th scope="row">Phí dịch vụ</th><td /><td>{formatVnd(p.quote.serviceFeeVnd)}</td></tr>
+                {serviceFeeNote(p.config.serviceFeeDisplay, p.quote.serviceFeeVnd) && (
+                  <tr><th scope="row">{p.config.serviceFeeDisplay === "separate"
+                    ? "Phí dịch vụ" : "Phí dịch vụ (đã gồm trong tổng)"}</th>
+                    <td /><td>{formatVnd(p.quote.serviceFeeVnd)}</td></tr>
                 )}
                 <tr><th scope="row">Tổng cho {totalPassengers(p.counts)} khách</th><td />
                   <td><strong>{formatVnd(p.quote.totalPriceVnd)}</strong></td></tr>
@@ -1277,10 +1302,11 @@ function CheckoutScreen(p: {
           </div>
           <p>Liên hệ nhận thông tin đơn: <strong>{contact.name.trim()}</strong> · {contact.email.trim()} · {contact.phone.trim()}</p>
           {/* OTA-048 QA: per-second countdown stays out of live regions. */}
-          <p className="muted">Báo giá giữ tới {formatDateTimeVi(p.quote.expiresAt)}
+          <p className="muted">Hạn giữ giá của báo giá: {formatDateTimeVi(p.quote.expiresAt)}
             {quoteExpired ? " (đã hết hạn)" :
               ` (còn ${Math.floor(remainSec / 60)} phút ${String(remainSec % 60).padStart(2, "0")} giây)`}.
-            Điều khoản phiên bản {p.config.termsVersion}.</p>
+            Điều khoản phiên bản {p.config.termsVersion}.
+            Hạn giữ giá này chưa phải hạn giữ chỗ/thanh toán.</p>
         </div>
         {summaryCard}
       </section>
@@ -1489,9 +1515,11 @@ function PaymentBox(p: { config: SystemConfig; order: Order }) {
       setPollUntil(null);
       if (waiting) {
         setWaiting(false);
+        const channel = [p.config.supportChannelLabel, p.config.supportPhone,
+          p.config.supportEmail].filter(Boolean).join(" · ");
         setPollNote("Chưa ghi nhận được kết quả thanh toán. Nếu bạn đã thanh toán, " +
           "vui lòng không thanh toán lại — bấm kiểm tra đối soát lần nữa sau ít phút " +
-          "hoặc liên hệ hỗ trợ kèm mã đơn.");
+          `hoặc liên hệ ${channel} kèm mã đơn.`);
       }
       return;
     }
@@ -1867,9 +1895,17 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
             {order.pnr && (
               <p>Mã đặt chỗ (PNR): <strong className="hold-code">{order.pnr}</strong></p>
             )}
-            {(order.holdUntil || order.payBy) && (
-              <p>Hạn giữ / thanh toán trước: <strong>{formatDateTimeVi((order.holdUntil ?? order.payBy) as string)}</strong></p>
+            {(order.holdUntil || order.payBy) ? (
+              <p>Hạn giữ / thanh toán trước: <strong>{formatDateTimeVi((order.holdUntil ?? order.payBy) as string)}</strong>
+                {" "}— quá hạn này chỗ không còn được giữ.</p>
+            ) : (
+              <p className="alert warn" role="alert">Hạn giữ / thanh toán chưa được hãng
+                xác nhận trên đơn này. Vui lòng chưa thanh toán và liên hệ{" "}
+                {p.config.supportChannelLabel}
+                {p.config.supportPhone ? ` · ${p.config.supportPhone}` : ""}
+                {p.config.supportEmail ? ` · ${p.config.supportEmail}` : ""} kèm mã đơn.</p>
             )}
+            <p><strong>{HELD_NOT_PAID_NOT_TICKETED_NOTICE}</strong></p>
             {typeof order.bookedTotalPriceVnd === "number" && order.bookedTotalPriceVnd !== order.totalPriceVnd && (
               <p>Tổng tiền hãng xác nhận: <strong>{formatVnd(order.bookedTotalPriceVnd)}</strong>
                 {typeof order.priceDeltaVnd === "number" && order.priceDeltaVnd !== 0 && (
@@ -1914,7 +1950,7 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
         {order.status === "SUPPORT_REVIEW" && (
           <div className="status-banner warn">
             <h2>Đang chuyển bộ phận hỗ trợ kiểm tra</h2>
-            <p><strong>Vui lòng không đặt lại.</strong> Hệ thống đã kiểm tra nhiều lần nhưng chưa xác minh được
+            <p><strong>Vui lòng không đặt lại và chưa thanh toán.</strong> Hệ thống đã kiểm tra nhiều lần nhưng chưa xác minh được
               trạng thái giữ chỗ với hãng, nên đơn đã được chuyển cho bộ phận hỗ trợ.
               Liên hệ {p.config.supportChannelLabel}
               {p.config.supportPhone ? ` · ${p.config.supportPhone}` : ""}
@@ -1926,12 +1962,16 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
           <div className="status-banner warn">
             <h2>Hạn giữ chỗ đã hết</h2>
             <p>{order.nextStep ?? "Hạn giữ chỗ / thanh toán đã hết, vui lòng tìm chuyến và đặt lại."}</p>
+            <p>Chỗ không còn được giữ và đơn này chưa có vé. Nếu bạn đã thanh toán,
+              vui lòng không thanh toán lại — liên hệ {p.config.supportChannelLabel}
+              {p.config.supportPhone ? ` · ${p.config.supportPhone}` : ""}
+              {p.config.supportEmail ? ` · ${p.config.supportEmail}` : ""} kèm mã đơn để đối soát.</p>
           </div>
         )}
         {order.status === "UNKNOWN" && (
           <div className="status-banner info">
             <h2>Đang kiểm tra đặt chỗ</h2>
-            <p><strong>Đang kiểm tra đặt chỗ, vui lòng không đặt lại.</strong></p>
+            <p><strong>Đang kiểm tra đặt chỗ, vui lòng không đặt lại và chưa thanh toán</strong> — chưa rõ hãng đã giữ chỗ hay chưa, và chưa có vé.</p>
             <p>Hệ thống chưa nhận được phản hồi xác nhận từ hãng. Chúng tôi đang đối soát tự động
               {polling ? "…" : "."} Nếu cần hỗ trợ, liên hệ {p.config.supportChannelLabel}
               {p.config.supportPhone ? ` · ${p.config.supportPhone}` : ""}
@@ -1958,7 +1998,10 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
           <div className="status-banner warn">
             <h2>Giữ chỗ không thành công</h2>
             <p>{order.nextStep ?? "Hãng đã từ chối giữ chỗ. Vui lòng chọn chuyến khác."}</p>
-            <p>Chưa có khoản thanh toán nào phát sinh cho đơn này.</p>
+            <p>Chưa có khoản thanh toán nào phát sinh cho đơn này và chưa có vé.
+              Nếu cần kiểm tra thêm, liên hệ {p.config.supportChannelLabel}
+              {p.config.supportPhone ? ` · ${p.config.supportPhone}` : ""}
+              {p.config.supportEmail ? ` · ${p.config.supportEmail}` : ""} kèm mã đơn.</p>
           </div>
         )}
         {tracking.category === "unknown" && order.status !== "UNKNOWN" && order.status !== "SUPPORT_REVIEW" && (
@@ -1978,8 +2021,10 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
         {typeof order.totalPriceVnd === "number" && (
           <div><dt>Tổng tiền</dt><dd>{formatVnd(order.totalPriceVnd)}</dd></div>
         )}
-        {p.config.serviceFeeDisplay === "separate" && typeof order.serviceFeeVnd === "number" && order.serviceFeeVnd > 0 && (
-          <div><dt>Trong đó phí dịch vụ</dt><dd>{formatVnd(order.serviceFeeVnd)}</dd></div>
+        {serviceFeeNote(p.config.serviceFeeDisplay, order.serviceFeeVnd) && (
+          <div><dt>{p.config.serviceFeeDisplay === "separate"
+            ? "Trong đó phí dịch vụ" : "Phí dịch vụ đã gồm trong tổng"}</dt>
+            <dd>{formatVnd(order.serviceFeeVnd as number)}</dd></div>
         )}
       </dl>
       {order.offer && (<><h3>Hành trình</h3><OfferSummary offer={order.offer} /></>)}
@@ -2151,6 +2196,9 @@ function LookupScreen(p: { config: SystemConfig; onNewBooking: () => void }) {
             tự đóng và cần nhập lại mã OTP. Mã đơn <strong>{order.orderCode}</strong> vẫn
             dùng để tra cứu lại hoặc cung cấp cho hỗ trợ.</p>
           <p><strong>Bước tiếp theo:</strong> {orderStatusGuidance({ ...order, confirmationComplete: Boolean(order.pnr && order.bookedTotalPriceVnd !== null) }).nextStep}</p>
+          {order.status === "HELD" && (
+            <p><strong>{HELD_NOT_PAID_NOT_TICKETED_NOTICE}</strong></p>
+          )}
         </div>
         {(order.paymentBlocked || order.scheduleChanged || order.priceMismatch) && (
           <p className="alert warn" role="alert">
@@ -2168,17 +2216,22 @@ function LookupScreen(p: { config: SystemConfig; onNewBooking: () => void }) {
           <div><dt>Trạng thái</dt><dd>{order.status}</dd></div>
           {order.pnr && <div><dt>Mã đặt chỗ (PNR)</dt><dd>{order.pnr}</dd></div>}
           <div><dt>Tổng tiền</dt><dd>{formatVnd(order.totalPriceVnd)}</dd></div>
-          {p.config.serviceFeeDisplay === "separate" && order.serviceFeeVnd > 0 && (
-            <div><dt>Trong đó phí dịch vụ</dt><dd>{formatVnd(order.serviceFeeVnd)}</dd></div>
+          {serviceFeeNote(p.config.serviceFeeDisplay, order.serviceFeeVnd) && (
+            <div><dt>{p.config.serviceFeeDisplay === "separate"
+              ? "Trong đó phí dịch vụ" : "Phí dịch vụ đã gồm trong tổng"}</dt>
+              <dd>{formatVnd(order.serviceFeeVnd)}</dd></div>
           )}
           {typeof order.bookedTotalPriceVnd === "number" &&
             order.bookedTotalPriceVnd !== order.totalPriceVnd && (
             <div><dt>Tổng tiền hãng xác nhận</dt><dd>{formatVnd(order.bookedTotalPriceVnd)}</dd></div>
           )}
-          {(order.holdUntil || order.payBy) && (
+          {(order.holdUntil || order.payBy) ? (
             <div><dt>Hạn giữ / thanh toán</dt>
               <dd>{formatDateTimeVi((order.holdUntil ?? order.payBy) as string)}</dd></div>
-          )}
+          ) : order.status === "HELD" ? (
+            <div><dt>Hạn giữ / thanh toán</dt>
+              <dd>Chưa được hãng xác nhận — liên hệ {p.config.supportChannelLabel} kèm mã đơn</dd></div>
+          ) : null}
           <div><dt>Liên hệ</dt><dd>{order.contactMasked}</dd></div>
         </dl>
         {order.paymentStatus && (

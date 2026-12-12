@@ -894,6 +894,35 @@ export function supportErrorMessage(
   return fallback;
 }
 
+/** OTA-013 (#14): customer copy that keeps three states apart —
+ *  held (chưa thu tiền, chưa có vé) vs paid (đã thu, chờ xuất vé)
+ *  vs ticketed (đã có vé). The held banner and the checkout review
+ *  both carry this notice verbatim so a hold code / PNR can never
+ *  be misread as a ticket. Wording is pending PO/operations
+ *  approval — see docs/content-approval.md. */
+export const HELD_NOT_PAID_NOT_TICKETED_NOTICE =
+  "Đã giữ chỗ chưa phải đã có vé: đơn chưa được thu tiền và vé " +
+  "chưa được xuất. Vé chỉ có sau khi thanh toán thành công trước " +
+  "hạn giữ và hãng xuất vé.";
+export const CHECKOUT_HOLD_NOTICE =
+  "Giữ chỗ ở bước này chưa thu tiền và chưa phải có vé. Hạn giữ " +
+  "chỗ / thanh toán chỉ có sau khi hãng xác nhận và sẽ hiện trên " +
+  "màn hình đơn; quá hạn đó chỗ không còn được giữ.";
+
+/** OTA-013: how the service fee reads next to a total, per
+ *  SystemConfig.serviceFeeDisplay. "separate" itemises the fee
+ *  inside the total; "included" must still say the total already
+ *  contains it, otherwise the traveller cannot tell whether the
+ *  fee is extra. No fee (0 / unknown) reads as no note at all. */
+export type ServiceFeeNote = "separate" | "included" | null;
+export function serviceFeeNote(
+  display: "separate" | "included",
+  feeVnd: number | null | undefined,
+): ServiceFeeNote {
+  if (typeof feeVnd !== "number" || feeVnd <= 0) return null;
+  return display;
+}
+
 /** OTA-048 (docs/accessibility.md): every order state the traveller can
  *  land on — including an unrecognised status and a HELD order whose
  *  payment is blocked (OTA-043/044) — carries a non-empty next step, so
@@ -932,7 +961,7 @@ export function orderStatusGuidance(order: {
   const fallback: Record<OrderTrackingCategory, { label: string; nextStep: string }> = {
     held: {
       label: "Đã giữ chỗ thành công",
-      nextStep: "Vui lòng thanh toán trước hạn giữ để xuất vé, và giữ lại mã đơn để tra cứu khi cần.",
+      nextStep: "Đơn mới ở bước giữ chỗ — chưa thu tiền và chưa có vé. Vui lòng thanh toán trước hạn giữ để xuất vé, và giữ lại mã đơn để tra cứu khi cần.",
     },
     partial: {
       label: "Đã giữ chỗ một phần — đang chờ xác nhận đầy đủ",
@@ -956,7 +985,7 @@ export function orderStatusGuidance(order: {
     },
     expired: {
       label: "Hạn giữ chỗ đã hết",
-      nextStep: "Hạn giữ chỗ / thanh toán đã hết nên chỗ không còn được giữ. Vui lòng tìm chuyến và đặt lại; mã đơn cũ vẫn dùng để đối chiếu khi cần hỗ trợ.",
+      nextStep: "Hạn giữ chỗ / thanh toán đã hết nên chỗ không còn được giữ và chưa có vé cho đơn này. Vui lòng tìm chuyến và đặt lại; nếu bạn đã thanh toán, đừng thanh toán lại — liên hệ hỗ trợ kèm mã đơn để đối soát.",
     },
     failed: {
       label: "Giữ chỗ không thành công",
