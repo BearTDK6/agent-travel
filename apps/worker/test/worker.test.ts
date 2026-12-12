@@ -53,6 +53,33 @@ interface FakeOrder {
   support_escalated_at: Date | null;
   pay_by: Date | null;
   updated_at: Date;
+  /** OTA-043: schedule change + leg upsert inputs + notify facts. */
+  schedule_changed_at: Date | null;
+  passenger_count: number;
+  departure_at: string;
+  order_code: string;
+  contact: { email: string };
+  offer: { origin: string; destination: string; departureAt: string };
+}
+
+/** OTA-043: mirror of the order_pnrs table. */
+interface FakeLeg {
+  order_id: string;
+  direction: string;
+  status: string;
+  pnr: string | null;
+  passenger_count: number;
+  departure_at: Date | null;
+  previous_departure_at: Date | null;
+  schedule_changed: boolean;
+  reason: string | null;
+}
+
+/** OTA-041/043: mirror of notification_outbox (kind + dedupe only). */
+interface FakeNotification {
+  order_id: string;
+  kind: string;
+  dedupe_key: string;
 }
 
 /** OTA-031: mirror of the retrieve_requests table. */
@@ -98,6 +125,10 @@ class FakeDb implements Db {
   reconciliation: FakeRecon[] = [];
   /** OTA-031: mirror of the retrieve_requests table. */
   retrieves: FakeRetrieve[] = [];
+  /** OTA-043: mirror of order_pnrs. */
+  orderPnrs: FakeLeg[] = [];
+  /** OTA-041/043: mirror of notification_outbox. */
+  notifications: FakeNotification[] = [];
   queries: string[] = [];
   failOn: string | null = null;
   private snapshot: {
@@ -106,6 +137,8 @@ class FakeDb implements Db {
     events: FakeEvent[];
     reconciliation: FakeRecon[];
     retrieves: FakeRetrieve[];
+    orderPnrs: FakeLeg[];
+    notifications: FakeNotification[];
   } | null = null;
 
   async connect(): Promise<DbClient> {
@@ -123,6 +156,8 @@ class FakeDb implements Db {
       events: this.events,
       reconciliation: this.reconciliation,
       retrieves: this.retrieves,
+      orderPnrs: this.orderPnrs,
+      notifications: this.notifications,
     });
   }
 
@@ -147,6 +182,8 @@ class FakeDb implements Db {
         this.events = this.snapshot.events;
         this.reconciliation = this.snapshot.reconciliation;
         this.retrieves = this.snapshot.retrieves;
+        this.orderPnrs = this.snapshot.orderPnrs;
+        this.notifications = this.snapshot.notifications;
         this.snapshot = null;
       }
       return { rows: [], rowCount: 0 };
@@ -229,6 +266,9 @@ class FakeDb implements Db {
           client_ref: cmd?.client_ref ?? null,
           command_status: cmd?.status ?? null,
           command_updated_at: cmd?.updated_at ?? null,
+          passenger_count: order.passenger_count,
+          departure_at: order.departure_at,
+          schedule_changed_at: order.schedule_changed_at,
         }],
         rowCount: 1,
       };
@@ -248,6 +288,26 @@ class FakeDb implements Db {
     // OTA-031: version-guarded retrieve apply. The `retrieve_version <`
     // guard is real here: rowCount 0 when a newer sync already landed.
     if (sql.startsWith("UPDATE orders") && sql.includes("retrieve_version")) {
+      if (sql.includes("SET status = 'PARTIAL'")) {
+        const [orderId, holdCode, holdUntil, pnr, now, sourceVersion] = params as [
+          string, string, Date, string, Date, number,
+        ];
+        const order = this.mustOrder(orderId);
+        if (order.status === "HELD" || order.retrieve_version >= sourceVersion) {
+          return { rows: [], rowCount: 0 };
+        }
+        order.status = "PARTIAL";
+        order.hold_code = order.hold_code ?? holdCode;
+        order.hold_until = order.hold_until ?? holdUntil;
+        order.pnr = order.pnr ?? pnr;
+        order.pay_by = null;
+        order.payment_lock_expires_at = null;
+        order.support_escalated_at = now;
+        order.retrieve_version = sourceVersion;
+        order.last_retrieved_at = now;
+        order.updated_at = now;
+        return { rows: [], rowCount: 1 };
+      }
       if (sql.includes("SET status = 'REJECTED'")) {
         const [orderId, sourceVersion, now] = params as [string, number, Date];
         const order = this.mustOrder(orderId);
@@ -306,12 +366,34 @@ class FakeDb implements Db {
         .sort((a, b) => a.created_at.getTime() - b.created_at.getTime());
       return { rows: pending.slice(0, 1), rowCount: Math.min(pending.length, 1) };
     }
-    // OTA-030: order pricing for the provider confirmation.
+    // OTA-041: enqueueNotification reads the order's masked facts.
+    // Before the pricing branch: this SELECT also mentions total_price_vnd.
+    if (sql.startsWith("SELECT") && sql.includes("order_code, contact, offer")) {
+      const [orderId] = params as [string];
+      const order = this.orders.find((o) => o.id === orderId);
+      if (!order) return { rows: [], rowCount: 0 };
+      return {
+        rows: [{
+          order_code: order.order_code,
+          contact: order.contact,
+          offer: order.offer,
+          total_price_vnd: order.total_price_vnd,
+          hold_until: order.hold_until,
+        }],
+        rowCount: 1,
+      };
+    }
+    // OTA-030/043: order pricing + leg inputs for the confirmation.
     if (sql.startsWith("SELECT") && sql.includes("total_price_vnd")) {
       const [orderId] = params as [string];
       const order = this.mustOrder(orderId);
       return {
-        rows: [{ total_price_vnd: order.total_price_vnd, service_fee_vnd: order.service_fee_vnd }],
+        rows: [{
+          total_price_vnd: order.total_price_vnd,
+          service_fee_vnd: order.service_fee_vnd,
+          passenger_count: order.passenger_count,
+          departure_at: order.departure_at,
+        }],
         rowCount: 1,
       };
     }
@@ -350,6 +432,32 @@ class FakeDb implements Db {
       cmd.status = sql.includes("'DONE'") ? "DONE" : "UNKNOWN";
       if (sql.includes("next_reconcile_at = NULL")) cmd.next_reconcile_at = null;
       cmd.updated_at = now;
+      return { rows: [], rowCount: 1 };
+    }
+    // OTA-043: partial hold (dispatch/reconcile) — payment stopped.
+    if (sql.startsWith("UPDATE orders") && sql.includes("SET status = 'PARTIAL'")) {
+      const [now, code, holdUntil, pnr, orderId] = params as [Date, string, Date, string, string];
+      const order = this.mustOrder(orderId);
+      if (order.status !== "HELD") {
+        order.status = "PARTIAL";
+        order.hold_code = order.hold_code ?? code;
+        order.hold_until = order.hold_until ?? holdUntil;
+        order.pnr = order.pnr ?? pnr;
+        order.pay_by = null;
+        order.payment_lock_expires_at = null;
+        order.support_escalated_at = now;
+      }
+      order.updated_at = now;
+      return { rows: [], rowCount: 1 };
+    }
+    // OTA-043: schedule change recorded, payment stopped.
+    if (sql.startsWith("UPDATE orders") && sql.includes("SET schedule_changed_at")) {
+      const [now, orderId] = params as [Date, string];
+      const order = this.mustOrder(orderId);
+      order.schedule_changed_at = order.schedule_changed_at ?? now;
+      order.pay_by = null;
+      order.payment_lock_expires_at = null;
+      order.updated_at = now;
       return { rows: [], rowCount: 1 };
     }
     if (sql.startsWith("UPDATE orders") && sql.includes("SET status = 'HELD'")) {
@@ -417,6 +525,35 @@ class FakeDb implements Db {
       });
       return { rows: [], rowCount: 1 };
     }
+    // OTA-043: per-direction PNR upsert.
+    if (sql.startsWith("INSERT INTO order_pnrs")) {
+      const [orderId, direction, status, pnr, passengerCount, departureAt,
+        previousDepartureAt, scheduleChanged, reason] = params as [
+        string, string, string, string | null, number, Date | null,
+        Date | null, boolean, string | null,
+      ];
+      const leg: FakeLeg = {
+        order_id: orderId, direction, status, pnr,
+        passenger_count: passengerCount, departure_at: departureAt,
+        previous_departure_at: previousDepartureAt,
+        schedule_changed: scheduleChanged, reason,
+      };
+      const idx = this.orderPnrs.findIndex(
+        (l) => l.order_id === orderId && l.direction === direction,
+      );
+      if (idx >= 0) this.orderPnrs[idx] = leg;
+      else this.orderPnrs.push(leg);
+      return { rows: [], rowCount: 1 };
+    }
+    // OTA-041: notification outbox insert (dedupe_key UNIQUE).
+    if (sql.startsWith("INSERT INTO notification_outbox")) {
+      const [, orderId, kind, dedupeKey] = params as [string, string, string, string];
+      if (this.notifications.some((n) => n.dedupe_key === dedupeKey)) {
+        return { rows: [], rowCount: 0 };
+      }
+      this.notifications.push({ order_id: orderId, kind, dedupe_key: dedupeKey });
+      return { rows: [], rowCount: 1 };
+    }
     throw new Error(`FakeDb does not understand SQL: ${sql}`);
   }
 
@@ -458,6 +595,12 @@ function seed(
     support_escalated_at: null,
     pay_by: null,
     updated_at: T0,
+    schedule_changed_at: null,
+    passenger_count: 2,
+    departure_at: "2026-12-20T06:00:00+07:00",
+    order_code: "OTA123456",
+    contact: { email: "enc:v1:fake" },
+    offer: { origin: "HAN", destination: "SGN", departureAt: "2026-12-20T06:00:00+07:00" },
     ...orderOverrides,
   };
   const cmd: FakeCommand = {
@@ -534,6 +677,7 @@ describe("pnrFor / referenceHash / confirmHold (OTA-030)", () => {
       confirmedTotalVnd: 1_500_000,
       priceDeltaVnd: 0,
       reason: null,
+      legs: [{ direction: "outbound", status: "HELD", pnr: pnrFor("client-ref-1"), reason: null, scheduleChanged: false }],
     });
   });
 
@@ -545,6 +689,7 @@ describe("pnrFor / referenceHash / confirmHold (OTA-030)", () => {
       confirmedTotalVnd: 1_616_000,
       priceDeltaVnd: 116_000,
       reason: null,
+      legs: [{ direction: "outbound", status: "HELD", pnr: pnrFor("client-ref-1"), reason: null, scheduleChanged: false }],
     });
   });
 
@@ -555,6 +700,7 @@ describe("pnrFor / referenceHash / confirmHold (OTA-030)", () => {
       confirmedTotalVnd: null,
       priceDeltaVnd: null,
       reason: null,
+      legs: [{ direction: "outbound", status: "UNKNOWN", pnr: null, reason: null, scheduleChanged: false }],
     });
   });
 
@@ -877,6 +1023,7 @@ describe("retrieveBooking + processRetrieve (OTA-031, TC-25)", () => {
       priceDeltaVnd: 0,
       reason: null,
       sourceVersion: 123,
+      legs: [{ direction: "outbound", status: "HELD", pnr: pnrFor("client-ref-1"), reason: null, scheduleChanged: false }],
     });
     const changed = retrieveBooking("client-ref-1", "price-change", 1_500_000, 50_000, 123);
     expect(changed.status).toBe("HELD");
@@ -1238,5 +1385,88 @@ describe("worker loop helpers", () => {
     expect(backoffDelayMs(3)).toBe(4_000);
     expect(backoffDelayMs(6)).toBe(30_000);
     expect(backoffDelayMs(20)).toBe(30_000);
+  });
+});
+
+describe("OTA-043 multi-PNR partial + schedule change", () => {
+  it("partial-return-failed: PARTIAL, payment stopped, 2 legs, no held notice", async () => {
+    const db = new FakeDb();
+    const { cmd, order } = seed(db, { scenario: "partial-return-failed" });
+
+    expect(await processOnce(db, T0)).toMatchObject({ action: "partial", attempts: 1 });
+
+    expect(cmd.status).toBe("DONE");
+    expect(order.status).toBe("PARTIAL");
+    expect(order.pnr).toBe(pnrFor("client-ref-1:outbound"));
+    expect(order.pay_by).toBeNull();
+    expect(order.payment_lock_expires_at).toBeNull();
+    expect(order.support_escalated_at?.getTime()).toBe(T0.getTime());
+    expect(order.booked_total_price_vnd).toBeNull();
+    expect(db.orderPnrs).toHaveLength(2);
+    expect(db.orderPnrs[0]).toMatchObject({
+      direction: "outbound", status: "HELD",
+      pnr: pnrFor("client-ref-1:outbound"), passenger_count: 2, schedule_changed: false,
+    });
+    expect(db.orderPnrs[0].departure_at?.toISOString()).toBe("2026-12-19T23:00:00.000Z");
+    expect(db.orderPnrs[1]).toMatchObject({
+      direction: "return", status: "REJECTED", pnr: null,
+      passenger_count: 2, reason: "RETURN_SOLD_OUT",
+    });
+    expect(db.events.map((e) => e.type)).toEqual(["BOOK_PARTIAL"]);
+    expect(db.reconciliation).toMatchObject([{ outcome: "PARTIAL", price_delta_vnd: null }]);
+    expect(db.notifications.map((n) => n.kind)).toEqual(["ORDER_PARTIAL"]);
+    // Terminal: a restart never reprocesses it into a second booking.
+    expect(await processOnce(db, at(60_000))).toEqual({ action: "idle" });
+    expect(db.orderPnrs).toHaveLength(2);
+  });
+
+  it("schedule-changed: HELD but payment stopped, leg moved +90m, no held/reminder notice", async () => {
+    const db = new FakeDb();
+    const { order } = seed(db, { scenario: "schedule-changed" });
+
+    expect(await processOnce(db, T0)).toMatchObject({ action: "held", attempts: 1 });
+
+    expect(order.status).toBe("HELD");
+    expect(order.schedule_changed_at?.getTime()).toBe(T0.getTime());
+    expect(order.pay_by).toBeNull();
+    expect(order.payment_lock_expires_at).toBeNull();
+    expect(db.orderPnrs).toHaveLength(1);
+    expect(db.orderPnrs[0]).toMatchObject({
+      direction: "outbound", status: "HELD", passenger_count: 2, schedule_changed: true,
+    });
+    // Booked 06:00+07 -> moved to 07:30+07, previous kept.
+    expect(db.orderPnrs[0].previous_departure_at?.toISOString()).toBe("2026-12-19T23:00:00.000Z");
+    expect(db.orderPnrs[0].departure_at?.toISOString()).toBe("2026-12-20T00:30:00.000Z");
+    expect(db.events.map((e) => e.type)).toEqual(["BOOK_HELD", "SCHEDULE_CHANGED"]);
+    expect(db.notifications.map((n) => n.kind)).toEqual(["SCHEDULE_CHANGED"]);
+  });
+
+  it("success writes one HELD outbound leg + held/reminder notices", async () => {
+    const db = new FakeDb();
+    seed(db);
+    expect(await processOnce(db, T0)).toMatchObject({ action: "held" });
+    expect(db.orderPnrs).toMatchObject([{
+      direction: "outbound", status: "HELD", pnr: pnrFor("client-ref-1"), passenger_count: 2,
+    }]);
+    expect(db.notifications.map((n) => n.kind)).toEqual(["ORDER_HELD", "HOLD_EXPIRY_REMINDER"]);
+  });
+
+  it("retrieve applies PARTIAL for a partial-return-failed order", async () => {
+    const db = new FakeDb();
+    const { order } = seed(
+      db,
+      { scenario: "partial-return-failed", status: "DONE", updated_at: at(1_000) },
+      { status: "UNKNOWN" },
+    );
+    seedRetrieve(db);
+
+    expect(await processOnce(db, at(2_000))).toMatchObject({ action: "retrieved" });
+    expect(order.status).toBe("PARTIAL");
+    expect(order.pnr).toBe(pnrFor("client-ref-1:outbound"));
+    expect(order.pay_by).toBeNull();
+    expect(db.orderPnrs.map((l) => `${l.direction}:${l.status}`))
+      .toEqual(["outbound:HELD", "return:REJECTED"]);
+    expect(db.reconciliation).toMatchObject([{ outcome: "PARTIAL" }]);
+    expect(db.notifications.map((n) => n.kind)).toEqual(["ORDER_PARTIAL"]);
   });
 });

@@ -71,7 +71,7 @@ const QUOTE_TTL_MS = 15 * 60_000;
 /** OTA-018: search-cache lifetime. A search older than this is stale:
  *  its offers must not be quoted — the client re-searches instead. */
 const SEARCH_TTL_MS = 30 * 60_000;
-const SCENARIOS: Scenario[] = ["success", "price-change", "lost-response", "lost-response-unresolved", "sold-out", "rejected"];
+const SCENARIOS: Scenario[] = ["success", "price-change", "lost-response", "lost-response-unresolved", "sold-out", "rejected", "partial-return-failed", "schedule-changed"];
 /** OTA-021: cabins the search form may request (contracts CabinClass). */
 const CABIN_CLASSES: CabinClass[] = ["ECONOMY", "PREMIUM_ECONOMY", "BUSINESS", "FIRST"];
 
@@ -168,8 +168,19 @@ function quoteView(q: QuoteRecord): FlightQuote {
   };
 }
 
+/** OTA-043: schedule change is recorded on the order and/or its legs. */
+function orderScheduleChanged(o: OrderRecord): boolean {
+  return o.scheduleChangedAt !== null || o.legs.some((l) => l.scheduleChanged);
+}
+/** OTA-043: PARTIAL or schedule-changed orders must not be paid. */
+function orderPaymentBlocked(o: OrderRecord): boolean {
+  return o.status === "PARTIAL" || orderScheduleChanged(o);
+}
+
 function orderView(o: OrderRecord): Order {
-  const { nextStep, actions } = orderPresentation(o.status);
+  const scheduleChanged = orderScheduleChanged(o);
+  const paymentBlocked = orderPaymentBlocked(o);
+  const { nextStep, actions } = orderPresentation(o.status, { scheduleChanged });
   return {
     orderId: o.orderId,
     orderCode: o.orderCode,
@@ -178,7 +189,9 @@ function orderView(o: OrderRecord): Order {
     serviceFeeVnd: o.serviceFeeVnd,
     holdCode: o.holdCode,
     holdUntil: o.holdUntil,
-    payBy: o.payBy ?? o.holdUntil,
+    // OTA-043: no payment deadline while payment is blocked — never
+    // fall back to holdUntil, that would invite paying a half trip.
+    payBy: paymentBlocked ? null : (o.payBy ?? o.holdUntil),
     // OTA-030: provider confirmation (null until the worker books).
     pnr: o.pnr,
     bookedTotalPriceVnd: o.bookedTotalPriceVnd,
@@ -190,6 +203,10 @@ function orderView(o: OrderRecord): Order {
     // OTA-032: payment-lock deadline + support hand-off.
     paymentLockExpiresAt: o.paymentLockExpiresAt,
     supportEscalatedAt: o.supportEscalatedAt,
+    // OTA-043: per-direction state + payment block.
+    legs: o.legs,
+    paymentBlocked,
+    scheduleChanged,
     passengers: o.passengers,
     contact: o.contact,
     offer: o.offer,
@@ -203,7 +220,9 @@ function orderView(o: OrderRecord): Order {
 /** OTA-040: what a lookup grant may see — no DOB, masked contact, no
  *  write actions. The owning session still gets the full orderView. */
 function lookupOrderView(o: OrderRecord): OrderLookupOrderView {
-  const { nextStep } = orderPresentation(o.status);
+  const scheduleChanged = orderScheduleChanged(o);
+  const paymentBlocked = orderPaymentBlocked(o);
+  const { nextStep } = orderPresentation(o.status, { scheduleChanged });
   return {
     orderCode: o.orderCode,
     status: o.status,
@@ -211,7 +230,7 @@ function lookupOrderView(o: OrderRecord): OrderLookupOrderView {
     serviceFeeVnd: o.serviceFeeVnd,
     bookedTotalPriceVnd: o.bookedTotalPriceVnd,
     holdUntil: o.holdUntil,
-    payBy: o.payBy ?? o.holdUntil,
+    payBy: paymentBlocked ? null : (o.payBy ?? o.holdUntil),
     pnr: o.pnr,
     passengers: o.passengers.map((p) => ({
       type: p.type, firstName: p.firstName, lastName: p.lastName,
@@ -219,6 +238,17 @@ function lookupOrderView(o: OrderRecord): OrderLookupOrderView {
     contactMasked: maskContact(o.contact),
     offer: o.offer,
     createdAt: o.createdAt,
+    // OTA-043: leg state, but no per-leg PNR in the lookup view.
+    legs: o.legs.map((l) => ({
+      direction: l.direction,
+      status: l.status,
+      passengerCount: l.passengerCount,
+      departureAt: l.departureAt,
+      previousDepartureAt: l.previousDepartureAt,
+      scheduleChanged: l.scheduleChanged,
+    })),
+    paymentBlocked,
+    scheduleChanged,
     nextStep,
     actions: [],
   };
@@ -226,7 +256,7 @@ function lookupOrderView(o: OrderRecord): OrderLookupOrderView {
 
 /** OTA-042: every order status support may filter by (contracts). */
 const ORDER_STATUSES: OrderStatus[] = [
-  "DRAFT", "PENDING", "HELD", "UNKNOWN", "REJECTED", "SUPPORT_REVIEW", "EXPIRED",
+  "DRAFT", "PENDING", "HELD", "UNKNOWN", "REJECTED", "SUPPORT_REVIEW", "EXPIRED", "PARTIAL",
 ];
 const SUPPORT_SEARCH_LIMIT = 50;
 const SUPPORT_NOTE_MAX_CHARS = 2000;
@@ -252,6 +282,20 @@ function supportOrderView(o: OrderRecord, assignee: string | null) {
       type: p.type,
       nameMasked: maskPassengerName(p.firstName, p.lastName),
     })),
+    // OTA-043: masked per-leg PNRs so support can see which direction
+    // is held/refused without a usable booking code.
+    legs: o.legs.map((l) => ({
+      direction: l.direction,
+      status: l.status,
+      pnrMasked: maskPnr(l.pnr),
+      passengerCount: l.passengerCount,
+      departureAt: l.departureAt,
+      previousDepartureAt: l.previousDepartureAt,
+      scheduleChanged: l.scheduleChanged,
+      reason: l.reason,
+    })),
+    paymentBlocked: orderPaymentBlocked(o),
+    scheduleChanged: orderScheduleChanged(o),
     assignee,
     createdAt: o.createdAt,
     supportEscalatedAt: o.supportEscalatedAt,

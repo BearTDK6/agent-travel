@@ -1,6 +1,6 @@
 import type { CabinClass } from "@ota/contracts";
 
-export type Scenario = "success" | "price-change" | "lost-response" | "sold-out" | "rejected";
+export type Scenario = "success" | "price-change" | "lost-response" | "sold-out" | "rejected" | "partial-return-failed" | "schedule-changed";
 export type PassengerType = "ADT" | "CHD" | "INF";
 export type { CabinClass } from "@ota/contracts";
 
@@ -53,6 +53,11 @@ export interface Order {
   retrieveVersion?: number; lastRetrievedAt?: string | null;
   // OTA-032: payment-lock deadline + support hand-off.
   paymentLockExpiresAt?: string | null; supportEscalatedAt?: string | null;
+  // OTA-043: per-direction state + payment block (PARTIAL/schedule).
+  legs?: { direction: string; status: string; pnr?: string | null;
+    passengerCount: number; departureAt?: string | null;
+    previousDepartureAt?: string | null; scheduleChanged: boolean }[];
+  paymentBlocked?: boolean; scheduleChanged?: boolean;
   passengers?: PassengerInput[]; contact?: ContactInput;
   offer?: Offer | null; scenario?: string; nextStep?: string; actions?: string[];
 }

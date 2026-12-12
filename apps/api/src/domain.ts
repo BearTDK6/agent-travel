@@ -275,7 +275,18 @@ function stableStringify(value: unknown): string {
   return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${stableStringify(v)}`).join(",")}}`;
 }
 
-export function orderPresentation(status: OrderStatus): { nextStep: string; actions: string[] } {
+export function orderPresentation(
+  status: OrderStatus,
+  opts: { scheduleChanged?: boolean } = {},
+): { nextStep: string; actions: string[] } {
+  // OTA-043: a held order whose departure moved is NOT payable until
+  // the customer accepts the new time — support owns the conversation.
+  if (status === "HELD" && opts.scheduleChanged) {
+    return {
+      nextStep: "Hãng đã thay đổi giờ khởi hành của chuyến bay. Vui lòng chưa thanh toán — bộ phận hỗ trợ sẽ liên hệ để xác nhận giờ bay mới với bạn.",
+      actions: ["CONTACT_SUPPORT"],
+    };
+  }
   switch (status) {
     case "DRAFT":
       return { nextStep: "Đơn đã được lưu. Vui lòng xác nhận giữ chỗ để hoàn tất đặt vé.", actions: ["BOOK"] };
@@ -293,6 +304,14 @@ export function orderPresentation(status: OrderStatus): { nextStep: string; acti
       // SystemConfig (FE renders it) — never hard-code it here.
       return {
         nextStep: "Chưa xác minh được trạng thái giữ chỗ với hãng sau nhiều lần kiểm tra. Bộ phận hỗ trợ đang xử lý đơn này, vui lòng không đặt lại và liên hệ kênh hỗ trợ để được kiểm tra.",
+        actions: ["CONTACT_SUPPORT"],
+      };
+    case "PARTIAL":
+      // OTA-043: one direction held, the other refused. Payment is
+      // blocked (payBy null) — support re-books/refunds, the customer
+      // must not pay for a half trip or place a second booking.
+      return {
+        nextStep: "Chỉ một chiều của chuyến đi được giữ chỗ, chiều còn lại hãng chưa giữ được. Vui lòng chưa thanh toán và không đặt lại — bộ phận hỗ trợ đang xử lý đơn này và sẽ liên hệ với bạn.",
         actions: ["CONTACT_SUPPORT"],
       };
     case "EXPIRED":

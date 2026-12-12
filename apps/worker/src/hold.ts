@@ -46,7 +46,10 @@
  * transaction. The reconcile path below already covers that crash window.
  */
 import { createHash } from "node:crypto";
+import { aggregateLegStatus, paymentBlockedFor, type ProviderLeg } from "./legs.js";
 import { enqueueNotification } from "./notify.js";
+
+export type { LegDirection, LegStatus, ProviderLeg } from "./legs.js";
 
 export const HOLD_DURATION_MS = 2 * 60 * 60 * 1000; // hold_until = now + 2h
 export const RECONCILE_AFTER_MS = 5_000; // UNKNOWN -> reconcile after ~5s
@@ -97,6 +100,8 @@ export type ProcessOutcome =
   | {
       action:
         | "held"
+        /** OTA-043: some legs held, some refused — payment blocked. */
+        | "partial"
         | "unknown"
         | "reconciled"
         | "rejected"
@@ -180,7 +185,7 @@ function roundToThousand(vnd: number): number {
 export const PRICE_CHANGE_FACTOR = 1.08;
 
 export interface ConfirmHoldResult {
-  outcome: "held" | "rejected" | "unknown";
+  outcome: "held" | "rejected" | "unknown" | "partial";
   /** Provider booking reference (PNR). Only for held outcomes. */
   pnr: string | null;
   /** Total the provider confirmed. Only for held outcomes. */
@@ -189,6 +194,28 @@ export interface ConfirmHoldResult {
   priceDeltaVnd: number | null;
   /** Machine-readable reason for a rejection (null otherwise). */
   reason: string | null;
+  /** OTA-043: per-direction provider state. One outbound leg for
+   *  one-way outcomes; outbound+return for a partial. */
+  legs: ProviderLeg[];
+}
+
+/** OTA-043: how far the fake schedule-change moves the departure. */
+export const SCHEDULE_CHANGE_OFFSET_MINUTES = 90;
+
+function singleLeg(
+  status: ProviderLeg["status"],
+  pnr: string | null,
+  reason: string | null = null,
+  scheduleChanged = false,
+): ProviderLeg[] {
+  return [{
+    direction: "outbound",
+    status,
+    pnr,
+    reason,
+    scheduleChanged,
+    ...(scheduleChanged ? { departureOffsetMinutes: SCHEDULE_CHANGE_OFFSET_MINUTES } : {}),
+  }];
 }
 
 /**
@@ -203,6 +230,10 @@ export interface ConfirmHoldResult {
  *                    inconclusive too (OTA-032 escalation path)
  *   sold-out       → rejected (seat gone between quote and book)
  *   rejected       → rejected (provider refuses the hold)
+ *   partial-return-failed → partial (OTA-043: outbound held on its own
+ *                    PNR, return refused — payment blocked, support)
+ *   schedule-changed → held, but the departure moved +90m (OTA-043:
+ *                    payment blocked until the customer accepts)
  * Any other scenario behaves like success (defensive default).
  */
 export function confirmHold(
@@ -212,13 +243,41 @@ export function confirmHold(
   serviceFeeVnd: number,
 ): ConfirmHoldResult {
   if (scenario === "sold-out") {
-    return { outcome: "rejected", pnr: null, confirmedTotalVnd: null, priceDeltaVnd: null, reason: "SOLD_OUT" };
+    return { outcome: "rejected", pnr: null, confirmedTotalVnd: null, priceDeltaVnd: null, reason: "SOLD_OUT", legs: singleLeg("REJECTED", null, "SOLD_OUT") };
   }
   if (scenario === "rejected") {
-    return { outcome: "rejected", pnr: null, confirmedTotalVnd: null, priceDeltaVnd: null, reason: "PROVIDER_REJECTED" };
+    return { outcome: "rejected", pnr: null, confirmedTotalVnd: null, priceDeltaVnd: null, reason: "PROVIDER_REJECTED", legs: singleLeg("REJECTED", null, "PROVIDER_REJECTED") };
   }
   if (scenario === "lost-response" || scenario === "lost-response-unresolved") {
-    return { outcome: "unknown", pnr: null, confirmedTotalVnd: null, priceDeltaVnd: null, reason: null };
+    return { outcome: "unknown", pnr: null, confirmedTotalVnd: null, priceDeltaVnd: null, reason: null, legs: singleLeg("UNKNOWN", null) };
+  }
+  if (scenario === "partial-return-failed") {
+    // OTA-043: multi-PNR — outbound held on its own PNR, return
+    // refused. No confirmed total: the price of a half trip is not a
+    // price the customer may pay.
+    const outboundPnr = pnrFor(`${clientRef}:outbound`);
+    return {
+      outcome: "partial",
+      pnr: outboundPnr,
+      confirmedTotalVnd: null,
+      priceDeltaVnd: null,
+      reason: "RETURN_SOLD_OUT",
+      legs: [
+        { direction: "outbound", status: "HELD", pnr: outboundPnr, reason: null, scheduleChanged: false },
+        { direction: "return", status: "REJECTED", pnr: null, reason: "RETURN_SOLD_OUT", scheduleChanged: false },
+      ],
+    };
+  }
+  if (scenario === "schedule-changed") {
+    const pnr = pnrFor(clientRef);
+    return {
+      outcome: "held",
+      pnr,
+      confirmedTotalVnd: orderTotalVnd,
+      priceDeltaVnd: 0,
+      reason: null,
+      legs: singleLeg("HELD", pnr, null, true),
+    };
   }
   if (scenario === "price-change") {
     const confirmedTotalVnd =
@@ -229,6 +288,7 @@ export function confirmHold(
       confirmedTotalVnd,
       priceDeltaVnd: confirmedTotalVnd - orderTotalVnd,
       reason: null,
+      legs: singleLeg("HELD", pnrFor(clientRef)),
     };
   }
   return {
@@ -237,6 +297,7 @@ export function confirmHold(
     confirmedTotalVnd: orderTotalVnd,
     priceDeltaVnd: 0,
     reason: null,
+    legs: singleLeg("HELD", pnrFor(clientRef)),
   };
 }
 
@@ -245,7 +306,7 @@ export interface RetrieveBookingResult {
   found: boolean;
   /** Provider-side status of the booking right now. "UNKNOWN" only
    *  with found=false (OTA-032: reference not conclusive yet). */
-  status: "HELD" | "REJECTED" | "UNKNOWN";
+  status: "HELD" | "REJECTED" | "UNKNOWN" | "PARTIAL";
   /** Provider booking reference (PNR). Only for held outcomes. */
   pnr: string | null;
   /** Total the provider confirms. Only for held outcomes. */
@@ -264,6 +325,8 @@ export interface RetrieveBookingResult {
    * "newer" and the stale guard could never fire.
    */
   sourceVersion: number;
+  /** OTA-043: per-direction provider state (see confirmHold). */
+  legs: ProviderLeg[];
 }
 
 /**
@@ -291,18 +354,31 @@ export function retrieveBooking(
   if (scenario === "lost-response-unresolved") {
     // OTA-032: the provider cannot confirm or deny this reference yet.
     // found=false — a retrieve must not guess HELD/REJECTED from it.
-    return { found: false, status: "UNKNOWN", pnr: null, confirmedTotalVnd: null, priceDeltaVnd: null, reason: "REFERENCE_INCONCLUSIVE", sourceVersion };
+    return { found: false, status: "UNKNOWN", pnr: null, confirmedTotalVnd: null, priceDeltaVnd: null, reason: "REFERENCE_INCONCLUSIVE", sourceVersion, legs: singleLeg("UNKNOWN", null) };
   }
   if (scenario === "sold-out") {
-    return { found: true, status: "REJECTED", pnr: null, confirmedTotalVnd: null, priceDeltaVnd: null, reason: "SOLD_OUT", sourceVersion };
+    return { found: true, status: "REJECTED", pnr: null, confirmedTotalVnd: null, priceDeltaVnd: null, reason: "SOLD_OUT", sourceVersion, legs: singleLeg("REJECTED", null, "SOLD_OUT") };
   }
   if (scenario === "rejected") {
-    return { found: true, status: "REJECTED", pnr: null, confirmedTotalVnd: null, priceDeltaVnd: null, reason: "PROVIDER_REJECTED", sourceVersion };
+    return { found: true, status: "REJECTED", pnr: null, confirmedTotalVnd: null, priceDeltaVnd: null, reason: "PROVIDER_REJECTED", sourceVersion, legs: singleLeg("REJECTED", null, "PROVIDER_REJECTED") };
   }
   // Held at the provider — including lost-response, where confirmHold
   // says "unknown" only because the response never arrived. Retrieve
   // resolves that uncertainty from the provider's own record.
   const confirm = confirmHold(clientRef, scenario, orderTotalVnd, serviceFeeVnd);
+  if (confirm.outcome === "partial") {
+    // OTA-043: provider truth is a half-held trip.
+    return {
+      found: true,
+      status: "PARTIAL",
+      pnr: confirm.pnr,
+      confirmedTotalVnd: null,
+      priceDeltaVnd: null,
+      reason: confirm.reason,
+      sourceVersion,
+      legs: confirm.legs,
+    };
+  }
   return {
     found: true,
     status: "HELD",
@@ -311,6 +387,9 @@ export function retrieveBooking(
     priceDeltaVnd: confirm.priceDeltaVnd ?? 0,
     reason: null,
     sourceVersion,
+    // lost-response confirm says UNKNOWN leg; the provider record
+    // found here is HELD, so mirror that, not the lost response.
+    legs: confirm.outcome === "held" ? confirm.legs : singleLeg("HELD", confirm.pnr ?? pnrFor(clientRef)),
   };
 }
 
@@ -320,11 +399,13 @@ export interface ReferenceLookupResult {
    * inconclusive = provider cannot confirm or deny the reference yet
    * (OTA-032) — retry the LOOKUP with backoff, never re-send Book.
    */
-  outcome: "held" | "rejected" | "inconclusive";
+  outcome: "held" | "rejected" | "inconclusive" | "partial";
   pnr: string | null;
   confirmedTotalVnd: number | null;
   priceDeltaVnd: number | null;
   reason: string | null;
+  /** OTA-043: per-direction provider state (see confirmHold). */
+  legs: ProviderLeg[];
 }
 
 /**
@@ -347,11 +428,14 @@ export function lookupByReference(
   serviceFeeVnd: number,
 ): ReferenceLookupResult {
   if (scenario === "lost-response-unresolved") {
-    return { outcome: "inconclusive", pnr: null, confirmedTotalVnd: null, priceDeltaVnd: null, reason: "REFERENCE_INCONCLUSIVE" };
+    return { outcome: "inconclusive", pnr: null, confirmedTotalVnd: null, priceDeltaVnd: null, reason: "REFERENCE_INCONCLUSIVE", legs: singleLeg("UNKNOWN", null) };
   }
   const confirm = confirmHold(clientRef, scenario, orderTotalVnd, serviceFeeVnd);
   if (confirm.outcome === "rejected") {
-    return { outcome: "rejected", pnr: null, confirmedTotalVnd: null, priceDeltaVnd: null, reason: confirm.reason };
+    return { outcome: "rejected", pnr: null, confirmedTotalVnd: null, priceDeltaVnd: null, reason: confirm.reason, legs: confirm.legs };
+  }
+  if (confirm.outcome === "partial") {
+    return { outcome: "partial", pnr: confirm.pnr, confirmedTotalVnd: null, priceDeltaVnd: null, reason: confirm.reason, legs: confirm.legs };
   }
   // Held on lookup — including "lost-response": the response was lost,
   // not the hold. confirmHold's unknown has no PNR/total, so fall back
@@ -362,6 +446,7 @@ export function lookupByReference(
     confirmedTotalVnd: confirm.confirmedTotalVnd ?? orderTotalVnd,
     priceDeltaVnd: confirm.priceDeltaVnd ?? 0,
     reason: null,
+    legs: confirm.outcome === "held" ? confirm.legs : singleLeg("HELD", confirm.pnr ?? pnrFor(clientRef)),
   };
 }
 
@@ -443,20 +528,175 @@ const CLAIM_PENDING_SQL = `
   FOR UPDATE SKIP LOCKED`;
 
 const SELECT_ORDER_PRICING_SQL = `
-  SELECT total_price_vnd, service_fee_vnd
+  SELECT total_price_vnd, service_fee_vnd,
+         (SELECT count(*) FROM order_passengers WHERE order_id = orders.id) AS passenger_count,
+         offer->>'departureAt' AS departure_at
   FROM orders
   WHERE id = $1`;
+
+interface OrderPricing {
+  totalPriceVnd: number;
+  serviceFeeVnd: number;
+  /** OTA-043: passengers per leg (same party on every direction). */
+  passengerCount: number;
+  /** OTA-043: booked outbound departure from the offer snapshot. */
+  departureAt: string | null;
+}
 
 async function readOrderPricing(
   client: DbClient,
   orderId: string,
-): Promise<{ totalPriceVnd: number; serviceFeeVnd: number }> {
-  const { rows } = await client.query<{ total_price_vnd: unknown; service_fee_vnd: unknown }>(
-    SELECT_ORDER_PRICING_SQL,
-    [orderId],
-  );
+): Promise<OrderPricing> {
+  const { rows } = await client.query<{
+    total_price_vnd: unknown;
+    service_fee_vnd: unknown;
+    passenger_count: unknown;
+    departure_at: unknown;
+  }>(SELECT_ORDER_PRICING_SQL, [orderId]);
   if (rows.length === 0) throw new Error(`no order ${orderId}`);
-  return { totalPriceVnd: Number(rows[0].total_price_vnd), serviceFeeVnd: Number(rows[0].service_fee_vnd) };
+  return {
+    totalPriceVnd: Number(rows[0].total_price_vnd),
+    serviceFeeVnd: Number(rows[0].service_fee_vnd),
+    passengerCount: Number(rows[0].passenger_count ?? 0),
+    departureAt: typeof rows[0].departure_at === "string" ? rows[0].departure_at : null,
+  };
+}
+
+/**
+ * OTA-043: upsert the per-direction PNR rows (order_pnrs) in the same
+ * transaction as the order status change. departure_at is the current
+ * departure (booked + schedule-change offset); previous_departure_at
+ * keeps the booked time when the provider moved it.
+ */
+const UPSERT_ORDER_PNR_SQL = `
+  INSERT INTO order_pnrs
+    (order_id, direction, status, pnr, passenger_count, departure_at,
+     previous_departure_at, schedule_changed, reason, updated_at)
+  VALUES ($1, $2, $3, $4, $5, $6::timestamptz, $7::timestamptz, $8, $9, $10::timestamptz)
+  ON CONFLICT (order_id, direction) DO UPDATE SET
+    status = EXCLUDED.status, pnr = EXCLUDED.pnr,
+    passenger_count = EXCLUDED.passenger_count,
+    departure_at = EXCLUDED.departure_at,
+    previous_departure_at = EXCLUDED.previous_departure_at,
+    schedule_changed = EXCLUDED.schedule_changed,
+    reason = EXCLUDED.reason, updated_at = EXCLUDED.updated_at`;
+
+async function upsertLegs(
+  client: DbClient,
+  orderId: string,
+  legs: ProviderLeg[],
+  pricing: Pick<OrderPricing, "passengerCount" | "departureAt">,
+  now: Date,
+): Promise<void> {
+  const booked = pricing.departureAt ? new Date(pricing.departureAt) : null;
+  const bookedValid = booked && !Number.isNaN(booked.getTime()) ? booked : null;
+  for (const leg of legs) {
+    const offsetMs = (leg.departureOffsetMinutes ?? 0) * 60_000;
+    await client.query(UPSERT_ORDER_PNR_SQL, [
+      orderId,
+      leg.direction,
+      leg.status,
+      leg.pnr,
+      pricing.passengerCount,
+      bookedValid ? new Date(bookedValid.getTime() + offsetMs) : null,
+      leg.scheduleChanged ? bookedValid : null,
+      leg.scheduleChanged,
+      leg.reason,
+      now,
+    ]);
+  }
+}
+
+/**
+ * OTA-043: partial hold — outbound PNR kept on the order, payment
+ * stopped (pay_by + lock cleared), support owns it from now. The
+ * <> 'HELD' guard mirrors the rejection path: a fully held order is
+ * never downgraded to partial by a late outcome.
+ */
+const MARK_ORDER_PARTIAL_SQL = `
+  UPDATE orders
+  SET status = 'PARTIAL',
+      hold_code = COALESCE(hold_code, $2),
+      hold_until = COALESCE(hold_until, $3::timestamptz),
+      pnr = COALESCE(pnr, $4),
+      pay_by = NULL,
+      payment_lock_expires_at = NULL,
+      support_escalated_at = $1::timestamptz,
+      updated_at = $1::timestamptz
+  WHERE id = $5 AND status <> 'HELD'`;
+
+/**
+ * OTA-043: record a provider schedule change and stop payment until
+ * the customer accepts the new departure (support resolves it).
+ */
+const MARK_SCHEDULE_CHANGED_SQL = `
+  UPDATE orders
+  SET schedule_changed_at = COALESCE(schedule_changed_at, $1::timestamptz),
+      pay_by = NULL,
+      payment_lock_expires_at = NULL,
+      updated_at = $1::timestamptz
+  WHERE id = $2`;
+
+/** OTA-043: shared partial outcome for dispatch + reconcile. Writes
+ *  order/command/legs/event/reconciliation/notification — the caller
+ *  commits. No ORDER_HELD / reminder: payment is stopped. */
+async function applyPartialOutcome(
+  client: DbClient,
+  input: {
+    now: Date;
+    orderId: string;
+    commandId: string;
+    clientRef: string;
+    scenario: string | null;
+    legs: ProviderLeg[];
+    pnr: string | null;
+    reason: string | null;
+    pricing: OrderPricing;
+  },
+): Promise<void> {
+  const { now } = input;
+  await client.query(MARK_ORDER_PARTIAL_SQL, [
+    now,
+    holdCodeFor(input.clientRef),
+    new Date(now.getTime() + HOLD_DURATION_MS),
+    input.pnr,
+    input.orderId,
+  ]);
+  await client.query(
+    "UPDATE hold_commands SET status = 'DONE', updated_at = $1::timestamptz WHERE id = $2",
+    [now, input.commandId],
+  );
+  await upsertLegs(client, input.orderId, input.legs, input.pricing, now);
+  await client.query(INSERT_EVENT_SQL, [
+    input.orderId,
+    "BOOK_PARTIAL",
+    JSON.stringify({ commandId: input.commandId, scenario: input.scenario, reason: input.reason }),
+  ]);
+  await client.query(INSERT_RECONCILIATION_SQL, [
+    input.orderId,
+    input.commandId,
+    "PARTIAL",
+    referenceHash(input.pnr ?? input.clientRef),
+    null,
+    "Chỉ một chiều được giữ chỗ, chiều còn lại bị từ chối — dừng thanh toán, chuyển hỗ trợ.",
+  ]);
+  await enqueueNotification(client, input.orderId, "ORDER_PARTIAL", now);
+}
+
+/** OTA-043: schedule-change side effects after a HELD write: stop
+ *  payment, record the event, notify SCHEDULE_CHANGED (never the
+ *  held/reminder pair). Caller commits. */
+async function applyScheduleChanged(
+  client: DbClient,
+  input: { now: Date; orderId: string; commandId: string; scenario: string | null },
+): Promise<void> {
+  await client.query(MARK_SCHEDULE_CHANGED_SQL, [input.now, input.orderId]);
+  await client.query(INSERT_EVENT_SQL, [
+    input.orderId,
+    "SCHEDULE_CHANGED",
+    JSON.stringify({ commandId: input.commandId, scenario: input.scenario }),
+  ]);
+  await enqueueNotification(client, input.orderId, "SCHEDULE_CHANGED", input.now);
 }
 
 // COALESCE keeps an already-issued hold_code/hold_until/pnr stable when a
@@ -515,7 +755,10 @@ const CLAIM_RETRIEVE_SQL = `
 
 const SELECT_RETRIEVE_ORDER_SQL = `
   SELECT o.id, o.status, o.scenario, o.total_price_vnd, o.service_fee_vnd,
-         o.retrieve_version, h.id AS command_id, h.client_ref,
+         o.retrieve_version, o.schedule_changed_at,
+         (SELECT count(*) FROM order_passengers WHERE order_id = o.id) AS passenger_count,
+         o.offer->>'departureAt' AS departure_at,
+         h.id AS command_id, h.client_ref,
          h.status AS command_status, h.updated_at AS command_updated_at
   FROM orders o
   LEFT JOIN hold_commands h ON h.order_id = o.id
@@ -568,6 +811,22 @@ const APPLY_RETRIEVED_REJECTED_SQL = `
  * moving it would make every later retrieve look "newer" and the stale
  * guard could never fire.
  */
+/** OTA-043: partial apply — same version guard, never downgrade a
+ *  HELD order, payment stopped, support owns it. */
+const APPLY_RETRIEVED_PARTIAL_SQL = `
+  UPDATE orders
+  SET status = 'PARTIAL',
+      hold_code = COALESCE(hold_code, $2),
+      hold_until = COALESCE(hold_until, $3::timestamptz),
+      pnr = COALESCE(pnr, $4),
+      pay_by = NULL,
+      payment_lock_expires_at = NULL,
+      support_escalated_at = $5::timestamptz,
+      retrieve_version = $6,
+      last_retrieved_at = $5::timestamptz,
+      updated_at = $5::timestamptz
+  WHERE id = $1 AND status <> 'HELD' AND retrieve_version < $6`;
+
 const MARK_COMMAND_DONE_KEEP_VERSION_SQL = `
   UPDATE hold_commands SET status = 'DONE' WHERE id = $1`;
 
@@ -600,6 +859,10 @@ interface RetrieveOrderRow {
   client_ref: string | null;
   command_status: string | null;
   command_updated_at: Date | string | null;
+  /** OTA-043: leg upsert inputs + already-recorded schedule change. */
+  passenger_count?: number | string;
+  departure_at?: string | null;
+  schedule_changed_at?: Date | string | null;
 }
 
 /**
@@ -698,14 +961,20 @@ async function processRetrieve(client: DbClient, now: Date): Promise<ProcessOutc
     await done("NOT_READY", sourceVersion, "Hãng chưa xác nhận được mã tham chiếu — đang đối soát / chờ hỗ trợ.");
     return { action: "retrieve-skipped", retrieveId: req.id, orderId: req.order_id, scenario: order.scenario };
   }
-  if (provider.status === "REJECTED" && order.status === "HELD") {
+  const legPricing: OrderPricing = {
+    totalPriceVnd,
+    serviceFeeVnd,
+    passengerCount: Number(order.passenger_count ?? 0),
+    departureAt: order.departure_at ?? null,
+  };
+  if ((provider.status === "REJECTED" || provider.status === "PARTIAL") && order.status === "HELD") {
     // A hold that exists must never be erased by a late rejection —
     // same guard as the worker's own rejection path (OTA-030).
     const outcome = await stale(
       sourceVersion,
       storedVersion,
       "CONFLICT_HELD",
-      "Hãng trả từ chối sau khi đơn đã giữ — giữ nguyên HELD.",
+      "Hãng trả từ chối/một phần sau khi đơn đã giữ — giữ nguyên HELD.",
     );
     return { ...outcome, scenario: order.scenario };
   }
@@ -754,10 +1023,68 @@ async function processRetrieve(client: DbClient, now: Date): Promise<ProcessOutc
         "Đọc lại từ hãng: hãng đã giữ chỗ.",
       ]);
     }
+    await upsertLegs(client, order.id, provider.legs, legPricing, now);
+    if (paymentBlockedFor("HELD", provider.legs) && !order.schedule_changed_at) {
+      // OTA-043: departure moved — stop payment, tell the customer.
+      await applyScheduleChanged(client, {
+        now, orderId: order.id, commandId: order.command_id, scenario: order.scenario,
+      });
+    }
     await done(
       "APPLIED",
       sourceVersion,
       statusChanged ? "Đọc lại từ hãng: đơn đã giữ chỗ." : "Đã đồng bộ, trạng thái không đổi.",
+    );
+    return { action: "retrieved", retrieveId: req.id, orderId: req.order_id, scenario: order.scenario };
+  }
+  if (provider.status === "PARTIAL") {
+    // OTA-043: half-held trip found on re-read — payment blocked.
+    const applied = await client.query(APPLY_RETRIEVED_PARTIAL_SQL, [
+      order.id,
+      holdCodeFor(order.client_ref),
+      new Date(now.getTime() + HOLD_DURATION_MS),
+      provider.pnr,
+      now,
+      sourceVersion,
+    ]);
+    if (applied.rowCount !== 1) {
+      const outcome = await stale(
+        sourceVersion,
+        storedVersion,
+        "RACE",
+        "Đã có đồng bộ mới hơn ghi trước — bỏ qua.",
+      );
+      return { ...outcome, scenario: order.scenario };
+    }
+    await client.query(MARK_COMMAND_DONE_KEEP_VERSION_SQL, [order.command_id]);
+    await upsertLegs(client, order.id, provider.legs, legPricing, now);
+    await client.query(INSERT_EVENT_SQL, [
+      order.id,
+      "RETRIEVE_APPLIED",
+      JSON.stringify({
+        retrieveId: req.id,
+        sourceVersion,
+        previousStatus: order.status,
+        status: "PARTIAL",
+      }),
+    ]);
+    if (statusChanged) {
+      await client.query(INSERT_RECONCILIATION_SQL, [
+        order.id,
+        order.command_id,
+        "PARTIAL",
+        referenceHash(provider.pnr ?? order.client_ref),
+        null,
+        "Đọc lại từ hãng: chỉ một chiều được giữ chỗ — dừng thanh toán, chuyển hỗ trợ.",
+      ]);
+      await enqueueNotification(client, order.id, "ORDER_PARTIAL", now);
+    }
+    await done(
+      "APPLIED",
+      sourceVersion,
+      statusChanged
+        ? "Đọc lại từ hãng: đơn chỉ giữ được một chiều."
+        : "Đã đồng bộ, trạng thái không đổi.",
     );
     return { action: "retrieved", retrieveId: req.id, orderId: req.order_id, scenario: order.scenario };
   }
@@ -773,6 +1100,7 @@ async function processRetrieve(client: DbClient, now: Date): Promise<ProcessOutc
     return { ...outcome, scenario: order.scenario };
   }
   await client.query(MARK_COMMAND_DONE_KEEP_VERSION_SQL, [order.command_id]);
+  await upsertLegs(client, order.id, provider.legs, legPricing, now);
   await client.query(INSERT_EVENT_SQL, [
     order.id,
     "RETRIEVE_APPLIED",
@@ -953,11 +1281,28 @@ export async function processOnce(db: Db, now: Date = new Date()): Promise<Proce
           null,
           lookup.reason ?? "PROVIDER_REJECTED",
         ]);
+        await upsertLegs(client, cmd.order_id, lookup.legs, pricing, now);
         // OTA-041: rejection notice queued in the same transaction.
         await enqueueNotification(client, cmd.order_id, "ORDER_REJECTED", now);
         await client.query("COMMIT");
         return {
           action: "rejected",
+          commandId: cmd.id,
+          orderId: cmd.order_id,
+          scenario: cmd.scenario,
+          attempts: cmd.attempts,
+        };
+      }
+      if (lookup.outcome === "partial") {
+        // OTA-043: lookup found a half-held trip — payment blocked.
+        await applyPartialOutcome(client, {
+          now, orderId: cmd.order_id, commandId: cmd.id, clientRef: cmd.client_ref,
+          scenario: cmd.scenario, legs: lookup.legs, pnr: lookup.pnr,
+          reason: lookup.reason, pricing,
+        });
+        await client.query("COMMIT");
+        return {
+          action: "partial",
           commandId: cmd.id,
           orderId: cmd.order_id,
           scenario: cmd.scenario,
@@ -996,9 +1341,17 @@ export async function processOnce(db: Db, now: Date = new Date()): Promise<Proce
         priceDeltaVnd,
         "Đối soát theo mã tham chiếu: hãng đã giữ chỗ.",
       ]);
-      // OTA-041: held notice + expiry reminder, same transaction.
-      await enqueueNotification(client, cmd.order_id, "ORDER_HELD", now);
-      await enqueueNotification(client, cmd.order_id, "HOLD_EXPIRY_REMINDER", now);
+      await upsertLegs(client, cmd.order_id, lookup.legs, pricing, now);
+      if (paymentBlockedFor(aggregateLegStatus(lookup.legs), lookup.legs)) {
+        // OTA-043: departure moved — stop payment, no held/reminder.
+        await applyScheduleChanged(client, {
+          now, orderId: cmd.order_id, commandId: cmd.id, scenario: cmd.scenario,
+        });
+      } else {
+        // OTA-041: held notice + expiry reminder, same transaction.
+        await enqueueNotification(client, cmd.order_id, "ORDER_HELD", now);
+        await enqueueNotification(client, cmd.order_id, "HOLD_EXPIRY_REMINDER", now);
+      }
       await client.query("COMMIT");
       return {
         action: "reconciled",
@@ -1070,6 +1423,7 @@ export async function processOnce(db: Db, now: Date = new Date()): Promise<Proce
         null,
         "Mất phản hồi từ hãng — chờ đối soát theo mã tham chiếu.",
       ]);
+      await upsertLegs(client, cmd.order_id, confirm.legs, pricing, now);
       await client.query("COMMIT");
       return {
         action: "unknown",
@@ -1102,11 +1456,30 @@ export async function processOnce(db: Db, now: Date = new Date()): Promise<Proce
         null,
         confirm.reason ?? "PROVIDER_REJECTED",
       ]);
+      await upsertLegs(client, cmd.order_id, confirm.legs, pricing, now);
       // OTA-041: rejection notice queued in the same transaction.
       await enqueueNotification(client, cmd.order_id, "ORDER_REJECTED", now);
       await client.query("COMMIT");
       return {
         action: "rejected",
+        commandId: cmd.id,
+        orderId: cmd.order_id,
+        scenario: cmd.scenario,
+        attempts,
+      };
+    }
+
+    if (confirm.outcome === "partial") {
+      // OTA-043: outbound held, return refused — payment blocked,
+      // support owns the order, no held/reminder notification.
+      await applyPartialOutcome(client, {
+        now, orderId: cmd.order_id, commandId: cmd.id, clientRef: cmd.client_ref,
+        scenario: cmd.scenario, legs: confirm.legs, pnr: confirm.pnr,
+        reason: confirm.reason, pricing,
+      });
+      await client.query("COMMIT");
+      return {
+        action: "partial",
         commandId: cmd.id,
         orderId: cmd.order_id,
         scenario: cmd.scenario,
@@ -1143,9 +1516,17 @@ export async function processOnce(db: Db, now: Date = new Date()): Promise<Proce
       confirm.priceDeltaVnd,
       "Hãng xác nhận giữ chỗ.",
     ]);
-    // OTA-041: held notice + expiry reminder, same transaction.
-    await enqueueNotification(client, cmd.order_id, "ORDER_HELD", now);
-    await enqueueNotification(client, cmd.order_id, "HOLD_EXPIRY_REMINDER", now);
+    await upsertLegs(client, cmd.order_id, confirm.legs, pricing, now);
+    if (paymentBlockedFor(aggregateLegStatus(confirm.legs), confirm.legs)) {
+      // OTA-043: departure moved — stop payment, no held/reminder.
+      await applyScheduleChanged(client, {
+        now, orderId: cmd.order_id, commandId: cmd.id, scenario: cmd.scenario,
+      });
+    } else {
+      // OTA-041: held notice + expiry reminder, same transaction.
+      await enqueueNotification(client, cmd.order_id, "ORDER_HELD", now);
+      await enqueueNotification(client, cmd.order_id, "HOLD_EXPIRY_REMINDER", now);
+    }
     await client.query("COMMIT");
     return {
       action: "held",

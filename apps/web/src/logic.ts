@@ -354,6 +354,9 @@ export function orderTrackingView(order: {
   holdCode?: string | null;
   pnr?: string | null;
   bookedTotalPriceVnd?: number | null;
+  /** OTA-043: payment stopped (partial trip / schedule change). */
+  paymentBlocked?: boolean;
+  scheduleChanged?: boolean;
 }): OrderTrackingView {
   const base = { showPayment: false, shouldPoll: false, doNotRebook: false, missingConfirmation: [] as string[] };
   switch (order.status) {
@@ -361,7 +364,15 @@ export function orderTrackingView(order: {
       return { ...base, category: "not-sent" };
     case "PENDING":
       return { ...base, category: "processing", shouldPoll: true, doNotRebook: true };
+    case "PARTIAL":
+      // OTA-043: half-held trip — support owns it, never payable,
+      // never re-book; polling will not resolve it quickly.
+      return { ...base, category: "partial", doNotRebook: true };
     case "HELD": {
+      if (order.paymentBlocked || order.scheduleChanged) {
+        // OTA-043: departure moved — hide payment until accepted.
+        return { ...base, category: "partial", doNotRebook: true };
+      }
       const missing: string[] = [];
       if (!order.holdCode) missing.push("mã giữ chỗ");
       if (!order.pnr) missing.push("mã đặt chỗ (PNR)");

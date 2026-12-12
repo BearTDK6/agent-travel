@@ -13,6 +13,7 @@ import type {
   FareConditions,
   FlightOffer,
   OrderContact,
+  OrderLeg,
   OrderPassenger,
   OrderStatus,
   PassengerCounts,
@@ -140,6 +141,11 @@ export interface OrderRecord {
   /** OTA-032: payment-lock deadline + support hand-off (worker-owned). */
   paymentLockExpiresAt: string | null;
   supportEscalatedAt: string | null;
+  /** OTA-043: per-direction provider state (order_pnrs; synthesized
+   *  outbound leg for orders written before the table existed). */
+  legs: OrderLeg[];
+  /** OTA-043: when the provider moved a departure (worker-owned). */
+  scheduleChangedAt: string | null;
 }
 
 /**
@@ -213,7 +219,11 @@ export type OrderEventType =
   /** OTA-032: reconcile attempts exhausted — support owns the order. */
   | "SUPPORT_ESCALATED"
   /** OTA-032: payment lock / hold deadline passed unpaid. */
-  | "PAYMENT_LOCK_EXPIRED";
+  | "PAYMENT_LOCK_EXPIRED"
+  /** OTA-043: some legs held, some refused — payment blocked. */
+  | "BOOK_PARTIAL"
+  /** OTA-043: the provider moved a departure time. */
+  | "SCHEDULE_CHANGED";
 export interface OrderEvent {
   seq: number;
   orderId: string;
@@ -228,7 +238,7 @@ export interface OrderEvent {
  * can be matched against provider records by hashing. priceDeltaVnd is
  * null for outcomes without a confirmed price (UNKNOWN, REJECTED).
  */
-export type ReconciliationOutcome = "HELD" | "REJECTED" | "UNKNOWN" | "RECONCILED" | "ESCALATED" | "EXPIRED";
+export type ReconciliationOutcome = "HELD" | "REJECTED" | "UNKNOWN" | "RECONCILED" | "ESCALATED" | "EXPIRED" | "PARTIAL";
 export interface ReconciliationEntry {
   orderId: string;
   commandId: string;
@@ -575,6 +585,18 @@ export class InMemoryStore implements Store {
       // OTA-032: no payment lock until the hold is dispatched.
       paymentLockExpiresAt: null,
       supportEscalatedAt: null,
+      // OTA-043: one outbound leg, not sent to the provider yet.
+      legs: [{
+        direction: "outbound",
+        status: "PENDING",
+        pnr: null,
+        passengerCount: input.passengers.length,
+        departureAt: quote.offer.departureAt ?? null,
+        previousDepartureAt: null,
+        scheduleChanged: false,
+        reason: null,
+      }],
+      scheduleChangedAt: null,
     };
     this.orders.set(order.orderId, order);
     this.idempotency.set(idemKey, { hash: input.payloadHash, resourceId: order.orderId });
@@ -977,6 +999,44 @@ export class PgStore implements Store {
       [orderId],
     );
     const offer = r.offer as FlightOffer;
+    // OTA-043: per-direction PNR rows, outbound first. Orders written
+    // before order_pnrs existed have none — synthesize the outbound
+    // leg from the order row so every reader sees the same shape.
+    const legRows = await client.query(
+      `SELECT direction, status, pnr, passenger_count, departure_at,
+              previous_departure_at, schedule_changed, reason
+       FROM order_pnrs WHERE order_id=$1
+       ORDER BY CASE direction WHEN 'outbound' THEN 0 ELSE 1 END`,
+      [orderId],
+    );
+    const scheduleChangedAt = iso(r.schedule_changed_at);
+    const legs: OrderLeg[] = legRows.rows.length > 0
+      ? legRows.rows.map((l: Row) => ({
+          direction: l.direction as OrderLeg["direction"],
+          status: l.status as OrderLeg["status"],
+          pnr: (l.pnr as string | null) ?? null,
+          passengerCount: Number(l.passenger_count ?? 0),
+          departureAt: iso(l.departure_at),
+          previousDepartureAt: iso(l.previous_departure_at),
+          scheduleChanged: l.schedule_changed === true,
+          reason: (l.reason as string | null) ?? null,
+        }))
+      : [{
+          direction: "outbound",
+          status: r.status === "HELD" || r.status === "PARTIAL"
+            ? "HELD"
+            : r.status === "REJECTED"
+              ? "REJECTED"
+              : r.status === "UNKNOWN"
+                ? "UNKNOWN"
+                : "PENDING",
+          pnr: (r.pnr as string | null) ?? null,
+          passengerCount: pax.rows.length,
+          departureAt: offer.departureAt ?? null,
+          previousDepartureAt: null,
+          scheduleChanged: scheduleChangedAt !== null,
+          reason: null,
+        }];
     // OTA-028: PII is stored encrypted — decrypt on read. A wrong key or
     // tampered ciphertext throws here (fail closed) instead of returning
     // garbage or plaintext to the caller.
@@ -1018,6 +1078,8 @@ export class PgStore implements Store {
       // (migration backfills from hold_until where there is one).
       paymentLockExpiresAt: iso(r.payment_lock_expires_at),
       supportEscalatedAt: iso(r.support_escalated_at),
+      legs,
+      scheduleChangedAt,
     };
   }
 

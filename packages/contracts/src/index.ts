@@ -50,7 +50,13 @@ export const DEFAULT_SYSTEM_CONFIG: SystemConfig = {
 
 /** ---- Demo S0 API contract (OTA-003, fixed for FE/BE demo 2026-12-11) ---- */
 export type PassengerType = "ADT" | "CHD" | "INF";
-export type Scenario = "success" | "price-change" | "lost-response" | "lost-response-unresolved" | "sold-out" | "rejected";
+export type Scenario =
+  | "success" | "price-change" | "lost-response" | "lost-response-unresolved"
+  | "sold-out" | "rejected"
+  /** OTA-043: outbound held, return refused — multi-PNR partial. */
+  | "partial-return-failed"
+  /** OTA-043: held, but the provider moved the departure time. */
+  | "schedule-changed";
 export type OrderStatus =
   | "DRAFT"
   | "PENDING"
@@ -61,7 +67,10 @@ export type OrderStatus =
    *  attempt limit — support owns the order now, do not re-book. */
   | "SUPPORT_REVIEW"
   /** OTA-032: the payment lock / hold deadline passed unpaid. */
-  | "EXPIRED";
+  | "EXPIRED"
+  /** OTA-043: some legs held, some refused (multi-PNR). Payment is
+   *  blocked and support owns the order — never pay for a half trip. */
+  | "PARTIAL";
 
 export interface ApiError {
   code: string;
@@ -206,6 +215,26 @@ export interface OrderPassenger {
    *  Null for ADT/CHD and for orders created before OTA-033. */
   associatedAdultIndex?: number | null;
 }
+/**
+ * OTA-043: one direction of an order as the provider sees it. A
+ * round-trip / multi-PNR booking can hold one PNR per direction, so
+ * each leg carries its own status/PNR/departure. One-way orders have
+ * exactly one outbound leg. departureAt is the CURRENT departure;
+ * previousDepartureAt + scheduleChanged record a provider schedule
+ * change (payment stays blocked until support/customer accept it).
+ */
+export type OrderLegStatus = "PENDING" | "HELD" | "REJECTED" | "UNKNOWN";
+export interface OrderLeg {
+  direction: "outbound" | "return";
+  status: OrderLegStatus;
+  pnr: string | null;
+  passengerCount: number;
+  departureAt: string | null;
+  previousDepartureAt: string | null;
+  scheduleChanged: boolean;
+  /** Machine-readable refusal reason for a REJECTED leg, else null. */
+  reason: string | null;
+}
 export interface OrderContact { name: string; email: string; phone: string }
 export interface Order {
   orderId: string;
@@ -253,6 +282,13 @@ export interface Order {
    */
   paymentLockExpiresAt: string | null;
   supportEscalatedAt: string | null;
+  /** OTA-043: per-direction provider state (multi-PNR). */
+  legs: OrderLeg[];
+  /** OTA-043: true when payment must not be taken — a PARTIAL order
+   *  or a schedule change awaiting acceptance. payBy is null then. */
+  paymentBlocked: boolean;
+  /** OTA-043: the provider moved a departure time (see legs). */
+  scheduleChanged: boolean;
   nextStep: string;
   actions: string[];
 }
@@ -265,7 +301,7 @@ export interface Order {
  * records by hashing without leaking a usable booking code. priceDeltaVnd
  * is null for outcomes without a confirmed price (UNKNOWN, REJECTED).
  */
-export type ReconciliationOutcome = "HELD" | "REJECTED" | "UNKNOWN" | "RECONCILED" | "ESCALATED" | "EXPIRED";
+export type ReconciliationOutcome = "HELD" | "REJECTED" | "UNKNOWN" | "RECONCILED" | "ESCALATED" | "EXPIRED" | "PARTIAL";
 export interface ReconciliationEntry {
   orderId: string;
   commandId: string;
@@ -342,6 +378,18 @@ export interface OrderLookupOrderView {
   contactMasked: string;
   offer: FlightOffer;
   createdAt: string;
+  /** OTA-043: leg state without PNRs (the top-level pnr stays the
+   *  outbound reference); paymentBlocked/scheduleChanged mirror Order. */
+  legs: {
+    direction: "outbound" | "return";
+    status: OrderLegStatus;
+    passengerCount: number;
+    departureAt: string | null;
+    previousDepartureAt: string | null;
+    scheduleChanged: boolean;
+  }[];
+  paymentBlocked: boolean;
+  scheduleChanged: boolean;
   nextStep: string;
   actions: string[];
 }

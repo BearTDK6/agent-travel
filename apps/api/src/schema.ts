@@ -346,6 +346,30 @@ CREATE TABLE IF NOT EXISTS support_audit (
 );
 CREATE INDEX IF NOT EXISTS support_audit_order_idx ON support_audit(order_id, id);
 CREATE INDEX IF NOT EXISTS support_audit_actor_idx ON support_audit(actor, created_at);
+-- OTA-043 (#44): multi-PNR legs + schedule-change tracking (see
+-- docs/multi-pnr.md). One row per direction: a round trip can hold a
+-- PNR per direction, and one direction can be refused while the other
+-- is held (order status PARTIAL, payment blocked). departure_at is the
+-- current departure; previous_departure_at + schedule_changed record a
+-- provider schedule change. Orders created before OTA-043 have no rows
+-- here — the API synthesizes the outbound leg on read (store.ts).
+CREATE TABLE IF NOT EXISTS order_pnrs (
+  order_id UUID NOT NULL REFERENCES orders(id),
+  direction TEXT NOT NULL,
+  status TEXT NOT NULL,
+  pnr TEXT,
+  passenger_count INTEGER NOT NULL DEFAULT 0,
+  departure_at TIMESTAMPTZ,
+  previous_departure_at TIMESTAMPTZ,
+  schedule_changed BOOLEAN NOT NULL DEFAULT false,
+  reason TEXT,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (order_id, direction)
+);
+-- OTA-043: when the provider last moved a departure on this order.
+-- Non-NULL blocks payment (pay_by / payment lock cleared by worker)
+-- until support resolves the change with the customer.
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS schedule_changed_at TIMESTAMPTZ;
 `;
 
 export async function runMigrations(pool: Pool): Promise<void> {
