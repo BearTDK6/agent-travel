@@ -1,7 +1,8 @@
 /**
  * Idempotent PostgreSQL schema for the S0 fake demo. PostgreSQL is the
- * source of truth for searches/quotes/orders/hold_commands; Redis/Mongo exist
- * in compose but are not used by the demo flow yet (tech debt, OTA-005).
+ * source of truth for searches/quotes/orders/hold_commands; MongoDB exists
+ * in compose for filtered error samples only (#133: no Redis service —
+ * no code path uses it).
  * Unique constraints are the last line of defence against double-booking:
  * one order per quote, one hold command per order, one result per
  * idempotency key.

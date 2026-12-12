@@ -2649,20 +2649,46 @@ function mapTicketingAttempt(
 }
 
 export class PgStore implements Store {
-  constructor(private pool: Pool) {}
+  /** #134: the one in-flight ping query, shared by concurrent callers.
+   *  Cleared only when the query itself settles — not when a caller's
+   *  timeout wins — so a hung Postgres queues at most one SELECT 1 in
+   *  the pool no matter how often healthchecks fire. */
+  private pingInFlight: Promise<unknown> | null = null;
+
+  constructor(
+    private pool: Pool,
+    private pingTimeoutMs = 2000,
+  ) {}
 
   async ping(): Promise<void> {
     // #133: bounded so a hung/dead Postgres fails the readiness probe
     // fast instead of piling up healthcheck waits (covers both
-    // pool-acquire and query time; the pool itself stays bounded).
-    const query = this.pool.query("SELECT 1");
-    query.catch(() => undefined); // race loser must not reject unhandled
-    await Promise.race([
-      query,
-      new Promise<never>((_resolve, reject) =>
-        setTimeout(() => reject(new Error("database ping timed out")), 2000),
-      ),
-    ]);
+    // pool-acquire and query time). #134: concurrent/repeated pings
+    // share the single in-flight query above.
+    if (!this.pingInFlight) {
+      const query = this.pool.query("SELECT 1");
+      query.catch(() => undefined); // race loser must not reject unhandled
+      const tracked: Promise<unknown> = query.finally(() => {
+        if (this.pingInFlight === tracked) this.pingInFlight = null;
+      });
+      tracked.catch(() => undefined);
+      this.pingInFlight = tracked;
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        this.pingInFlight,
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(
+            () => reject(new Error("database ping timed out")),
+            this.pingTimeoutMs,
+          );
+          timer.unref?.();
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   }
   async getSystemConfig(): Promise<SystemConfig> {
     const { rows } = await this.pool.query(`SELECT config FROM "SystemConfig" WHERE id = 'global'`);

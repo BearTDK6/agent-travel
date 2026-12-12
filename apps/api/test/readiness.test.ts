@@ -75,6 +75,34 @@ describe("#133 readiness", () => {
     expect(Date.now() - started).toBeLessThan(4000);
   });
 
+  it("#134: concurrent/repeated pings on a hung pool queue at most one query", async () => {
+    let queries = 0;
+    let release: (() => void) | undefined;
+    const hung = new PgStore({
+      query: () => {
+        queries++;
+        return new Promise((resolve) => {
+          release = () => resolve({ rows: [{ "?column?": 1 }] });
+        });
+      },
+    } as any, 50);
+    const results = await Promise.allSettled(
+      Array.from({ length: 20 }, () => hung.ping()),
+    );
+    expect(results.every((r) => r.status === "rejected")).toBe(true);
+    expect(queries).toBe(1);
+    // Next healthchecks while still hung reuse the same queued query.
+    await expect(hung.ping()).rejects.toThrow("timed out");
+    expect(queries).toBe(1);
+    // Once the queued query settles, a fresh ping queries again.
+    release?.();
+    await new Promise((r) => setTimeout(r, 10));
+    const ok = hung.ping();
+    expect(queries).toBe(2);
+    release?.();
+    await ok;
+  });
+
   it("compose: api healthcheck uses /ready and no Redis service/env/depends_on remains", () => {
     const compose = readFileSync(new URL("../../../docker-compose.yml", import.meta.url), "utf8");
     expect(compose).toContain("127.0.0.1:3001/ready");

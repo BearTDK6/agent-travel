@@ -5,7 +5,7 @@
 #        docker compose up --build -d
 #        scripts/smoke-demo.sh        (unless --no-smoke)
 #
-# WARNING: `down -v` DELETES the demo volumes (PostgreSQL, Redis, MongoDB).
+# WARNING: `down -v` DELETES the demo volumes (PostgreSQL, MongoDB).
 # All demo data — seeded config, bookings, holds — is lost and re-seeded
 # on the next start. That is the point of a reset, but it is irreversible.
 #
@@ -26,7 +26,7 @@ usage() {
 Usage: scripts/reset-demo.sh [--yes] [--no-smoke]
   --yes       skip the confirmation prompt (data loss is intended)
   --no-smoke  do not run scripts/smoke-demo.sh after starting
-WARNING: deletes demo volumes (PostgreSQL/Redis/MongoDB). Irreversible.
+WARNING: deletes demo volumes (PostgreSQL/MongoDB). Irreversible.
 Exit: 0 ok, 1 a step failed, 2 refused/bad usage.
 EOF
 }
@@ -62,7 +62,7 @@ else
 fi
 
 echo "Reset demo in ${REPO_ROOT}"
-echo "WARNING: this DELETES all demo data (PostgreSQL/Redis/MongoDB volumes)"
+echo "WARNING: this DELETES all demo data (PostgreSQL/MongoDB volumes)"
 echo "         and rebuilds the stack. This cannot be undone."
 
 if [ "$ASSUME_YES" -ne 1 ]; then
