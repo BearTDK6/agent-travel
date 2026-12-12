@@ -109,6 +109,24 @@ describe("OTA-011 provider scenarios", () => {
     expect(soldOut?.expectedOrderStatus).toBeNull();
   });
 
+  it("shared constants are frozen and invalid inputs fail loudly (QA #147)", () => {
+    expect(Object.isFrozen(FIXTURE_FARE_TABLE)).toBe(true);
+    expect(Object.isFrozen(FIXTURE_FARE_TABLE[0])).toBe(true);
+    expect(Object.isFrozen(FIXTURE_FARE_TABLE[0].packages)).toBe(true);
+    expect(Object.isFrozen(FIXTURE_CONTACT)).toBe(true);
+    expect(Object.isFrozen(FIXTURE_SCENARIOS)).toBe(true);
+    expect(Object.isFrozen(FIXTURE_SCENARIOS[0])).toBe(true);
+    expect(Object.isFrozen(FIXTURE_ROUTE)).toBe(true);
+    expect(() => fixturePassengers({ adults: 1, children: -1, infants: 0 }, "2026-12-26")).toThrow();
+    expect(() => fixturePassengers({ adults: 1.5, children: 0, infants: 0 }, "2026-12-26")).toThrow();
+    expect(() => fixturePassenger("ADT", "2027-02-30")).toThrow();
+    expect(() => fixturePassenger("ADT", "not-a-date")).toThrow();
+    const clock = new FakeClock("2026-12-12T00:00:00.000Z");
+    expect(() => clock.advance(Number.NaN)).toThrow();
+    expect(() => clock.advance(Number.POSITIVE_INFINITY)).toThrow();
+    expect(() => clock.departureDate(1.5)).toThrow();
+  });
+
   it("fixture source carries no secret/PNR/OTP-shaped real data", () => {
     const source = readFileSync(new URL("../src/fixtures.ts", import.meta.url), "utf8");
     // No credentials, tokens or real-looking contact channels; the only

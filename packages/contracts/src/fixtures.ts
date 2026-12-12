@@ -22,8 +22,18 @@ import type {
   Scenario,
 } from "./index.js";
 
+/** Deep-freeze shared fixture constants so one test cannot mutate the
+ *  standard data another test relies on (QA #147). */
+function deepFreeze<T>(value: T): T {
+  if (value !== null && typeof value === "object") {
+    for (const child of Object.values(value)) deepFreeze(child);
+    Object.freeze(value);
+  }
+  return value;
+}
+
 /** Canonical demo route (S0): one-way HAN -> SGN. */
-export const FIXTURE_ROUTE = { origin: "HAN", destination: "SGN" } as const;
+export const FIXTURE_ROUTE = deepFreeze({ origin: "HAN", destination: "SGN" } as const);
 
 /**
  * Fake clock for tests: a controllable "now" so quote/hold expiry and
@@ -54,6 +64,7 @@ export class FakeClock {
 
   /** Move the clock forward (or backward with a negative delta). */
   advance(deltaMs: number): this {
+    if (!Number.isFinite(deltaMs)) throw new Error("FakeClock: invalid delta");
     this.currentMs += deltaMs;
     return this;
   }
@@ -71,6 +82,7 @@ export class FakeClock {
    * demo search safely in the future without expiring.
    */
   departureDate(daysAhead = 14): string {
+    if (!Number.isInteger(daysAhead)) throw new Error("FakeClock: daysAhead must be an integer");
     return new Date(this.currentMs + daysAhead * 24 * 3600_000)
       .toISOString()
       .slice(0, 10);
@@ -79,7 +91,14 @@ export class FakeClock {
 
 /** Shift a YYYY-MM-DD date by whole years, clamping Feb 29 -> Feb 28. */
 function shiftYears(date: string, years: number): string {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    throw new Error(`fixturePassenger: invalid departure date "${date}"`);
+  }
   const [y, m, d] = date.split("-").map(Number);
+  const check = new Date(Date.UTC(y, m - 1, d));
+  if (check.getUTCFullYear() !== y || check.getUTCMonth() !== m - 1 || check.getUTCDate() !== d) {
+    throw new Error(`fixturePassenger: invalid departure date "${date}"`);
+  }
   const shifted = new Date(Date.UTC(y + years, m - 1, d));
   // Date.UTC rolls Feb 29 over to Mar 1 on non-leap years; clamp back so
   // the birthday stays in February and age-band math stays exact.
@@ -123,6 +142,11 @@ export function fixturePassengers(
   counts: PassengerCounts,
   departureDate: string,
 ): OrderPassenger[] {
+  for (const [field, value] of Object.entries(counts)) {
+    if (!Number.isInteger(value) || value < 0) {
+      throw new Error(`fixturePassengers: ${field} must be a non-negative integer`);
+    }
+  }
   if (counts.adults < 1) throw new Error("fixturePassengers: need at least 1 adult");
   if (counts.infants > counts.adults) {
     throw new Error("fixturePassengers: infants cannot outnumber adults");
@@ -144,11 +168,11 @@ export function fixturePassengers(
 }
 
 /** Invented contact: reserved example.com domain, obviously fake phone. */
-export const FIXTURE_CONTACT: OrderContact = {
+export const FIXTURE_CONTACT: Readonly<OrderContact> = deepFreeze({
   name: "Nguyen Van A",
   email: "khach.mau@example.com",
   phone: "0900000000",
-};
+});
 
 /**
  * Fake-provider fare rules (OTA-006): unit fare per passenger type as a
@@ -157,11 +181,11 @@ export const FIXTURE_CONTACT: OrderContact = {
  * (SystemConfig), asserted only via the response invariant
  * totalPriceVnd = sum(priceBreakdown) + serviceFeeVnd.
  */
-export const FIXTURE_FARE_RATIOS: Record<PassengerType, number> = {
+export const FIXTURE_FARE_RATIOS: Readonly<Record<PassengerType, number>> = deepFreeze({
   ADT: 1,
   CHD: 0.75,
   INF: 0.1,
-};
+});
 
 export interface FixtureFarePackage {
   suffix: string;
@@ -190,7 +214,7 @@ export interface FixtureFlight {
  * apps/api/test/ota011-contract.test.ts compares this table against
  * live fakeOffers() output, so any provider change must update both.
  */
-export const FIXTURE_FARE_TABLE: FixtureFlight[] = [
+export const FIXTURE_FARE_TABLE: readonly FixtureFlight[] = deepFreeze([
   {
     airlineCode: "VN", flightNumber: "VN210", departTime: "06:00",
     durationMinutes: 125, adultBaseFareVnd: 1_450_000,
@@ -231,7 +255,7 @@ export const FIXTURE_FARE_TABLE: FixtureFlight[] = [
       { suffix: "flex", fareGroup: "ECO_FLEX", bookingClass: "M", baggageKg: 23, fareDeltaVnd: 350_000 },
     ],
   },
-];
+]);
 
 /** Expected unit fare (integer VND) for one passenger of `type`. */
 export function fixtureUnitFareVnd(
@@ -261,7 +285,7 @@ export interface FixtureScenario {
  * each: one success path and every failure path QA must be able to
  * replay from standard data alone. Mirrors docs/fake-flight-provider.md.
  */
-export const FIXTURE_SCENARIOS: FixtureScenario[] = [
+export const FIXTURE_SCENARIOS: readonly FixtureScenario[] = deepFreeze([
   {
     scenario: "success", kind: "success", stage: "hold",
     expectedOrderStatus: "HELD", expectedErrorCode: null,
@@ -302,4 +326,4 @@ export const FIXTURE_SCENARIOS: FixtureScenario[] = [
     expectedOrderStatus: "HELD", expectedErrorCode: null,
     note: "Giờ bay đổi sau giữ chỗ: HELD + scheduleChanged, chặn thanh toán tới khi khách xác nhận.",
   },
-];
+]);
