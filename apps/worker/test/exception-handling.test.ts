@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
 import {
   HOLD_DURATION_MS,
   MAX_RECONCILE_ATTEMPTS,
@@ -29,5 +30,38 @@ describe("OTA-038 exception-handling runbook thresholds", () => {
 
   it("price-change factor cited in the runbook is 1.08", () => {
     expect(PRICE_CHANGE_FACTOR).toBe(1.08);
+  });
+});
+
+describe("OTA-038 approval record (docs/exception-handling.md)", () => {
+  const doc = readFileSync(
+    new URL("../../../docs/exception-handling.md", import.meta.url),
+    "utf8",
+  );
+
+  it("is the approved v1.0, decided under PO delegation, not a forged sign-off", () => {
+    expect(doc).toContain("bản chốt v1.0, theo ủy quyền PO");
+    expect(doc).toContain("Biên bản chốt");
+    expect(doc).toContain("không phải chữ ký duyệt trực tiếp của PO");
+    expect(doc).not.toContain("BẢN NHÁP");
+    expect(doc).not.toContain("chờ PO duyệt");
+    expect(doc).not.toContain("SLA đề xuất");
+  });
+
+  it("approved SLA defaults and support window are pinned", () => {
+    expect(doc).toContain("08:00–22:00");
+    expect(doc).toContain("≤ 15 phút");
+    expect(doc).toContain("≤ 30 phút");
+    expect(doc).toContain("Mỗi ≤ 2 giờ");
+    expect(doc).toContain("Trong ngày làm việc");
+    expect(doc).toContain("mặc định chờ thay số thật");
+  });
+
+  it("external limits stay explicit: partner lookup/cancel, round-trip, real payment", () => {
+    expect(doc).toContain("Chờ đối tác / số thật");
+    expect(doc).toContain("OTA-002/sandbox Airdata, #3");
+    expect(doc).toContain("chờ mở bán khứ hồi (#98)");
+    expect(doc).toContain("Thanh toán thật chưa bật");
+    expect(doc).toContain("không tự mở thu tiền/xuất vé thật");
   });
 });
