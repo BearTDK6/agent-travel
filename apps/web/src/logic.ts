@@ -319,3 +319,78 @@ export function passengerReviewRows(
     index, type: x.type, fareVnd: unit.get(x.type) ?? null,
   }));
 }
+
+/** OTA-035 (docs/order-tracking.md): the six tracking groups the order
+ *  screen distinguishes. The API status alone is not enough: a HELD order
+ *  whose provider confirmation is incomplete (no hold code, no PNR or no
+ *  confirmed total yet) is only PARTIALLY confirmed, and an unrecognised
+ *  status must be treated as unknown — never as payable. */
+export type OrderTrackingCategory =
+  | "processing" // PENDING: hold request sent, waiting for the provider
+  | "not-sent" // DRAFT: saved locally, hold request never sent
+  | "held" // HELD with complete provider confirmation
+  | "partial" // HELD but confirmation incomplete
+  | "unknown" // UNKNOWN / SUPPORT_REVIEW / unrecognised status
+  | "expired" // EXPIRED: hold / payment-lock deadline passed
+  | "failed"; // REJECTED: definite provider refusal
+
+export interface OrderTrackingView {
+  category: OrderTrackingCategory;
+  /** Payment UI may be shown ONLY for a fully confirmed hold. It stays
+   *  hidden while the outcome is partial or unknown (acceptance), and
+   *  also while processing, expired or definitely failed. */
+  showPayment: boolean;
+  /** Keep re-reading the order (GET only) while the outcome can still
+   *  change on its own. Reloading / re-reading never re-sends Book. */
+  shouldPoll: boolean;
+  /** The traveller must not place a second booking for this order. */
+  doNotRebook: boolean;
+  /** Confirmation pieces still missing (partial only), for the banner. */
+  missingConfirmation: string[];
+}
+
+export function orderTrackingView(order: {
+  status: string;
+  holdCode?: string | null;
+  pnr?: string | null;
+  bookedTotalPriceVnd?: number | null;
+}): OrderTrackingView {
+  const base = { showPayment: false, shouldPoll: false, doNotRebook: false, missingConfirmation: [] as string[] };
+  switch (order.status) {
+    case "DRAFT":
+      return { ...base, category: "not-sent" };
+    case "PENDING":
+      return { ...base, category: "processing", shouldPoll: true, doNotRebook: true };
+    case "HELD": {
+      const missing: string[] = [];
+      if (!order.holdCode) missing.push("mã giữ chỗ");
+      if (!order.pnr) missing.push("mã đặt chỗ (PNR)");
+      if (typeof order.bookedTotalPriceVnd !== "number") missing.push("tổng tiền hãng xác nhận");
+      if (missing.length > 0) {
+        return { ...base, category: "partial", shouldPoll: true, doNotRebook: true, missingConfirmation: missing };
+      }
+      return { ...base, category: "held", showPayment: true };
+    }
+    case "EXPIRED":
+      return { ...base, category: "expired" };
+    case "REJECTED":
+      return { ...base, category: "failed" };
+    case "UNKNOWN":
+      return { ...base, category: "unknown", shouldPoll: true, doNotRebook: true };
+    case "SUPPORT_REVIEW":
+      // Support owns it; polling will not resolve it quickly, but a
+      // manual re-read (GET) is always safe.
+      return { ...base, category: "unknown", doNotRebook: true };
+    default:
+      // Unrecognised status: safest reading is "unknown" — hide payment,
+      // keep re-reading, tell the traveller not to re-book.
+      return { ...base, category: "unknown", shouldPoll: true, doNotRebook: true };
+  }
+}
+
+/** OTA-035: poll backoff for the order screen — quick at first (the
+ *  worker usually settles in seconds), then slower, capped. `attempt`
+ *  is 0-based. Pure so the schedule is testable. */
+export function orderPollDelayMs(attempt: number): number {
+  return Math.min(1500 * 2 ** Math.max(0, attempt), 15_000);
+}

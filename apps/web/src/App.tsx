@@ -9,7 +9,8 @@ import {
 import {
   CABIN_LABELS, CABIN_OPTIONS, TIME_BUCKETS,
   comparePackages, displayName, filterAndSortOffers, firstErrorField, passengerReviewRows,
-  passengerTypeList, quoteVersionKey, resultsEmptyState, reviewConsentValid, totalPassengers,
+  orderPollDelayMs, orderTrackingView, passengerTypeList, quoteVersionKey, resultsEmptyState,
+  reviewConsentValid, totalPassengers,
   validatePassengerForm, validateSearchCriteria,
   type FieldErrors, type SortMode, type TimeBucket,
 } from "./logic.js";
@@ -1046,15 +1047,18 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
     let cancelled = false;
     let timer: number | undefined;
     const started = Date.now();
+    let attempt = 0;
     setPolling(true);
+    // OTA-035: tracking is read-only — this screen only ever GETs the
+    // order, so refreshing the page or re-reading can never re-send Book.
     async function tick() {
       try {
         const o = await api.getOrder(p.orderId);
         if (cancelled) return;
         setOrder(o); setError(null);
-        const waiting = o.status === "PENDING" || o.status === "UNKNOWN" || o.status === "DRAFT";
-        if (waiting && Date.now() - started < 30_000) timer = window.setTimeout(tick, 1500);
-        else setPolling(false);
+        if (orderTrackingView(o).shouldPoll && Date.now() - started < 300_000) {
+          timer = window.setTimeout(tick, orderPollDelayMs(attempt++));
+        } else setPolling(false);
       } catch (e) {
         if (cancelled) return;
         setError(e instanceof Error ? e.message : "Không tải được đơn hàng.");
@@ -1074,11 +1078,11 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
     </section>
   );
 
-  const waiting = order.status === "PENDING" || order.status === "UNKNOWN" || order.status === "DRAFT";
+  const tracking = orderTrackingView(order);
   return (
     <section className="card order">
       <div aria-live="polite">
-        {order.status === "HELD" && (
+        {tracking.category === "held" && (
           <div className="status-banner success">
             <h2>✓ Đã giữ chỗ thành công</h2>
             <p>Mã giữ chỗ: <strong className="hold-code">{order.holdCode ?? "—"}</strong></p>
@@ -1096,6 +1100,19 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
               </p>
             )}
             <p>{order.nextStep ?? "Vui lòng thanh toán trước hạn giữ để xuất vé (bản demo không thu tiền thật)."}</p>
+          </div>
+        )}
+                {tracking.category === "partial" && (
+          <div className="status-banner warn">
+            <h2>Đã giữ chỗ một phần — đang chờ xác nhận đầy đủ</h2>
+            <p>Hãng đã ghi nhận giữ chỗ nhưng còn thiếu: <strong>{tracking.missingConfirmation.join(", ")}</strong>.
+              <strong> Vui lòng không đặt lại và chưa thanh toán</strong> — hệ thống đang đối soát
+              {polling ? "…" : ", bạn có thể bấm “Tải lại trạng thái” để kiểm tra lại."}</p>
+            {order.holdCode && <p>Mã giữ chỗ: <strong className="hold-code">{order.holdCode}</strong></p>}
+            {order.pnr && <p>Mã đặt chỗ (PNR): <strong className="hold-code">{order.pnr}</strong></p>}
+            <p>Nếu cần hỗ trợ, liên hệ {p.config.supportChannelLabel}
+              {p.config.supportPhone ? ` · ${p.config.supportPhone}` : ""}
+              {p.config.supportEmail ? ` · ${p.config.supportEmail}` : ""} và cung cấp mã đơn bên dưới.</p>
           </div>
         )}
         {order.status === "SUPPORT_REVIEW" && (
@@ -1126,15 +1143,33 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
             {order.nextStep && <p>{order.nextStep}</p>}
           </div>
         )}
-        {(order.status === "PENDING" || order.status === "DRAFT") && (
+        {tracking.category === "processing" && (
           <div className="status-banner info">
-            <h2>Đang gửi yêu cầu giữ chỗ…</h2>
+            <h2>Đang xử lý giữ chỗ…</h2>
             <p>{order.nextStep ?? "Vui lòng chờ trong giây lát, trạng thái sẽ tự cập nhật."}</p>
+            <p><strong>Vui lòng không đặt lại</strong> — yêu cầu giữ chỗ đã được gửi, tải lại trang cũng không gửi thêm yêu cầu nào.</p>
           </div>
         )}
-        {!["HELD", "UNKNOWN", "PENDING", "DRAFT", "SUPPORT_REVIEW", "EXPIRED"].includes(order.status) && (
+        {tracking.category === "not-sent" && (
           <div className="status-banner warn">
-            <h2>Trạng thái đơn: {order.status}</h2>
+            <h2>Đơn chưa gửi yêu cầu giữ chỗ</h2>
+            <p>Đơn này mới được lưu, chưa có yêu cầu giữ chỗ nào được gửi tới hãng và chưa phát sinh thanh toán.
+              Tải lại trang sẽ không tự gửi yêu cầu giữ chỗ.</p>
+            {order.nextStep && <p>{order.nextStep}</p>}
+          </div>
+        )}
+        {tracking.category === "failed" && (
+          <div className="status-banner warn">
+            <h2>Giữ chỗ không thành công</h2>
+            <p>{order.nextStep ?? "Hãng đã từ chối giữ chỗ. Vui lòng chọn chuyến khác."}</p>
+            <p>Chưa có khoản thanh toán nào phát sinh cho đơn này.</p>
+          </div>
+        )}
+        {tracking.category === "unknown" && order.status !== "UNKNOWN" && order.status !== "SUPPORT_REVIEW" && (
+          <div className="status-banner info">
+            <h2>Đang kiểm tra đặt chỗ</h2>
+            <p><strong>Vui lòng không đặt lại.</strong> Trạng thái đơn ({order.status}) chưa xác định được,
+              hệ thống đang kiểm tra lại{polling ? "…" : "."}</p>
             {order.nextStep && <p>{order.nextStep}</p>}
           </div>
         )}
@@ -1169,15 +1204,25 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
       {order.contact && (
         <p className="muted">Liên hệ: {order.contact.name} · {order.contact.email} · {order.contact.phone}</p>
       )}
-      <div className="modal-actions">
-        {waiting && !polling && (
-          <button type="button" className="btn primary" onClick={() => setPollRound((r) => r + 1)}>
-            Kiểm tra lại trạng thái
+      {tracking.showPayment && (
+        <div className="payment-box">
+          <h3>Thanh toán</h3>
+          <p>Tổng tiền cần thanh toán: <strong>{formatVnd(order.bookedTotalPriceVnd ?? order.totalPriceVnd ?? 0)}</strong>
+            {(order.holdUntil || order.payBy) && (
+              <> trước <strong>{formatDateTimeVi((order.holdUntil ?? order.payBy) as string)}</strong></>
+            )} để xuất vé.</p>
+          <button type="button" className="btn primary" disabled>
+            Thanh toán (bản demo chưa thu tiền thật)
           </button>
-        )}
+        </div>
+      )}
+      <div className="modal-actions">
+        <button type="button" className="btn primary" onClick={() => setPollRound((r) => r + 1)}>
+          Tải lại trạng thái
+        </button>
         <button type="button" className="btn ghost" onClick={p.onNewBooking}>Đặt chuyến khác</button>
       </div>
-      <p className="muted">Bạn có thể tải lại trang này — đơn vẫn hiển thị đúng nhờ mã đơn trên đường dẫn.</p>
+      <p className="muted">Bạn có thể tải lại trang này — đơn vẫn hiển thị đúng nhờ mã đơn trên đường dẫn, và việc tải lại không gửi thêm yêu cầu giữ chỗ nào.</p>
     </section>
   );
 }
