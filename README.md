@@ -115,7 +115,7 @@ nếu được chỉ định đúng commit đó) rồi mới build — tránh de
 
 ```bash
 docker compose up --build -d     # lần đầu build + pull image: vài phút
-docker compose ps                # chờ cả 6 service "healthy"/"running"
+docker compose ps                # chờ cả 5 service "healthy"/"running" (postgres, mongo, api, worker, web — không Redis, #133)
 scripts/smoke-demo.sh            # chờ web :3000 + api :3001/health, in PASS/FAIL
 ```
 
