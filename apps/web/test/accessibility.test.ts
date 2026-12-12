@@ -107,7 +107,9 @@ describe("OTA-048 source affordances", () => {
   it("skip link, focus-visible and 44px targets ship in CSS", () => {
     expect(app).toContain("skip-link");
     expect(css).toContain(":focus-visible");
-    expect(css).toContain(".chip {\n  min-height: 44px;");
+    // OTA-009: the 44px target is the --touch-target token now.
+    expect(css).toContain("--touch-target: 44px");
+    expect(css).toContain(".chip {\n  min-height: var(--touch-target);");
     expect(css).toContain("@media (max-width: 640px)");
   });
 });

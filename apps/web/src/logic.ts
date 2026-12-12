@@ -1397,7 +1397,12 @@ function nullableString(value: unknown, fallback: string | null): string | null 
   return typeof value === "string" && value.trim() ? value.trim() : fallback;
 }
 function hexColor(value: unknown, fallback: string): string {
-  return typeof value === "string" && /^#[0-9a-fA-F]{3,8}$/.test(value.trim())
+  // OTA-009: only #RGB / #RRGGBB brand colours. 4/5/7/8-digit forms
+  // (alpha hex) are rejected to the seed fallback — a translucent
+  // brand colour would silently break the contrast the design
+  // tokens assume (docs/design-system.md).
+  return typeof value === "string" &&
+      /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(value.trim())
     ? value.trim()
     : fallback;
 }

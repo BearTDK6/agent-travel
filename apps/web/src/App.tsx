@@ -780,6 +780,11 @@ function ResultsScreen(p: {
   }, [p.result]);
   const [airlineFilter, setAirlineFilter] = useState<Set<string>>(new Set());
   const [bucketFilter, setBucketFilter] = useState<Set<TimeBucket>>(new Set());
+  // OTA-009: mobile filter drawer. The toggle only renders at
+  // <=767px and the panel is always visible on desktop (styles.css),
+  // so this state never changes desktop behaviour.
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const filterToggleRef = useRef<HTMLButtonElement>(null);
   const [sort, setSort] = useState<SortMode>("price");
   // OTA-023: which offer's package-comparison table is open (one at a time).
   const [compareOfferId, setCompareOfferId] = useState<string | null>(null);
@@ -808,7 +813,8 @@ function ResultsScreen(p: {
   // OTA-022 (TC-04/TC-05): filtering/sorting runs only on the offers this
   // search already returned — no second request to the provider. The empty
   // state therefore has three distinct meanings; see resultsEmptyState.
-  const hasFilters = airlineFilter.size > 0 || bucketFilter.size > 0;
+  const activeFilterCount = airlineFilter.size + bucketFilter.size;
+  const hasFilters = activeFilterCount > 0;
   const emptyState = resultsEmptyState(p.result.offers.length, offers.length);
 
   function toggle<T>(set: Set<T>, value: T, apply: (s: Set<T>) => void) {
@@ -833,7 +839,24 @@ function ResultsScreen(p: {
         </div>
         <button type="button" className="btn ghost" onClick={p.onBack}>Sửa tìm kiếm</button>
       </div>
-      <div className="card filters">
+      <button type="button" className="btn ghost filter-toggle"
+        ref={filterToggleRef}
+        aria-expanded={filtersOpen} aria-controls="results-filters"
+        onClick={() => setFiltersOpen(!filtersOpen)}>
+        Bộ lọc{activeFilterCount > 0 ? ` (${activeFilterCount} đang bật)` : ""}
+      </button>
+      <div id="results-filters"
+        className={filtersOpen ? "card filters open" : "card filters"}
+        onKeyDown={(e) => {
+          // Esc inside the open drawer closes it and returns focus
+          // to the toggle (only while the toggle is rendered).
+          if (e.key === "Escape" && filtersOpen) {
+            setFiltersOpen(false);
+            if (filterToggleRef.current?.offsetParent !== null) {
+              filterToggleRef.current?.focus();
+            }
+          }
+        }}>
         <div className="filter-group">
           <span>Hãng bay</span>
           {airlines.map(([code, name]) => (
