@@ -17,6 +17,7 @@ import type {
   OrderPassenger,
   OrderStatus,
   PassengerCounts,
+  PaymentTransactionStatus,
   PriceBreakdownLine,
   Scenario,
   SystemConfig,
@@ -26,6 +27,11 @@ import { decryptContact, decryptPassenger, encryptContact, encryptPassenger, enc
 import { hashesEqual, type LookupChannel } from "./order-lookup.js";
 import type { WorkerHealthInput } from "./observability.js";
 import type { SupportRole } from "./support.js";
+import {
+  fakeGatewayRedirectUrl,
+  PAYMENT_SAFETY_BUFFER_MS,
+  PAYMENT_TRANSACTION_TTL_MS,
+} from "./payment-gateway.js";
 
 export class StoreError extends Error {
   constructor(
@@ -226,7 +232,11 @@ export type OrderEventType =
   /** OTA-043: some legs held, some refused — payment blocked. */
   | "BOOK_PARTIAL"
   /** OTA-043: the provider moved a departure time. */
-  | "SCHEDULE_CHANGED";
+  | "SCHEDULE_CHANGED"
+  /** OTA-053: a (fake-gateway) payment transaction was opened for the
+   *  order. Written only on creation — reusing the OPEN transaction
+   *  from a second tab/retry adds no event. */
+  | "PAYMENT_TRANSACTION_CREATED";
 export interface OrderEvent {
   seq: number;
   orderId: string;
@@ -364,6 +374,101 @@ export const errSupportSyncDraft = () =>
     "NONE", false,
   );
 
+/**
+ * OTA-053 (#54): one payment transaction (payment_transactions table).
+ * amountVnd is copied from the order's server-side total at creation —
+ * never from the client. At most one OPEN row per order (partial
+ * unique index in Postgres, the check in InMemoryStore); an OPEN row
+ * past expiresAt is marked EXPIRED before a replacement is created.
+ * gateway is always "fake" until a real gateway exists (OTA-045/051);
+ * redirectUrl is the fake gateway's .invalid URL.
+ */
+export interface PaymentTransactionRecord {
+  paymentTransactionId: string;
+  orderId: string;
+  amountVnd: number;
+  currency: "VND";
+  status: PaymentTransactionStatus;
+  gateway: "fake";
+  redirectUrl: string;
+  expiresAt: string;
+  createdAt: string;
+}
+export interface CreatePaymentTransactionResult {
+  transaction: PaymentTransactionRecord;
+  /** True when the existing OPEN transaction was returned unchanged. */
+  reused: boolean;
+}
+
+/** Order is not HELD yet (or no longer) — nothing payable exists. */
+export const errPaymentOrderNotHeld = () =>
+  new StoreError(
+    422, "PAYMENT_ORDER_NOT_HELD",
+    "Đơn chưa giữ chỗ thành công nên chưa thể tạo giao dịch thanh toán.",
+    "NONE", false,
+  );
+/** PARTIAL / schedule-changed / price-mismatch: payment is blocked
+ *  (OTA-043/044) until support resolves the order with the customer. */
+export const errPaymentBlocked = () =>
+  new StoreError(
+    422, "PAYMENT_BLOCKED",
+    "Đơn đang bị chặn thanh toán (giữ một phần, đổi giờ bay hoặc chênh giá). Vui lòng liên hệ hỗ trợ, chưa thanh toán.",
+    "CONTACT_SUPPORT", false,
+  );
+/** HELD but no payment deadline recorded — refuse rather than guess. */
+export const errPaymentDeadlineMissing = () =>
+  new StoreError(
+    422, "PAYMENT_DEADLINE_MISSING",
+    "Đơn chưa có hạn thanh toán nên chưa thể tạo giao dịch. Vui lòng liên hệ hỗ trợ.",
+    "CONTACT_SUPPORT", false,
+  );
+/** Deadline inside the safety buffer: a gateway session could not
+ *  finish (and confirm) before the hold expires. */
+export const errPaymentDeadlineTooClose = () =>
+  new StoreError(
+    422, "PAYMENT_DEADLINE_TOO_CLOSE",
+    "Hạn giữ chỗ còn quá ngắn để mở phiên thanh toán an toàn. Vui lòng liên hệ hỗ trợ.",
+    "CONTACT_SUPPORT", false,
+  );
+
+/**
+ * OTA-053 eligibility + expiry, shared verbatim by both stores so the
+ * in-memory mirror can never drift from Postgres. Returns the
+ * transaction expiry: min(now + 15m, deadline - 10m buffer), where the
+ * deadline is payBy ?? holdUntil. Throws the 422s above; the caller
+ * creates nothing in that case. Checked BEFORE reusing an OPEN
+ * transaction too: an order that became blocked after its transaction
+ * opened must not hand the payable session out again. (The deadline
+ * check can never block a still-valid reuse — a live OPEN transaction
+ * expires by deadline - buffer, so while it is live the deadline is
+ * necessarily more than the buffer away.)
+ */
+function paymentTransactionExpiresAt(input: {
+  status: OrderStatus;
+  scheduleChanged: boolean;
+  priceMismatch: boolean;
+  payBy: string | null;
+  holdUntil: string | null;
+  nowMs: number;
+}): string {
+  if (input.status === "PARTIAL" || input.scheduleChanged || input.priceMismatch) {
+    throw errPaymentBlocked();
+  }
+  if (input.status !== "HELD") throw errPaymentOrderNotHeld();
+  const deadlineIso = input.payBy ?? input.holdUntil;
+  const deadlineMs = deadlineIso ? new Date(deadlineIso).getTime() : Number.NaN;
+  if (Number.isNaN(deadlineMs)) throw errPaymentDeadlineMissing();
+  if (deadlineMs - input.nowMs <= PAYMENT_SAFETY_BUFFER_MS) {
+    throw errPaymentDeadlineTooClose();
+  }
+  return new Date(
+    Math.min(
+      input.nowMs + PAYMENT_TRANSACTION_TTL_MS,
+      deadlineMs - PAYMENT_SAFETY_BUFFER_MS,
+    ),
+  ).toISOString();
+}
+
 export interface Store {
   getSystemConfig(): Promise<SystemConfig>;
   createSearch(rec: SearchRecord): Promise<void>;
@@ -460,6 +565,20 @@ export interface Store {
     actor: string, action: SupportAuditAction,
     orderId: string | null, detail: Record<string, unknown>,
   ): Promise<void>;
+  /** OTA-053: open (or reuse) the order's payment transaction.
+   *  Session-scoped like getOrder (wrong session -> 404). Only a HELD,
+   *  unblocked order with a payment deadline more than the safety
+   *  buffer away may open one; otherwise a 422 StoreError and nothing
+   *  is created. Two tabs/retries share the one OPEN transaction
+   *  (reused=true); an expired OPEN one is marked EXPIRED and replaced.
+   *  The PAYMENT_TRANSACTION_CREATED order event is written in the same
+   *  unit of work as the new row, and only on creation. `nowIso` is the
+   *  caller's clock so expiry semantics are testable. The caller (API)
+   *  decides whether the gateway is enabled at all — this method
+   *  always creates a fake-gateway transaction when eligible. */
+  createOrReusePaymentTransaction(
+    orderId: string, sessionId: string, nowIso: string,
+  ): Promise<CreatePaymentTransactionResult>;
   close(): Promise<void>;
 }
 
@@ -509,6 +628,8 @@ export class InMemoryStore implements Store {
   private supportCases = new Map<string, { assignee: string | null; claimedAt: string | null; updatedAt: string }>();
   private supportNotes: SupportNote[] = [];
   private supportAuditEntries: SupportAuditEntry[] = [];
+  /** OTA-053: mirror of payment_transactions (one OPEN per order). */
+  private paymentTransactions: PaymentTransactionRecord[] = [];
 
   private recordEvent(orderId: string, type: OrderEventType, payload: Record<string, unknown>): void {
     this.events.push({ seq: this.nextSeq++, orderId, type, payload, createdAt: new Date().toISOString() });
@@ -861,6 +982,63 @@ export class InMemoryStore implements Store {
   supportAuditLog(): SupportAuditEntry[] {
     return [...this.supportAuditEntries];
   }
+  async createOrReusePaymentTransaction(
+    orderId: string, sessionId: string, nowIso: string,
+  ): Promise<CreatePaymentTransactionResult> {
+    // No awaits in this body: the check-sweep-create sequence is atomic
+    // in-process, mirroring the Postgres order-row lock — two tabs
+    // racing here still share the one OPEN transaction.
+    const order = this.orders.get(orderId);
+    if (!order || order.sessionId !== sessionId) throw errNotFound("Đơn hàng");
+    const expiresAt = paymentTransactionExpiresAt({
+      status: order.status,
+      scheduleChanged:
+        order.scheduleChangedAt !== null || order.legs.some((l) => l.scheduleChanged),
+      priceMismatch: order.priceMismatchAt !== null,
+      payBy: order.payBy,
+      holdUntil: order.holdUntil,
+      nowMs: new Date(nowIso).getTime(),
+    });
+    for (const t of this.paymentTransactions) {
+      if (t.orderId === orderId && t.status === "OPEN" && t.expiresAt <= nowIso) {
+        t.status = "EXPIRED";
+      }
+    }
+    const open = this.paymentTransactions.find(
+      (t) => t.orderId === orderId && t.status === "OPEN",
+    );
+    if (open) return { transaction: { ...open }, reused: true };
+    const paymentTransactionId = randomUUID();
+    const transaction: PaymentTransactionRecord = {
+      paymentTransactionId,
+      orderId,
+      // Server snapshot total; the client never supplies an amount.
+      amountVnd: order.totalPriceVnd,
+      currency: "VND",
+      status: "OPEN",
+      gateway: "fake",
+      redirectUrl: fakeGatewayRedirectUrl(paymentTransactionId),
+      expiresAt,
+      createdAt: nowIso,
+    };
+    this.paymentTransactions.push(transaction);
+    // OTA-029 pattern: event in the same unit of work, creation only,
+    // non-PII payload (ids + amount + expiry).
+    this.recordEvent(orderId, "PAYMENT_TRANSACTION_CREATED", {
+      paymentTransactionId,
+      amountVnd: transaction.amountVnd,
+      currency: transaction.currency,
+      gateway: transaction.gateway,
+      expiresAt: transaction.expiresAt,
+    });
+    return { transaction: { ...transaction }, reused: false };
+  }
+  /** OTA-053 test helper: stored transactions for one order (copies). */
+  paymentTransactionsFor(orderId: string): PaymentTransactionRecord[] {
+    return this.paymentTransactions
+      .filter((t) => t.orderId === orderId)
+      .map((t) => ({ ...t }));
+  }
   async close(): Promise<void> {}
 }
 
@@ -913,6 +1091,20 @@ function snapshotFromRow(r: Row, offer: FlightOffer): OrderPriceSnapshot {
     feeVersion: 0,
     termsVersion: "unknown",
     acceptedAt: iso(r.created_at) as string,
+  };
+}
+
+function mapPaymentTransaction(r: Row): PaymentTransactionRecord {
+  return {
+    paymentTransactionId: String(r.id),
+    orderId: String(r.order_id),
+    amountVnd: Number(r.amount_vnd),
+    currency: "VND",
+    status: r.status as PaymentTransactionStatus,
+    gateway: "fake",
+    redirectUrl: String(r.redirect_url),
+    expiresAt: iso(r.expires_at) as string,
+    createdAt: iso(r.created_at) as string,
   };
 }
 
@@ -1632,6 +1824,112 @@ export class PgStore implements Store {
        VALUES ($1,$2,$3,$4::jsonb)`,
       [orderId, actor, action, JSON.stringify(detail)],
     );
+  }
+  async createOrReusePaymentTransaction(
+    orderId: string, sessionId: string, nowIso: string,
+  ): Promise<CreatePaymentTransactionResult> {
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      // Lock the order row first: every payment-transaction attempt for
+      // this order serialises here, so two tabs cannot both create.
+      // The partial unique index (one OPEN per order) is the backstop.
+      // Session scope is part of the lock query — wrong session is the
+      // same 404 as a missing order, and nothing is written.
+      const locked = await client.query(
+        `SELECT status, total_price_vnd, pay_by, hold_until,
+                schedule_changed_at, price_mismatch_at
+         FROM orders WHERE id = $1 AND session_id = $2 FOR UPDATE`,
+        [orderId, sessionId],
+      );
+      if (!locked.rows[0]) throw errNotFound("Đơn hàng");
+      const o = locked.rows[0] as Row;
+      // OTA-043: a leg-level schedule change blocks payment exactly
+      // like the order-level stamp (orders written before order_pnrs
+      // have no leg rows; their schedule_changed_at covers them).
+      const leg = await client.query(
+        `SELECT EXISTS(
+           SELECT 1 FROM order_pnrs
+           WHERE order_id = $1 AND schedule_changed
+         ) AS schedule_changed`,
+        [orderId],
+      );
+      // Eligibility before any write: a 422 rolls back having created
+      // (and expired) nothing.
+      const expiresAt = paymentTransactionExpiresAt({
+        status: o.status as OrderStatus,
+        scheduleChanged:
+          o.schedule_changed_at !== null ||
+          (leg.rows[0] as Row).schedule_changed === true,
+        priceMismatch: o.price_mismatch_at !== null,
+        payBy: iso(o.pay_by),
+        holdUntil: iso(o.hold_until),
+        nowMs: new Date(nowIso).getTime(),
+      });
+      // An OPEN transaction past its expiry is dead: mark it EXPIRED
+      // (freeing the one-OPEN slot) before looking for a reusable one.
+      await client.query(
+        `UPDATE payment_transactions
+         SET status = 'EXPIRED', updated_at = $2
+         WHERE order_id = $1 AND status = 'OPEN' AND expires_at <= $2`,
+        [orderId, nowIso],
+      );
+      const open = await client.query(
+        `SELECT id, order_id, amount_vnd, currency, status, gateway,
+                redirect_url, expires_at, created_at
+         FROM payment_transactions
+         WHERE order_id = $1 AND status = 'OPEN'`,
+        [orderId],
+      );
+      if (open.rows[0]) {
+        await client.query("COMMIT");
+        return {
+          transaction: mapPaymentTransaction(open.rows[0] as Row),
+          reused: true,
+        };
+      }
+      const paymentTransactionId = randomUUID();
+      const inserted = await client.query(
+        `INSERT INTO payment_transactions
+           (id, order_id, amount_vnd, currency, status, gateway,
+            redirect_url, expires_at, created_at, updated_at)
+         VALUES ($1,$2,$3,'VND','OPEN','fake',$4,$5,$6,$6)
+         RETURNING id, order_id, amount_vnd, currency, status, gateway,
+                   redirect_url, expires_at, created_at`,
+        [
+          paymentTransactionId,
+          orderId,
+          // Server snapshot total; the client never supplies an amount.
+          Number(o.total_price_vnd),
+          fakeGatewayRedirectUrl(paymentTransactionId),
+          expiresAt,
+          nowIso,
+        ],
+      );
+      // OTA-029 pattern: the event commits with the transaction row,
+      // creation only (reuse above returns before this), non-PII.
+      await client.query(
+        `INSERT INTO order_events (order_id, type, payload)
+         VALUES ($1,'PAYMENT_TRANSACTION_CREATED',$2::jsonb)`,
+        [orderId, JSON.stringify({
+          paymentTransactionId,
+          amountVnd: Number(o.total_price_vnd),
+          currency: "VND",
+          gateway: "fake",
+          expiresAt,
+        })],
+      );
+      await client.query("COMMIT");
+      return {
+        transaction: mapPaymentTransaction(inserted.rows[0] as Row),
+        reused: false,
+      };
+    } catch (e) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw e;
+    } finally {
+      client.release();
+    }
   }
   async close(): Promise<void> {
     await this.pool.end();

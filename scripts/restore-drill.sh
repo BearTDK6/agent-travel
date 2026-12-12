@@ -16,6 +16,10 @@
 #   order_lookup_otp_outbox PENDING -> EXPIRED, destination/OTP cleared
 #   order_lookup_grants    deleted; open challenges expired
 #   worker_heartbeats      deleted (no stale "worker ok" signal)
+#   payment_transactions   OPEN -> EXPIRED (OTA-053; a payment session
+#                          from the backup must never be reused — the
+#                          customer opens a fresh one if still eligible.
+#                          Skipped when the backup predates the table)
 # Then prints a counts-only reconciliation (orders vs outboxes) and the
 # measured restore/quarantine durations. No order codes, PNRs, contacts
 # or payloads are printed.
@@ -93,6 +97,23 @@ WITH q AS (DELETE FROM worker_heartbeats RETURNING 1)
 SELECT 'cleared_worker_heartbeats', count(*) FROM q;
 COMMIT;
 SQL
+# OTA-053: expire OPEN payment transactions. A backup taken before
+# OTA-053 has no payment_transactions table — the drill must still run
+# on it, so check existence first instead of referencing the table
+# unconditionally (which would abort the whole quarantine).
+has_payment_transactions="$(psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -Atc \
+  "SELECT to_regclass('public.payment_transactions') IS NOT NULL")"
+if [ "$has_payment_transactions" = "t" ]; then
+  psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -At -F'=' <<'SQL'
+WITH q AS (
+  UPDATE payment_transactions SET status = 'EXPIRED', updated_at = now()
+   WHERE status = 'OPEN' RETURNING 1)
+SELECT 'quarantined_payment_transactions', count(*) FROM q;
+SQL
+else
+  echo "payment_transactions_table=absent (pre-OTA-053 backup, nothing to quarantine)"
+  echo "quarantined_payment_transactions=0"
+fi
 quarantine_end="$(now_ms)"
 echo "quarantine_ms=$((quarantine_end - quarantine_start))"
 
@@ -120,12 +141,25 @@ SELECT 'outbound_pending_total',
 + (SELECT count(*) FROM notification_outbox WHERE status = 'PENDING')
 + (SELECT count(*) FROM order_lookup_otp_outbox WHERE status = 'PENDING');
 SQL
+if [ "$has_payment_transactions" = "t" ]; then
+  psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -At -F'=' <<'SQL'
+SELECT 'payment_transactions_by_status.' || status, count(*)
+  FROM payment_transactions GROUP BY status ORDER BY status;
+SELECT 'payment_transactions_open', count(*)
+  FROM payment_transactions WHERE status = 'OPEN';
+SQL
+fi
 
 pending="$(psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -Atc "
   SELECT (SELECT count(*) FROM hold_commands WHERE status IN ('PENDING','DISPATCHING','UNKNOWN'))
        + (SELECT count(*) FROM retrieve_requests WHERE status = 'PENDING')
        + (SELECT count(*) FROM notification_outbox WHERE status = 'PENDING')
        + (SELECT count(*) FROM order_lookup_otp_outbox WHERE status = 'PENDING')")"
+if [ "$has_payment_transactions" = "t" ]; then
+  open_payments="$(psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -Atc \
+    "SELECT count(*) FROM payment_transactions WHERE status = 'OPEN'")"
+  pending=$((pending + open_payments))
+fi
 if [ "$pending" != "0" ]; then
   echo "FAIL: $pending outbound rows still pending after quarantine" >&2
   exit 1

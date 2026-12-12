@@ -369,6 +369,41 @@ export interface OrderLookupVerifyResponse {
  * write actions — booking/payment/retrieve stay with the owning
  * session (or later sprints' own authorisation).
  */
+/**
+ * OTA-053 (#54): one payment transaction for a HELD order — the answer
+ * to POST /api/v1/orders/:orderId/payment-transactions. The endpoint
+ * exists only when the deployment runs a fake gateway
+ * (PAYMENT_GATEWAY_MODE=fake, never in production); otherwise it 404s
+ * like any unknown route and no money can move (OTA-045 guard and the
+ * SystemConfig payment/ticketing flags are unchanged by this type).
+ *
+ * amountVnd is the server-side order snapshot total — the client never
+ * supplies an amount. One OPEN transaction per order: a second tab /
+ * retry reuses it (reused=true, HTTP 200) instead of opening a second
+ * payable session; an expired OPEN transaction is marked EXPIRED and a
+ * fresh one created. expiresAt is the earlier of creation + 15 minutes
+ * and the payment deadline (payBy ?? holdUntil) minus a 10-minute
+ * safety buffer, so a gateway session can never outlive the hold.
+ * redirectUrl points at the fake gateway (.invalid — never a real
+ * collection page) until a real gateway contract/sandbox exists.
+ */
+export type PaymentTransactionStatus = "OPEN" | "EXPIRED";
+export interface PaymentTransaction {
+  paymentTransactionId: string;
+  orderId: string;
+  /** Server snapshot total (Order.totalPriceVnd), integer VND. */
+  amountVnd: number;
+  currency: "VND";
+  status: PaymentTransactionStatus;
+  /** Only the fake gateway exists; a real one widens this union. */
+  gateway: "fake";
+  redirectUrl: string;
+  expiresAt: string;
+  createdAt: string;
+  /** True when an existing OPEN transaction was returned as-is. */
+  reused: boolean;
+}
+
 export interface OrderLookupOrderView {
   orderCode: string;
   status: OrderStatus;

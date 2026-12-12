@@ -43,6 +43,10 @@ import {
   type PaymentCapability,
 } from "./payment-capability.js";
 import {
+  resolvePaymentGatewayMode,
+  type PaymentGatewayMode,
+} from "./payment-gateway.js";
+import {
   contactMatches,
   generateGrantToken,
   generateOtp,
@@ -344,9 +348,14 @@ export function createApp(
   options: {
     otpSender?: OtpSender;
     paymentCapability?: PaymentCapability;
+    /** OTA-053: injectable for tests; default reads PAYMENT_GATEWAY_MODE. */
+    paymentGatewayMode?: PaymentGatewayMode;
     rateLimit?: Partial<RateLimitConfig>;
   } = {},
 ): Express {
+  // OTA-053: fake payment gateway is opt-in only and refused in
+  // production — fail fast at startup, before serving anything.
+  const paymentGatewayMode = resolvePaymentGatewayMode(options.paymentGatewayMode);
   // #110: production without SESSION_SECRET must not start.
   assertSessionSecretConfigured();
   // OTA-049: per-IP abuse limits (search quota, OTP bombing/guessing).
@@ -839,6 +848,28 @@ export function createApp(
     }
     const request = await store.requestRetrieve(orderId, sessionId);
     res.status(202).json({ retrieveId: request.retrieveId, orderId, status: request.status });
+  }));
+
+  // OTA-053 (#54): open (or reuse) the payment transaction for a HELD
+  // order — see docs/payment-transaction.md. Disabled by default: with
+  // no fake gateway configured this is the same 404 as an unknown route
+  // (OTA-045 behaviour; session/CSRF above still apply first, like any
+  // POST). The request body is ignored entirely — amount/currency come
+  // from the server-side order snapshot, so a client-sent amount can
+  // never change what would be charged. Eligibility (HELD, unblocked,
+  // deadline outside the safety buffer), one-OPEN-per-order reuse and
+  // the creation event all live in the store, under the order lock.
+  // 201 on creation, 200 with reused=true when a second tab/retry
+  // returns the existing OPEN transaction.
+  app.post("/api/v1/orders/:orderId/payment-transactions", wrap(async (req, res) => {
+    if (paymentGatewayMode !== "fake") {
+      return fail(res, 404, "NOT_FOUND", "Đường dẫn không tồn tại.");
+    }
+    const sessionId = sessionIdOf(req, res);
+    const { transaction, reused } = await store.createOrReusePaymentTransaction(
+      String(req.params.orderId), sessionId, new Date().toISOString(),
+    );
+    res.status(reused ? 200 : 201).json({ ...transaction, reused });
   }));
 
 

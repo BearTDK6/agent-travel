@@ -377,6 +377,35 @@ ALTER TABLE orders ADD COLUMN IF NOT EXISTS schedule_changed_at TIMESTAMPTZ;
 -- a post-hold price move is never silently charged. See
 -- docs/price-mismatch.md.
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS price_mismatch_at TIMESTAMPTZ;
+-- OTA-053 (#54): payment transactions (see docs/payment-transaction.md).
+-- One row per gateway session opened for a HELD order; amount_vnd is
+-- copied from the order's server-side total, never from the client.
+-- gateway is 'fake' until a real gateway contract/sandbox exists
+-- (OTA-045/051) and redirect_url points at the fake gateway (.invalid);
+-- the endpoint that creates these rows is disabled unless
+-- PAYMENT_GATEWAY_MODE=fake outside production. The partial unique
+-- index is the last line of defence for "one OPEN transaction per
+-- order" (two tabs share it); creation also locks the order row
+-- (store.ts). expires_at = min(created + 15m, deadline - 10m buffer)
+-- so a session can never outlive the hold. Rows are never deleted:
+-- EXPIRED rows are the audit trail, and a restore drill expires every
+-- OPEN row before the restored DB may serve (scripts/restore-drill.sh).
+CREATE TABLE IF NOT EXISTS payment_transactions (
+  id UUID PRIMARY KEY,
+  order_id UUID NOT NULL REFERENCES orders(id),
+  amount_vnd BIGINT NOT NULL,
+  currency TEXT NOT NULL DEFAULT 'VND',
+  status TEXT NOT NULL DEFAULT 'OPEN',
+  gateway TEXT NOT NULL DEFAULT 'fake',
+  redirect_url TEXT NOT NULL,
+  expires_at TIMESTAMPTZ NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS payment_transactions_one_open_idx
+  ON payment_transactions(order_id) WHERE status = 'OPEN';
+CREATE INDEX IF NOT EXISTS payment_transactions_order_idx
+  ON payment_transactions(order_id, created_at);
 `;
 
 export async function runMigrations(pool: Pool): Promise<void> {
