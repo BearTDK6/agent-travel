@@ -38,6 +38,11 @@ import {
   workerHealthConfigFromEnv,
 } from "./observability.js";
 import {
+  applyPaymentCapabilityGuard,
+  paymentCapabilityFromEnv,
+  type PaymentCapability,
+} from "./payment-capability.js";
+import {
   contactMatches,
   generateGrantToken,
   generateOtp,
@@ -317,7 +322,7 @@ function supportOrderView(o: OrderRecord, assignee: string | null) {
 export function createApp(
   store: Store = new InMemoryStore(),
   sampleSink: SampleSink = createSampleSink(),
-  options: { otpSender?: OtpSender } = {},
+  options: { otpSender?: OtpSender; paymentCapability?: PaymentCapability } = {},
 ): Express {
   // OTA-040: default OTP delivery queues into the store outbox (encrypted
   // in Postgres) for OTA-041 / a real email-SMS provider to send. The OTP
@@ -331,6 +336,10 @@ export function createApp(
     },
   };
   const otpSenderIsDefault = options.otpSender === undefined;
+  // OTA-045: fail-closed payment/ticketing capability (see
+  // payment-capability.ts). Resolved once at startup from the
+  // environment unless a test injects it.
+  const paymentCapability = options.paymentCapability ?? paymentCapabilityFromEnv();
   const app = express();
   // OTA-027: trace + timing first — every request gets a traceId and one
   // structured access-log line (traceId, method, route, status,
@@ -407,7 +416,7 @@ export function createApp(
   app.get("/api/v1/system-config", wrap(async (req, res) => {
     sessionIdOf(req, res);
     res.setHeader("Cache-Control", "public, max-age=60");
-    res.json(await store.getSystemConfig());
+    res.json(applyPaymentCapabilityGuard(await store.getSystemConfig(), paymentCapability));
   }));
 
   app.get("/api/v1/airports", (req, res) => {
