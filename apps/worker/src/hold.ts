@@ -838,7 +838,10 @@ const MARK_RETRIEVE_DONE_SQL = `
  * OTA-031: version-guarded retrieve apply. The `retrieve_version < $8`
  * clause IS the guard — it makes the update atomic: rowCount 0 means a
  * newer sync already landed between the read and this update (a
- * concurrent retrieve), so the caller treats it as stale instead of
+ * concurrent retrieve), or the payment-lock expiry sweep committed
+ * EXPIRED in between (#124: EXPIRED is terminal, a late retrieve must
+ * never resurrect it with a fresh hold deadline), so the caller treats
+ * it as stale instead of
  * overwriting. COALESCE keeps an already-recorded hold code / PNR /
  * confirmed total stable when a retrieve only confirms the current state.
  */
@@ -855,18 +858,18 @@ const APPLY_RETRIEVED_SQL = `
       pay_by = COALESCE(pay_by, $4::timestamptz),
       last_retrieved_at = $9::timestamptz,
       updated_at = $9::timestamptz
-  WHERE id = $1 AND status <> 'TICKETED' AND retrieve_version < $8`;
+  WHERE id = $1 AND status NOT IN ('TICKETED', 'EXPIRED') AND retrieve_version < $8`;
 
 /** OTA-031: rejection apply — same version guard, plus never downgrade
  *  an order that is already HELD (a hold that exists must not be erased
- *  by a late rejection). */
+ *  by a late rejection) and never overwrite EXPIRED (#124). */
 const APPLY_RETRIEVED_REJECTED_SQL = `
   UPDATE orders
   SET status = 'REJECTED',
       retrieve_version = $2,
       last_retrieved_at = $3::timestamptz,
       updated_at = $3::timestamptz
-  WHERE id = $1 AND status NOT IN ('HELD', 'TICKETED') AND retrieve_version < $2`;
+  WHERE id = $1 AND status NOT IN ('HELD', 'TICKETED', 'EXPIRED') AND retrieve_version < $2`;
 
 /**
  * OTA-031: mark the hold command DONE once retrieve has confirmed its
@@ -877,7 +880,8 @@ const APPLY_RETRIEVED_REJECTED_SQL = `
  * guard could never fire.
  */
 /** OTA-043: partial apply — same version guard, never downgrade a
- *  HELD order, payment stopped, support owns it. */
+ *  HELD order, never overwrite EXPIRED (#124), payment stopped,
+ *  support owns it. */
 const APPLY_RETRIEVED_PARTIAL_SQL = `
   UPDATE orders
   SET status = 'PARTIAL',
@@ -890,7 +894,7 @@ const APPLY_RETRIEVED_PARTIAL_SQL = `
       retrieve_version = $6,
       last_retrieved_at = $5::timestamptz,
       updated_at = $5::timestamptz
-  WHERE id = $1 AND status NOT IN ('HELD', 'TICKETED') AND retrieve_version < $6`;
+  WHERE id = $1 AND status NOT IN ('HELD', 'TICKETED', 'EXPIRED') AND retrieve_version < $6`;
 
 const MARK_COMMAND_DONE_KEEP_VERSION_SQL = `
   UPDATE hold_commands SET status = 'DONE' WHERE id = $1`;

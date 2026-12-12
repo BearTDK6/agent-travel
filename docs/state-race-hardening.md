@@ -60,15 +60,25 @@ Trước khi vá cả ba test đều fail (hoàn `201`, completion `TICKETED`).
   thái + unique `quote_id`; `bookOrder` chỉ `DRAFT → PENDING`,
   command `UNIQUE(order_id)`.
 
-## Còn lại, đã tách issue follow-up #123/#124/#125 (chưa vá trong lượt này)
+## Đã vá tiếp (#124): retrieve đua với quét hết hạn
+
+Retrieve đọc đơn không lock; trước #124 ba câu apply
+(HELD/REJECTED/PARTIAL) không loại `EXPIRED`, nên quét hết hạn commit
+`EXPIRED` giữa lúc đọc và lúc apply thì retrieve ghi đè thành
+`HELD`/`REJECTED`/`PARTIAL` — hồi sinh đơn đã hết hạn kèm hạn giữ mới.
+Vá: cả ba câu apply thêm `'EXPIRED'` vào danh sách trạng thái bị loại;
+rowCount 0 đi đường `RACE`/STALE sẵn có, không ghi leg/reconciliation,
+không cấp hạn mới. Test race (`apps/worker/test/worker.test.ts`, fake
+DB lật `EXPIRED` ngay tại câu apply, guard đọc từ SQL thật): cả ba kết
+quả provider fail trước vá, đạt sau vá. Chưa chạy Postgres thật/Docker
+trong lượt vá này.
+
+## Còn lại, đã tách issue follow-up #123/#125 (chưa vá trong lượt này)
 
 - Mở giao dịch thanh toán thứ hai sau khi đã `PAID` (đơn vẫn `HELD`)
   → thu tiền hai lần; hệ thống hiện chỉ phát hiện sau
   (`DUPLICATE_PAYMENT`). Cần chốt hành vi khi đã hoàn toàn phần /
   `LATE_PAID` trước khi chặn.
-- Retrieve đua với quét hết hạn: apply không loại `EXPIRED` nên một
-  retrieve đọc trước khi hết hạn có thể hồi sinh đơn `EXPIRED` thành
-  `HELD` kèm hạn mới.
 - Gửi lệnh ngoài (hold Book, email/OTP) trong cùng transaction với
   claim: crash sau khi gửi, trước commit → rollback về `PENDING` và
   gửi lại. Fake hiện tại deterministic/chỉ log nên chưa nhân đôi

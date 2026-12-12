@@ -135,6 +135,11 @@ class FakeDb implements Db {
   notifications: FakeNotification[] = [];
   queries: string[] = [];
   failOn: string | null = null;
+  /** #124: simulate the payment-lock expiry sweep committing EXPIRED
+   *  after a retrieve read the order but before its apply UPDATE —
+   *  the flip happens inside the apply statement itself, so only a
+   *  guard in the real SQL can stop the resurrection. */
+  expireBeforeRetrieveApply = false;
   private snapshot: {
     commands: FakeCommand[];
     orders: FakeOrder[];
@@ -294,12 +299,20 @@ class FakeDb implements Db {
     // OTA-031: version-guarded retrieve apply. The `retrieve_version <`
     // guard is real here: rowCount 0 when a newer sync already landed.
     if (sql.startsWith("UPDATE orders") && sql.includes("retrieve_version")) {
+      if (this.expireBeforeRetrieveApply) {
+        // Concurrent expiry sweep won the race (see field comment).
+        this.mustOrder(params[0] as string).status = "EXPIRED";
+        this.expireBeforeRetrieveApply = false;
+      }
+      // Mirror the SQL guard faithfully: EXPIRED is only excluded when
+      // the statement itself says so.
+      const expiredExcluded = sql.includes("'EXPIRED'");
       if (sql.includes("SET status = 'PARTIAL'")) {
         const [orderId, holdCode, holdUntil, pnr, now, sourceVersion] = params as [
           string, string, Date, string, Date, number,
         ];
         const order = this.mustOrder(orderId);
-        if (order.status === "HELD" || order.retrieve_version >= sourceVersion) {
+        if (order.status === "HELD" || (expiredExcluded && order.status === "EXPIRED") || order.retrieve_version >= sourceVersion) {
           return { rows: [], rowCount: 0 };
         }
         order.status = "PARTIAL";
@@ -317,7 +330,7 @@ class FakeDb implements Db {
       if (sql.includes("SET status = 'REJECTED'")) {
         const [orderId, sourceVersion, now] = params as [string, number, Date];
         const order = this.mustOrder(orderId);
-        if (order.status === "HELD" || order.retrieve_version >= sourceVersion) {
+        if (order.status === "HELD" || (expiredExcluded && order.status === "EXPIRED") || order.retrieve_version >= sourceVersion) {
           return { rows: [], rowCount: 0 };
         }
         order.status = "REJECTED";
@@ -330,7 +343,9 @@ class FakeDb implements Db {
         string, string, string, Date, string, number, number, number, Date,
       ];
       const order = this.mustOrder(orderId);
-      if (order.retrieve_version >= sourceVersion) return { rows: [], rowCount: 0 };
+      if ((expiredExcluded && order.status === "EXPIRED") || order.retrieve_version >= sourceVersion) {
+        return { rows: [], rowCount: 0 };
+      }
       order.status = status;
       order.hold_code = order.hold_code ?? holdCode;
       order.hold_until = order.hold_until ?? holdUntil;
@@ -1408,6 +1423,34 @@ describe("OTA-032 lost-response: bounded lookup, support escalation, lock expiry
     expect(await processOnce(db, at(2_000))).toMatchObject({ action: "retrieve-skipped" });
     expect(db.retrieves[0]).toMatchObject({ status: "DONE", outcome: "NOT_READY" });
     expect(order.status).toBe("EXPIRED");
+  });
+
+  // #124 (OTA-066 follow-up): the expiry sweep commits EXPIRED between
+  // the retrieve read (UNKNOWN) and its apply UPDATE. Every provider
+  // outcome must lose that race — EXPIRED is terminal, no new hold
+  // deadline, no legs/reconciliation, request resolves as stale.
+  it.each([
+    ["success", "HELD"],
+    ["sold-out", "REJECTED"],
+    ["partial-return-failed", "PARTIAL"],
+  ])("retrieve %s apply cannot resurrect an order expired mid-race", async (scenario) => {
+    const db = new FakeDb();
+    const { order } = seed(
+      db,
+      { status: "DONE", attempts: 1, scenario, updated_at: at(1_000) },
+      { status: "UNKNOWN" },
+    );
+    seedRetrieve(db);
+    db.expireBeforeRetrieveApply = true;
+    expect(await processOnce(db, at(2_000))).toMatchObject({ action: "retrieve-stale" });
+    expect(order.status).toBe("EXPIRED");
+    expect(order.hold_until).toBeNull();
+    expect(order.pay_by).toBeNull();
+    expect(order.payment_lock_expires_at).toBeNull();
+    expect(db.retrieves[0]).toMatchObject({ status: "DONE", outcome: "STALE" });
+    expect(db.events.map((e) => e.type)).toEqual(["RETRIEVE_STALE"]);
+    expect(db.reconciliation).toEqual([]);
+    expect(db.orderPnrs).toEqual([]);
   });
 });
 
