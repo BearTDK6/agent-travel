@@ -50,8 +50,18 @@ export const DEFAULT_SYSTEM_CONFIG: SystemConfig = {
 
 /** ---- Demo S0 API contract (OTA-003, fixed for FE/BE demo 2026-12-11) ---- */
 export type PassengerType = "ADT" | "CHD" | "INF";
-export type Scenario = "success" | "price-change" | "lost-response" | "sold-out" | "rejected";
-export type OrderStatus = "DRAFT" | "PENDING" | "HELD" | "UNKNOWN" | "REJECTED";
+export type Scenario = "success" | "price-change" | "lost-response" | "lost-response-unresolved" | "sold-out" | "rejected";
+export type OrderStatus =
+  | "DRAFT"
+  | "PENDING"
+  | "HELD"
+  | "UNKNOWN"
+  | "REJECTED"
+  /** OTA-032: reconcile by reference stayed inconclusive past the
+   *  attempt limit — support owns the order now, do not re-book. */
+  | "SUPPORT_REVIEW"
+  /** OTA-032: the payment lock / hold deadline passed unpaid. */
+  | "EXPIRED";
 
 export interface ApiError {
   code: string;
@@ -229,6 +239,16 @@ export interface Order {
    */
   retrieveVersion: number;
   lastRetrievedAt: string | null;
+  /**
+   * OTA-032: deadline of the payment lock taken when the hold was
+   * dispatched (= hold deadline). The worker expires HELD/UNKNOWN
+   * orders past it (status EXPIRED) instead of locking payment /
+   * re-booking forever; null until the hold is dispatched. When the
+   * order is escalated to support the lock is released at escalation
+   * time and supportEscalatedAt records the hand-off.
+   */
+  paymentLockExpiresAt: string | null;
+  supportEscalatedAt: string | null;
   nextStep: string;
   actions: string[];
 }
@@ -241,7 +261,7 @@ export interface Order {
  * records by hashing without leaking a usable booking code. priceDeltaVnd
  * is null for outcomes without a confirmed price (UNKNOWN, REJECTED).
  */
-export type ReconciliationOutcome = "HELD" | "REJECTED" | "UNKNOWN" | "RECONCILED";
+export type ReconciliationOutcome = "HELD" | "REJECTED" | "UNKNOWN" | "RECONCILED" | "ESCALATED" | "EXPIRED";
 export interface ReconciliationEntry {
   orderId: string;
   commandId: string;

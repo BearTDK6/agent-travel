@@ -38,7 +38,7 @@ const QUOTE_TTL_MS = 15 * 60_000;
 /** OTA-018: search-cache lifetime. A search older than this is stale:
  *  its offers must not be quoted — the client re-searches instead. */
 const SEARCH_TTL_MS = 30 * 60_000;
-const SCENARIOS: Scenario[] = ["success", "price-change", "lost-response", "sold-out", "rejected"];
+const SCENARIOS: Scenario[] = ["success", "price-change", "lost-response", "lost-response-unresolved", "sold-out", "rejected"];
 /** OTA-021: cabins the search form may request (contracts CabinClass). */
 const CABIN_CLASSES: CabinClass[] = ["ECONOMY", "PREMIUM_ECONOMY", "BUSINESS", "FIRST"];
 
@@ -145,6 +145,9 @@ function orderView(o: OrderRecord): Order {
     // the provider, so what you see is only what we stored at book time.
     retrieveVersion: o.retrieveVersion,
     lastRetrievedAt: o.lastRetrievedAt,
+    // OTA-032: payment-lock deadline + support hand-off.
+    paymentLockExpiresAt: o.paymentLockExpiresAt,
+    supportEscalatedAt: o.supportEscalatedAt,
     passengers: o.passengers,
     contact: o.contact,
     offer: o.offer,

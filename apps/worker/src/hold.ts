@@ -20,6 +20,16 @@
  *   DONE is terminal and is never processed again, so a restart cannot
  *   double-book.
  *
+ * OTA-032 (#33): the reconcile lookup itself is bounded. An inconclusive
+ * lookup (provider cannot confirm or deny the reference yet) counts
+ * reconcile_attempts and reschedules with backoff; at
+ * MAX_RECONCILE_ATTEMPTS the command is ESCALATED and the order moves to
+ * SUPPORT_REVIEW for a human — the worker never re-sends Book and never
+ * loops forever. Dispatching a hold also takes a payment lock
+ * (orders.payment_lock_expires_at = hold deadline); HELD/UNKNOWN orders
+ * past it are expired (EXPIRED) so payment/re-booking is not locked
+ * forever. See docs/lost-response.md.
+ *
  * OTA-030 (#31): the provider confirmation is modelled by confirmHold()
  * (the seam a real Airdata adapter replaces): it returns the provider
  * booking reference (PNR), the confirmed total and the price delta, or a
@@ -40,6 +50,15 @@ import { createHash } from "node:crypto";
 export const HOLD_DURATION_MS = 2 * 60 * 60 * 1000; // hold_until = now + 2h
 export const RECONCILE_AFTER_MS = 5_000; // UNKNOWN -> reconcile after ~5s
 export const STALE_DISPATCHING_MS = 30_000; // DISPATCHING older than this is stale
+/** OTA-032: inconclusive reconcile lookups allowed before support. */
+export const MAX_RECONCILE_ATTEMPTS = 5;
+/** OTA-032: first inconclusive-lookup backoff; doubles per attempt. */
+export const RECONCILE_BACKOFF_BASE_MS = 5_000;
+
+/** OTA-032: delay before reconcile lookup number `attempt` (1-based). */
+export function reconcileBackoffMs(attempt: number): number {
+  return RECONCILE_BACKOFF_BASE_MS * 2 ** Math.max(0, attempt - 1);
+}
 
 export type HoldScenario = "success" | "lost-response" | (string & {});
 
@@ -50,6 +69,8 @@ export interface HoldCommandRow {
   scenario: string | null;
   status: string;
   attempts: number;
+  /** OTA-032: inconclusive reconcile lookups so far (not Book sends). */
+  reconcile_attempts?: number;
 }
 
 export interface QueryResult<Row> {
@@ -73,11 +94,22 @@ export interface Db {
 export type ProcessOutcome =
   | { action: "idle" }
   | {
-      action: "held" | "unknown" | "reconciled" | "rejected";
+      action:
+        | "held"
+        | "unknown"
+        | "reconciled"
+        | "rejected"
+        /** OTA-032: lookup inconclusive, next one scheduled (backoff). */
+        | "reconcile-pending"
+        /** OTA-032: lookup attempts exhausted — support owns the order. */
+        | "escalated"
+        /** OTA-032: payment lock / hold deadline passed unpaid. */
+        | "expired";
       commandId: string;
       orderId: string;
       scenario: string | null;
       attempts: number;
+      reconcileAttempts?: number;
     }
   /** OTA-031 (TC-25): a retrieve request was resolved. "retrieved" =
    *  a newer provider state was applied; "retrieve-stale" = already
@@ -166,6 +198,8 @@ export interface ConfirmHoldResult {
  *   success        → held at the accepted total (delta 0)
  *   price-change   → held, fare ×1.08 (fee unchanged), delta recorded
  *   lost-response  → unknown; the hold may exist, never guess, reconcile
+ *   lost-response-unresolved → unknown, and the reconcile lookup stays
+ *                    inconclusive too (OTA-032 escalation path)
  *   sold-out       → rejected (seat gone between quote and book)
  *   rejected       → rejected (provider refuses the hold)
  * Any other scenario behaves like success (defensive default).
@@ -182,7 +216,7 @@ export function confirmHold(
   if (scenario === "rejected") {
     return { outcome: "rejected", pnr: null, confirmedTotalVnd: null, priceDeltaVnd: null, reason: "PROVIDER_REJECTED" };
   }
-  if (scenario === "lost-response") {
+  if (scenario === "lost-response" || scenario === "lost-response-unresolved") {
     return { outcome: "unknown", pnr: null, confirmedTotalVnd: null, priceDeltaVnd: null, reason: null };
   }
   if (scenario === "price-change") {
@@ -208,8 +242,9 @@ export function confirmHold(
 export interface RetrieveBookingResult {
   /** The provider has a record for this booking reference. */
   found: boolean;
-  /** Provider-side status of the booking right now. */
-  status: "HELD" | "REJECTED";
+  /** Provider-side status of the booking right now. "UNKNOWN" only
+   *  with found=false (OTA-032: reference not conclusive yet). */
+  status: "HELD" | "REJECTED" | "UNKNOWN";
   /** Provider booking reference (PNR). Only for held outcomes. */
   pnr: string | null;
   /** Total the provider confirms. Only for held outcomes. */
@@ -252,6 +287,11 @@ export function retrieveBooking(
   serviceFeeVnd: number,
   sourceVersion: number,
 ): RetrieveBookingResult {
+  if (scenario === "lost-response-unresolved") {
+    // OTA-032: the provider cannot confirm or deny this reference yet.
+    // found=false — a retrieve must not guess HELD/REJECTED from it.
+    return { found: false, status: "UNKNOWN", pnr: null, confirmedTotalVnd: null, priceDeltaVnd: null, reason: "REFERENCE_INCONCLUSIVE", sourceVersion };
+  }
   if (scenario === "sold-out") {
     return { found: true, status: "REJECTED", pnr: null, confirmedTotalVnd: null, priceDeltaVnd: null, reason: "SOLD_OUT", sourceVersion };
   }
@@ -273,17 +313,128 @@ export function retrieveBooking(
   };
 }
 
+export interface ReferenceLookupResult {
+  /**
+   * held = provider has the hold; rejected = provider refused it;
+   * inconclusive = provider cannot confirm or deny the reference yet
+   * (OTA-032) — retry the LOOKUP with backoff, never re-send Book.
+   */
+  outcome: "held" | "rejected" | "inconclusive";
+  pnr: string | null;
+  confirmedTotalVnd: number | null;
+  priceDeltaVnd: number | null;
+  reason: string | null;
+}
+
+/**
+ * OTA-032 (#33): the reconcile lookup seam — look a possibly-sent hold
+ * up by its client reference. This is the ONLY thing the worker does
+ * for UNKNOWN / stale-DISPATCHING commands: a process that died after
+ * sending must never lead to a second Book. A real Airdata adapter
+ * replaces this with GET /flights/booking/{bookingCode} by reference;
+ * fake semantics:
+ *   lost-response            → held (response lost, hold exists)
+ *   lost-response-unresolved → inconclusive every time, so the bounded
+ *                              retry + support escalation path runs
+ *   sold-out / rejected      → rejected
+ *   anything else            → held at the confirmed total
+ */
+export function lookupByReference(
+  clientRef: string,
+  scenario: string | null,
+  orderTotalVnd: number,
+  serviceFeeVnd: number,
+): ReferenceLookupResult {
+  if (scenario === "lost-response-unresolved") {
+    return { outcome: "inconclusive", pnr: null, confirmedTotalVnd: null, priceDeltaVnd: null, reason: "REFERENCE_INCONCLUSIVE" };
+  }
+  const confirm = confirmHold(clientRef, scenario, orderTotalVnd, serviceFeeVnd);
+  if (confirm.outcome === "rejected") {
+    return { outcome: "rejected", pnr: null, confirmedTotalVnd: null, priceDeltaVnd: null, reason: confirm.reason };
+  }
+  // Held on lookup — including "lost-response": the response was lost,
+  // not the hold. confirmHold's unknown has no PNR/total, so fall back
+  // to the deterministic PNR and the accepted total.
+  return {
+    outcome: "held",
+    pnr: confirm.pnr ?? pnrFor(clientRef),
+    confirmedTotalVnd: confirm.confirmedTotalVnd ?? orderTotalVnd,
+    priceDeltaVnd: confirm.priceDeltaVnd ?? 0,
+    reason: null,
+  };
+}
+
 const RECONCILE_CANDIDATE_SQL = `
-  SELECT id, order_id, client_ref, scenario, status, attempts
+  SELECT id, order_id, client_ref, scenario, status, attempts, reconcile_attempts
   FROM hold_commands
-  WHERE (status = 'UNKNOWN' AND updated_at <= $1::timestamptz - ($2::bigint * interval '1 millisecond'))
-     OR (status = 'DISPATCHING' AND updated_at <= $1::timestamptz - ($3::bigint * interval '1 millisecond'))
+  WHERE ((status = 'UNKNOWN' AND updated_at <= $1::timestamptz - ($2::bigint * interval '1 millisecond'))
+     OR (status = 'DISPATCHING' AND updated_at <= $1::timestamptz - ($3::bigint * interval '1 millisecond')))
+    AND escalated_at IS NULL
+    AND (next_reconcile_at IS NULL OR next_reconcile_at <= $1::timestamptz)
   ORDER BY updated_at ASC
   LIMIT 1
   FOR UPDATE SKIP LOCKED`;
 
+/**
+ * OTA-032: payment-lock expiry sweep. HELD/UNKNOWN orders whose lock
+ * deadline passed unpaid expire instead of locking payment/re-booking
+ * forever. SUPPORT_REVIEW is excluded on purpose: support owns those
+ * orders and a human decides, the sweep must not pull the rug out.
+ */
+const EXPIRED_LOCK_CANDIDATE_SQL = `
+  SELECT o.id AS order_id, o.status AS order_status, h.id AS command_id,
+         h.client_ref, h.scenario, h.attempts
+  FROM orders o
+  JOIN hold_commands h ON h.order_id = o.id
+  WHERE o.status IN ('HELD', 'UNKNOWN')
+    AND o.payment_lock_expires_at IS NOT NULL
+    AND o.payment_lock_expires_at <= $1::timestamptz
+  ORDER BY o.payment_lock_expires_at ASC
+  LIMIT 1
+  FOR UPDATE OF o, h SKIP LOCKED`;
+
+const MARK_ORDER_EXPIRED_SQL = `
+  UPDATE orders
+  SET status = 'EXPIRED', updated_at = $1::timestamptz
+  WHERE id = $2 AND status IN ('HELD', 'UNKNOWN')`;
+
+/** OTA-032: inconclusive lookup — count it, schedule the next one. */
+const MARK_RECONCILE_INCONCLUSIVE_SQL = `
+  UPDATE hold_commands
+  SET status = 'UNKNOWN', reconcile_attempts = $2,
+      next_reconcile_at = $3::timestamptz, updated_at = $1::timestamptz
+  WHERE id = $4`;
+
+/** OTA-032: attempts exhausted — hand the command to support. */
+const MARK_COMMAND_ESCALATED_SQL = `
+  UPDATE hold_commands
+  SET status = 'ESCALATED', reconcile_attempts = $2,
+      next_reconcile_at = NULL, escalated_at = $1::timestamptz,
+      updated_at = $1::timestamptz
+  WHERE id = $3`;
+
+/**
+ * OTA-032: escalate the order to support and release the payment lock
+ * at hand-off (payment_lock_expires_at = now): the customer is not
+ * locked forever while a human works the case, and SUPPORT_REVIEW is
+ * excluded from the expiry sweep above.
+ */
+const MARK_ORDER_SUPPORT_REVIEW_SQL = `
+  UPDATE orders
+  SET status = 'SUPPORT_REVIEW', support_escalated_at = $1::timestamptz,
+      payment_lock_expires_at = $1::timestamptz, updated_at = $1::timestamptz
+  WHERE id = $2 AND status <> 'HELD'`;
+
+/** OTA-032: take the payment lock when the hold is dispatched. */
+const TAKE_PAYMENT_LOCK_SQL = `
+  UPDATE orders
+  SET payment_lock_expires_at = COALESCE(payment_lock_expires_at, $2::timestamptz),
+      pay_by = COALESCE(pay_by, $2::timestamptz),
+      updated_at = $1::timestamptz
+  WHERE id = $3`;
+
 const CLAIM_PENDING_SQL = `
-  SELECT id, order_id, client_ref, scenario, status, attempts
+  SELECT id, order_id, client_ref, scenario, status, attempts, reconcile_attempts
   FROM hold_commands
   WHERE status = 'PENDING'
   ORDER BY created_at ASC
@@ -317,6 +468,8 @@ const MARK_ORDER_BOOKED_SQL = `
       pnr = COALESCE(pnr, $4),
       booked_total_price_vnd = COALESCE(booked_total_price_vnd, $5),
       price_delta_vnd = COALESCE(price_delta_vnd, $6),
+      payment_lock_expires_at = COALESCE(payment_lock_expires_at, $3::timestamptz),
+      pay_by = COALESCE(pay_by, $3::timestamptz),
       updated_at = $1::timestamptz
   WHERE id = $7`;
 
@@ -389,6 +542,8 @@ const APPLY_RETRIEVED_SQL = `
       booked_total_price_vnd = COALESCE(booked_total_price_vnd, $6),
       price_delta_vnd = COALESCE(price_delta_vnd, $7),
       retrieve_version = $8,
+      payment_lock_expires_at = COALESCE(payment_lock_expires_at, $4::timestamptz),
+      pay_by = COALESCE(pay_by, $4::timestamptz),
       last_retrieved_at = $9::timestamptz,
       updated_at = $9::timestamptz
   WHERE id = $1 AND retrieve_version < $8`;
@@ -495,6 +650,12 @@ async function processRetrieve(client: DbClient, now: Date): Promise<ProcessOutc
   // one (DRAFT / PENDING, or book never reached the worker). Close the
   // request instead of queueing forever — the customer retries after
   // the hold resolves.
+  if (order.status === "EXPIRED") {
+    // OTA-032: an expired payment lock is terminal — a late retrieve
+    // must not resurrect the order.
+    await done("NOT_READY", null, "Đơn đã hết hạn giữ chỗ / khóa thanh toán.");
+    return { action: "retrieve-skipped", retrieveId: req.id, orderId: req.order_id, scenario: order.scenario };
+  }
   if (!order.command_id || !order.client_ref || order.status === "DRAFT" || order.status === "PENDING") {
     await done("NOT_READY", null, "Chưa có kết quả giữ chỗ để đọc lại.");
     return { action: "retrieve-skipped", retrieveId: req.id, orderId: req.order_id, scenario: order.scenario };
@@ -529,6 +690,13 @@ async function processRetrieve(client: DbClient, now: Date): Promise<ProcessOutc
     serviceFeeVnd,
     sourceVersion,
   );
+  if (!provider.found) {
+    // OTA-032: reference inconclusive — never guess HELD/REJECTED.
+    // The bounded reconcile worker / support escalation owns this
+    // order; a manual retrieve just reports not-ready.
+    await done("NOT_READY", sourceVersion, "Hãng chưa xác nhận được mã tham chiếu — đang đối soát / chờ hỗ trợ.");
+    return { action: "retrieve-skipped", retrieveId: req.id, orderId: req.order_id, scenario: order.scenario };
+  }
   if (provider.status === "REJECTED" && order.status === "HELD") {
     // A hold that exists must never be erased by a late rejection —
     // same guard as the worker's own rejection path (OTA-030).
@@ -644,6 +812,47 @@ export async function processOnce(db: Db, now: Date = new Date()): Promise<Proce
   try {
     await client.query("BEGIN");
 
+    // OTA-032: expire a passed payment lock before anything else — an
+    // order past its hold/payment deadline must not be reconciled into
+    // HELD late or keep payment/re-booking locked forever.
+    const expired = await client.query<{
+      order_id: string;
+      order_status: string;
+      command_id: string;
+      client_ref: string;
+      scenario: string | null;
+      attempts: number;
+    }>(EXPIRED_LOCK_CANDIDATE_SQL, [now]);
+    if (expired.rows.length > 0) {
+      const row = expired.rows[0];
+      await client.query(MARK_ORDER_EXPIRED_SQL, [now, row.order_id]);
+      await client.query(
+        "UPDATE hold_commands SET status = 'DONE', next_reconcile_at = NULL, updated_at = $1::timestamptz WHERE id = $2 AND status <> 'ESCALATED'",
+        [now, row.command_id],
+      );
+      await client.query(INSERT_EVENT_SQL, [
+        row.order_id,
+        "PAYMENT_LOCK_EXPIRED",
+        JSON.stringify({ commandId: row.command_id, previousStatus: row.order_status }),
+      ]);
+      await client.query(INSERT_RECONCILIATION_SQL, [
+        row.order_id,
+        row.command_id,
+        "EXPIRED",
+        referenceHash(row.client_ref),
+        null,
+        "Hết hạn khóa thanh toán / hạn giữ chỗ mà chưa thanh toán.",
+      ]);
+      await client.query("COMMIT");
+      return {
+        action: "expired",
+        commandId: row.command_id,
+        orderId: row.order_id,
+        scenario: row.scenario,
+        attempts: row.attempts,
+      };
+    }
+
     const reconcile = await client.query<HoldCommandRow>(RECONCILE_CANDIDATE_SQL, [
       now,
       RECONCILE_AFTER_MS,
@@ -657,8 +866,71 @@ export async function processOnce(db: Db, now: Date = new Date()): Promise<Proce
       // one case where the lookup comes back empty — then the order is
       // REJECTED, not guessed HELD.
       const pricing = await readOrderPricing(client, cmd.order_id);
-      const confirm = confirmHold(cmd.client_ref, cmd.scenario, pricing.totalPriceVnd, pricing.serviceFeeVnd);
-      if (confirm.outcome === "rejected") {
+      // OTA-032: look the reference up — never re-send Book. A worker
+      // that died after sending lands here too (stale DISPATCHING),
+      // with attempts (Book sends) untouched.
+      const lookup = lookupByReference(cmd.client_ref, cmd.scenario, pricing.totalPriceVnd, pricing.serviceFeeVnd);
+      if (lookup.outcome === "inconclusive") {
+        const reconcileAttempts = (cmd.reconcile_attempts ?? 0) + 1;
+        if (reconcileAttempts >= MAX_RECONCILE_ATTEMPTS) {
+          // Bounded: hand off to support instead of looping forever.
+          await client.query(MARK_COMMAND_ESCALATED_SQL, [now, reconcileAttempts, cmd.id]);
+          await client.query(MARK_ORDER_SUPPORT_REVIEW_SQL, [now, cmd.order_id]);
+          await client.query(INSERT_EVENT_SQL, [
+            cmd.order_id,
+            "SUPPORT_ESCALATED",
+            JSON.stringify({ commandId: cmd.id, scenario: cmd.scenario, reconcileAttempts }),
+          ]);
+          await client.query(INSERT_RECONCILIATION_SQL, [
+            cmd.order_id,
+            cmd.id,
+            "ESCALATED",
+            referenceHash(cmd.client_ref),
+            null,
+            `Đối soát theo mã tham chiếu chưa kết luận sau ${reconcileAttempts} lần — chuyển bộ phận hỗ trợ.`,
+          ]);
+          await client.query("COMMIT");
+          return {
+            action: "escalated",
+            commandId: cmd.id,
+            orderId: cmd.order_id,
+            scenario: cmd.scenario,
+            attempts: cmd.attempts,
+            reconcileAttempts,
+          };
+        }
+        const nextReconcileAt = new Date(now.getTime() + reconcileBackoffMs(reconcileAttempts));
+        await client.query(MARK_RECONCILE_INCONCLUSIVE_SQL, [now, reconcileAttempts, nextReconcileAt, cmd.id]);
+        await client.query(MARK_ORDER_UNKNOWN_SQL, [now, cmd.order_id]);
+        await client.query(INSERT_EVENT_SQL, [
+          cmd.order_id,
+          "RECONCILE_INCONCLUSIVE",
+          JSON.stringify({
+            commandId: cmd.id,
+            scenario: cmd.scenario,
+            reconcileAttempts,
+            nextReconcileAt: nextReconcileAt.toISOString(),
+          }),
+        ]);
+        await client.query(INSERT_RECONCILIATION_SQL, [
+          cmd.order_id,
+          cmd.id,
+          "UNKNOWN",
+          referenceHash(cmd.client_ref),
+          null,
+          `Đối soát lần ${reconcileAttempts}/${MAX_RECONCILE_ATTEMPTS} chưa kết luận — hẹn kiểm tra lại.`,
+        ]);
+        await client.query("COMMIT");
+        return {
+          action: "reconcile-pending",
+          commandId: cmd.id,
+          orderId: cmd.order_id,
+          scenario: cmd.scenario,
+          attempts: cmd.attempts,
+          reconcileAttempts,
+        };
+      }
+      if (lookup.outcome === "rejected") {
         await client.query(MARK_ORDER_REJECTED_SQL, [now, cmd.order_id]);
         await client.query(
           "UPDATE hold_commands SET status = 'DONE', updated_at = $1::timestamptz WHERE id = $2",
@@ -667,7 +939,7 @@ export async function processOnce(db: Db, now: Date = new Date()): Promise<Proce
         await client.query(INSERT_EVENT_SQL, [
           cmd.order_id,
           "BOOK_REJECTED",
-          JSON.stringify({ commandId: cmd.id, scenario: cmd.scenario, reason: confirm.reason }),
+          JSON.stringify({ commandId: cmd.id, scenario: cmd.scenario, reason: lookup.reason }),
         ]);
         // OTA-030: reconciliation row in the same transaction.
         await client.query(INSERT_RECONCILIATION_SQL, [
@@ -676,7 +948,7 @@ export async function processOnce(db: Db, now: Date = new Date()): Promise<Proce
           "REJECTED",
           referenceHash(cmd.client_ref),
           null,
-          confirm.reason ?? "PROVIDER_REJECTED",
+          lookup.reason ?? "PROVIDER_REJECTED",
         ]);
         await client.query("COMMIT");
         return {
@@ -687,12 +959,10 @@ export async function processOnce(db: Db, now: Date = new Date()): Promise<Proce
           attempts: cmd.attempts,
         };
       }
-      // Held on lookup — including "lost-response": the response was
-      // lost, not the hold. confirmHold's unknown has no PNR/total, so
-      // fall back to the deterministic PNR and the accepted total.
-      const pnr = confirm.pnr ?? pnrFor(cmd.client_ref);
-      const confirmedTotalVnd = confirm.confirmedTotalVnd ?? pricing.totalPriceVnd;
-      const priceDeltaVnd = confirm.priceDeltaVnd ?? 0;
+      // Held on lookup (OTA-032 seam already resolved PNR/total).
+      const pnr = lookup.pnr ?? pnrFor(cmd.client_ref);
+      const confirmedTotalVnd = lookup.confirmedTotalVnd ?? pricing.totalPriceVnd;
+      const priceDeltaVnd = lookup.priceDeltaVnd ?? 0;
       await client.query(MARK_ORDER_BOOKED_SQL, [
         now,
         holdCodeFor(cmd.client_ref),
@@ -754,6 +1024,15 @@ export async function processOnce(db: Db, now: Date = new Date()): Promise<Proce
        WHERE id = $2`,
       [now, cmd.id],
     );
+    // OTA-032: dispatching takes the payment lock (= hold deadline).
+    // If this process dies after sending, the stale-DISPATCHING lookup
+    // above resolves the order and the lock expiry sweep bounds how
+    // long payment/re-booking stays locked.
+    await client.query(TAKE_PAYMENT_LOCK_SQL, [
+      now,
+      new Date(now.getTime() + HOLD_DURATION_MS),
+      cmd.order_id,
+    ]);
 
     // OTA-030: the provider confirmation (fake semantics by scenario).
     const pricing = await readOrderPricing(client, cmd.order_id);

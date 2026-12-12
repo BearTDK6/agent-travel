@@ -863,6 +863,23 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
             <p>{order.nextStep ?? "Vui lòng thanh toán trước hạn giữ để xuất vé (bản demo không thu tiền thật)."}</p>
           </div>
         )}
+        {order.status === "SUPPORT_REVIEW" && (
+          <div className="status-banner warn">
+            <h2>Đang chuyển bộ phận hỗ trợ kiểm tra</h2>
+            <p><strong>Vui lòng không đặt lại.</strong> Hệ thống đã kiểm tra nhiều lần nhưng chưa xác minh được
+              trạng thái giữ chỗ với hãng, nên đơn đã được chuyển cho bộ phận hỗ trợ.
+              Liên hệ {p.config.supportChannelLabel}
+              {p.config.supportPhone ? ` · ${p.config.supportPhone}` : ""}
+              {p.config.supportEmail ? ` · ${p.config.supportEmail}` : ""} và cung cấp mã đơn bên dưới.</p>
+            {order.nextStep && <p>{order.nextStep}</p>}
+          </div>
+        )}
+        {order.status === "EXPIRED" && (
+          <div className="status-banner warn">
+            <h2>Hạn giữ chỗ đã hết</h2>
+            <p>{order.nextStep ?? "Hạn giữ chỗ / thanh toán đã hết, vui lòng tìm chuyến và đặt lại."}</p>
+          </div>
+        )}
         {order.status === "UNKNOWN" && (
           <div className="status-banner info">
             <h2>Đang kiểm tra đặt chỗ</h2>
@@ -880,7 +897,7 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
             <p>{order.nextStep ?? "Vui lòng chờ trong giây lát, trạng thái sẽ tự cập nhật."}</p>
           </div>
         )}
-        {!["HELD", "UNKNOWN", "PENDING", "DRAFT"].includes(order.status) && (
+        {!["HELD", "UNKNOWN", "PENDING", "DRAFT", "SUPPORT_REVIEW", "EXPIRED"].includes(order.status) && (
           <div className="status-banner warn">
             <h2>Trạng thái đơn: {order.status}</h2>
             {order.nextStep && <p>{order.nextStep}</p>}

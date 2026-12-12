@@ -3,8 +3,11 @@ import { createHash } from "node:crypto";
 import { backoffDelayMs, workerStatus } from "../src/index.js";
 import {
   HOLD_DURATION_MS,
+  MAX_RECONCILE_ATTEMPTS,
   confirmHold,
   holdCodeFor,
+  lookupByReference,
+  reconcileBackoffMs,
   pnrFor,
   processOnce,
   referenceHash,
@@ -21,6 +24,10 @@ interface FakeCommand {
   scenario: string | null;
   status: string;
   attempts: number;
+  /** OTA-032: bounded reconcile-by-reference state. */
+  reconcile_attempts: number;
+  next_reconcile_at: Date | null;
+  escalated_at: Date | null;
   created_at: Date;
   updated_at: Date;
 }
@@ -41,6 +48,10 @@ interface FakeOrder {
   /** OTA-031: provider-side version of the last applied retrieve. */
   retrieve_version: number;
   last_retrieved_at: Date | null;
+  /** OTA-032: payment lock + support hand-off. */
+  payment_lock_expires_at: Date | null;
+  support_escalated_at: Date | null;
+  pay_by: Date | null;
   updated_at: Date;
 }
 
@@ -140,6 +151,56 @@ class FakeDb implements Db {
       }
       return { rows: [], rowCount: 0 };
     }
+    // OTA-032: payment-lock expiry sweep (before the UNKNOWN branch:
+    // this SELECT also mentions UNKNOWN).
+    if (sql.startsWith("SELECT") && sql.includes("payment_lock_expires_at <=")) {
+      const [now] = params as [Date];
+      const due = this.orders
+        .filter(
+          (o) =>
+            (o.status === "HELD" || o.status === "UNKNOWN") &&
+            o.payment_lock_expires_at !== null &&
+            o.payment_lock_expires_at.getTime() <= now.getTime(),
+        )
+        .sort((a, b) => (a.payment_lock_expires_at?.getTime() ?? 0) - (b.payment_lock_expires_at?.getTime() ?? 0));
+      const order = due[0];
+      if (!order) return { rows: [], rowCount: 0 };
+      const cmd = this.mustCommand(this.commands.find((c) => c.order_id === order.id)?.id ?? "");
+      return {
+        rows: [{
+          order_id: order.id, order_status: order.status, command_id: cmd.id,
+          client_ref: cmd.client_ref, scenario: cmd.scenario, attempts: cmd.attempts,
+        }],
+        rowCount: 1,
+      };
+    }
+    // OTA-032: order transitions owned by the expiry/escalation paths.
+    if (sql.startsWith("UPDATE orders") && sql.includes("SET status = 'EXPIRED'")) {
+      const [now, orderId] = params as [Date, string];
+      const order = this.mustOrder(orderId);
+      if (order.status === "HELD" || order.status === "UNKNOWN") order.status = "EXPIRED";
+      order.updated_at = now;
+      return { rows: [], rowCount: 1 };
+    }
+    if (sql.startsWith("UPDATE orders") && sql.includes("SET status = 'SUPPORT_REVIEW'")) {
+      const [now, orderId] = params as [Date, string];
+      const order = this.mustOrder(orderId);
+      if (order.status !== "HELD") {
+        order.status = "SUPPORT_REVIEW";
+        order.support_escalated_at = now;
+        order.payment_lock_expires_at = now;
+      }
+      order.updated_at = now;
+      return { rows: [], rowCount: 1 };
+    }
+    if (sql.startsWith("UPDATE orders") && sql.includes("payment_lock_expires_at = COALESCE") && !sql.includes("SET status")) {
+      const [now, lockUntil, orderId] = params as [Date, Date, string];
+      const order = this.mustOrder(orderId);
+      order.payment_lock_expires_at = order.payment_lock_expires_at ?? lockUntil;
+      order.pay_by = order.pay_by ?? lockUntil;
+      order.updated_at = now;
+      return { rows: [], rowCount: 1 };
+    }
     // OTA-031: claim the oldest PENDING retrieve request. This branch
     // must come before the hold-commands PENDING branch below: both
     // SELECTs contain "status = 'PENDING'".
@@ -211,6 +272,8 @@ class FakeDb implements Db {
       order.booked_total_price_vnd = order.booked_total_price_vnd ?? bookedTotal;
       order.price_delta_vnd = order.price_delta_vnd ?? priceDelta;
       order.retrieve_version = sourceVersion;
+      order.payment_lock_expires_at = order.payment_lock_expires_at ?? holdUntil;
+      order.pay_by = order.pay_by ?? holdUntil;
       order.last_retrieved_at = now;
       order.updated_at = now;
       return { rows: [], rowCount: 1 };
@@ -229,8 +292,10 @@ class FakeDb implements Db {
       const due = this.commands
         .filter(
           (c) =>
-            (c.status === "UNKNOWN" && c.updated_at.getTime() <= now.getTime() - reconcileMs) ||
-            (c.status === "DISPATCHING" && c.updated_at.getTime() <= now.getTime() - staleMs),
+            ((c.status === "UNKNOWN" && c.updated_at.getTime() <= now.getTime() - reconcileMs) ||
+              (c.status === "DISPATCHING" && c.updated_at.getTime() <= now.getTime() - staleMs)) &&
+            c.escalated_at === null &&
+            (c.next_reconcile_at === null || c.next_reconcile_at.getTime() <= now.getTime()),
         )
         .sort((a, b) => a.updated_at.getTime() - b.updated_at.getTime());
       return { rows: due.slice(0, 1), rowCount: Math.min(due.length, 1) };
@@ -258,10 +323,32 @@ class FakeDb implements Db {
       cmd.updated_at = now;
       return { rows: [], rowCount: 1 };
     }
+    // OTA-032: inconclusive lookup / escalation (before the generic
+    // hold_commands branch, whose params differ).
+    if (sql.startsWith("UPDATE hold_commands") && sql.includes("next_reconcile_at = $3")) {
+      const [now, reconcileAttempts, nextAt, id] = params as [Date, number, Date, string];
+      const cmd = this.mustCommand(id);
+      cmd.status = "UNKNOWN";
+      cmd.reconcile_attempts = reconcileAttempts;
+      cmd.next_reconcile_at = nextAt;
+      cmd.updated_at = now;
+      return { rows: [], rowCount: 1 };
+    }
+    if (sql.startsWith("UPDATE hold_commands") && sql.includes("SET status = 'ESCALATED'")) {
+      const [now, reconcileAttempts, id] = params as [Date, number, string];
+      const cmd = this.mustCommand(id);
+      cmd.status = "ESCALATED";
+      cmd.reconcile_attempts = reconcileAttempts;
+      cmd.next_reconcile_at = null;
+      cmd.escalated_at = now;
+      cmd.updated_at = now;
+      return { rows: [], rowCount: 1 };
+    }
     if (sql.startsWith("UPDATE hold_commands")) {
       const [now, id] = params as [Date, string];
       const cmd = this.mustCommand(id);
       cmd.status = sql.includes("'DONE'") ? "DONE" : "UNKNOWN";
+      if (sql.includes("next_reconcile_at = NULL")) cmd.next_reconcile_at = null;
       cmd.updated_at = now;
       return { rows: [], rowCount: 1 };
     }
@@ -283,6 +370,8 @@ class FakeDb implements Db {
       order.pnr = order.pnr ?? pnr;
       order.booked_total_price_vnd = order.booked_total_price_vnd ?? bookedTotal;
       order.price_delta_vnd = order.price_delta_vnd ?? priceDelta;
+      order.payment_lock_expires_at = order.payment_lock_expires_at ?? holdUntil;
+      order.pay_by = order.pay_by ?? holdUntil;
       order.updated_at = now;
       return { rows: [], rowCount: 1 };
     }
@@ -365,6 +454,9 @@ function seed(
     price_delta_vnd: null,
     retrieve_version: 0,
     last_retrieved_at: null,
+    payment_lock_expires_at: null,
+    support_escalated_at: null,
+    pay_by: null,
     updated_at: T0,
     ...orderOverrides,
   };
@@ -375,6 +467,9 @@ function seed(
     scenario: "success",
     status: "PENDING",
     attempts: 0,
+    reconcile_attempts: 0,
+    next_reconcile_at: null,
+    escalated_at: null,
     created_at: T0,
     updated_at: T0,
     ...overrides,
@@ -977,6 +1072,157 @@ describe("retrieveBooking + processRetrieve (OTA-031, TC-25)", () => {
     db.failOn = null;
     expect(await processOnce(db, at(3_000))).toMatchObject({ action: "retrieved" });
     expect(db.orders[0].retrieve_version).toBe(at(1_000).getTime());
+  });
+});
+
+describe("OTA-032 lost-response: bounded lookup, support escalation, lock expiry", () => {
+  it("lookupByReference: lost-response held, unresolved inconclusive, rejected stays rejected", () => {
+    expect(lookupByReference("client-ref-1", "lost-response", 1_500_000, 50_000)).toMatchObject({
+      outcome: "held", pnr: pnrFor("client-ref-1"), confirmedTotalVnd: 1_500_000, priceDeltaVnd: 0,
+    });
+    expect(lookupByReference("client-ref-1", "lost-response-unresolved", 1_500_000, 50_000).outcome).toBe("inconclusive");
+    expect(lookupByReference("client-ref-1", "rejected", 1_500_000, 50_000)).toMatchObject({
+      outcome: "rejected", reason: "PROVIDER_REJECTED",
+    });
+    expect(reconcileBackoffMs(1)).toBe(5_000);
+    expect(reconcileBackoffMs(2)).toBe(10_000);
+    expect(reconcileBackoffMs(4)).toBe(40_000);
+  });
+
+  it("dispatch takes the payment lock (= hold deadline); HELD keeps it", async () => {
+    const db = new FakeDb();
+    const { order } = seed(db, { scenario: "success" });
+    expect(await processOnce(db, T0)).toMatchObject({ action: "held" });
+    expect(order.payment_lock_expires_at?.getTime()).toBe(T0.getTime() + HOLD_DURATION_MS);
+    expect(order.pay_by?.getTime()).toBe(T0.getTime() + HOLD_DURATION_MS);
+  });
+
+  it("inconclusive lookups back off, never re-send Book, then escalate to support at the limit", async () => {
+    const db = new FakeDb();
+    const { cmd, order } = seed(db, { scenario: "lost-response-unresolved" });
+    // Book sent once, response lost.
+    expect(await processOnce(db, T0)).toMatchObject({ action: "unknown", attempts: 1 });
+    expect(order.status).toBe("UNKNOWN");
+    expect(order.payment_lock_expires_at?.getTime()).toBe(T0.getTime() + HOLD_DURATION_MS);
+
+    // Lookup 1 at +5s: inconclusive, next at +10s (backoff 5s from +5s).
+    expect(await processOnce(db, at(5_000))).toMatchObject({
+      action: "reconcile-pending", attempts: 1, reconcileAttempts: 1,
+    });
+    expect(cmd.status).toBe("UNKNOWN");
+    expect(cmd.next_reconcile_at?.getTime()).toBe(at(10_000).getTime());
+    // Not due yet: idle, no extra lookup counted.
+    expect(await processOnce(db, at(9_000))).toMatchObject({ action: "idle" });
+    expect(cmd.reconcile_attempts).toBe(1);
+
+    // Lookups 2..4 follow 10s/20s/40s backoff.
+    expect(await processOnce(db, at(10_000))).toMatchObject({ action: "reconcile-pending", reconcileAttempts: 2 });
+    expect(cmd.next_reconcile_at?.getTime()).toBe(at(20_000).getTime());
+    expect(await processOnce(db, at(20_000))).toMatchObject({ action: "reconcile-pending", reconcileAttempts: 3 });
+    expect(cmd.next_reconcile_at?.getTime()).toBe(at(40_000).getTime());
+    expect(await processOnce(db, at(40_000))).toMatchObject({ action: "reconcile-pending", reconcileAttempts: 4 });
+    expect(cmd.next_reconcile_at?.getTime()).toBe(at(80_000).getTime());
+
+    // Lookup 5 = MAX: escalate, release the payment lock, stop touching it.
+    expect(MAX_RECONCILE_ATTEMPTS).toBe(5);
+    expect(await processOnce(db, at(80_000))).toMatchObject({
+      action: "escalated", attempts: 1, reconcileAttempts: 5,
+    });
+    expect(cmd.status).toBe("ESCALATED");
+    expect(cmd.escalated_at?.getTime()).toBe(at(80_000).getTime());
+    expect(cmd.next_reconcile_at).toBeNull();
+    expect(order.status).toBe("SUPPORT_REVIEW");
+    expect(order.support_escalated_at?.getTime()).toBe(at(80_000).getTime());
+    expect(order.payment_lock_expires_at?.getTime()).toBe(at(80_000).getTime());
+    expect(cmd.attempts).toBe(1); // Book was never re-sent
+    expect(db.events.map((e) => e.type)).toEqual([
+      "BOOK_UNKNOWN",
+      "RECONCILE_INCONCLUSIVE", "RECONCILE_INCONCLUSIVE",
+      "RECONCILE_INCONCLUSIVE", "RECONCILE_INCONCLUSIVE",
+      "SUPPORT_ESCALATED",
+    ]);
+    expect(db.reconciliation.map((r) => r.outcome)).toEqual([
+      "UNKNOWN", "UNKNOWN", "UNKNOWN", "UNKNOWN", "UNKNOWN", "ESCALATED",
+    ]);
+    // Escalated + lock released: the expiry sweep must not expire a
+    // SUPPORT_REVIEW order, and no further lookup happens.
+    expect(await processOnce(db, at(90_000))).toMatchObject({ action: "idle" });
+    expect(order.status).toBe("SUPPORT_REVIEW");
+  });
+
+  it("worker died after sending (stale DISPATCHING, unresolved): lookup only, attempts stay 1", async () => {
+    const db = new FakeDb();
+    const { cmd, order } = seed(
+      db,
+      { status: "DISPATCHING", attempts: 1, scenario: "lost-response-unresolved", updated_at: T0 },
+      { status: "PENDING", payment_lock_expires_at: at(HOLD_DURATION_MS) },
+    );
+    expect(await processOnce(db, at(31_000))).toMatchObject({
+      action: "reconcile-pending", attempts: 1, reconcileAttempts: 1,
+    });
+    expect(cmd.attempts).toBe(1);
+    expect(order.status).toBe("UNKNOWN");
+  });
+
+  it("payment lock expiry: HELD past the deadline expires with event + log", async () => {
+    const db = new FakeDb();
+    const { cmd, order } = seed(
+      db,
+      { status: "DONE", attempts: 1, scenario: "success", updated_at: T0 },
+      {
+        status: "HELD", hold_code: holdCodeFor("client-ref-1"),
+        hold_until: at(HOLD_DURATION_MS), payment_lock_expires_at: at(HOLD_DURATION_MS),
+        pnr: pnrFor("client-ref-1"), booked_total_price_vnd: 1_500_000, price_delta_vnd: 0,
+      },
+    );
+    expect(await processOnce(db, at(HOLD_DURATION_MS - 1_000))).toMatchObject({ action: "idle" });
+    expect(await processOnce(db, at(HOLD_DURATION_MS))).toMatchObject({ action: "expired", attempts: 1 });
+    expect(order.status).toBe("EXPIRED");
+    expect(cmd.status).toBe("DONE");
+    expect(db.events.map((e) => e.type)).toEqual(["PAYMENT_LOCK_EXPIRED"]);
+    expect(db.reconciliation.map((r) => r.outcome)).toEqual(["EXPIRED"]);
+    expect(db.reconciliation[0].reference_hash).toBe(referenceHash("client-ref-1"));
+    // Terminal: never processed again.
+    expect(await processOnce(db, at(HOLD_DURATION_MS + 60_000))).toMatchObject({ action: "idle" });
+  });
+
+  it("payment lock expiry wins over a due reconcile for UNKNOWN", async () => {
+    const db = new FakeDb();
+    const { order } = seed(
+      db,
+      { status: "UNKNOWN", attempts: 1, scenario: "lost-response", updated_at: T0 },
+      { status: "UNKNOWN", payment_lock_expires_at: at(10_000) },
+    );
+    expect(await processOnce(db, at(10_000))).toMatchObject({ action: "expired" });
+    expect(order.status).toBe("EXPIRED");
+  });
+
+  it("retrieve on an unresolved reference is NOT_READY and guesses nothing", async () => {
+    const db = new FakeDb();
+    const { order } = seed(
+      db,
+      { status: "UNKNOWN", attempts: 1, scenario: "lost-response-unresolved", updated_at: at(1_000) },
+      { status: "UNKNOWN" },
+    );
+    seedRetrieve(db);
+    // Reconcile not due yet (updated 1s ago), so retrieve runs first.
+    expect(await processOnce(db, at(2_000))).toMatchObject({ action: "retrieve-skipped" });
+    expect(db.retrieves[0]).toMatchObject({ status: "DONE", outcome: "NOT_READY" });
+    expect(order.status).toBe("UNKNOWN");
+    expect(order.pnr).toBeNull();
+  });
+
+  it("retrieve cannot resurrect an EXPIRED order", async () => {
+    const db = new FakeDb();
+    const { order } = seed(
+      db,
+      { status: "DONE", attempts: 1, scenario: "success", updated_at: at(1_000) },
+      { status: "EXPIRED" },
+    );
+    seedRetrieve(db);
+    expect(await processOnce(db, at(2_000))).toMatchObject({ action: "retrieve-skipped" });
+    expect(db.retrieves[0]).toMatchObject({ status: "DONE", outcome: "NOT_READY" });
+    expect(order.status).toBe("EXPIRED");
   });
 });
 

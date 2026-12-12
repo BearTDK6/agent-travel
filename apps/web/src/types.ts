@@ -43,6 +43,8 @@ export interface Order {
   pnr?: string | null; bookedTotalPriceVnd?: number | null; priceDeltaVnd?: number | null;
   // OTA-031: versioned sync state (0 / null = never synced from the provider).
   retrieveVersion?: number; lastRetrievedAt?: string | null;
+  // OTA-032: payment-lock deadline + support hand-off.
+  paymentLockExpiresAt?: string | null; supportEscalatedAt?: string | null;
   passengers?: PassengerInput[]; contact?: ContactInput;
   offer?: Offer | null; scenario?: string; nextStep?: string; actions?: string[];
 }

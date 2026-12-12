@@ -287,5 +287,18 @@ export function orderPresentation(status: OrderStatus): { nextStep: string; acti
       return { nextStep: "Đang xác minh trạng thái giữ chỗ với hãng, vui lòng không đặt lại.", actions: ["WAIT"] };
     case "REJECTED":
       return { nextStep: "Hãng đã từ chối giữ chỗ. Vui lòng chọn chuyến khác.", actions: ["SEARCH_AGAIN"] };
+    case "SUPPORT_REVIEW":
+      // OTA-032: reconcile by reference stayed inconclusive past the
+      // attempt limit. The support channel itself comes from
+      // SystemConfig (FE renders it) — never hard-code it here.
+      return {
+        nextStep: "Chưa xác minh được trạng thái giữ chỗ với hãng sau nhiều lần kiểm tra. Bộ phận hỗ trợ đang xử lý đơn này, vui lòng không đặt lại và liên hệ kênh hỗ trợ để được kiểm tra.",
+        actions: ["CONTACT_SUPPORT"],
+      };
+    case "EXPIRED":
+      return {
+        nextStep: "Hạn giữ chỗ / khóa thanh toán đã hết. Vui lòng tìm chuyến và đặt lại nếu vẫn muốn đi.",
+        actions: ["SEARCH_AGAIN"],
+      };
   }
 }

@@ -133,6 +133,14 @@ CREATE UNIQUE INDEX IF NOT EXISTS retrieve_requests_one_pending_idx
 -- order, whatever order the events arrive in.
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS retrieve_version BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS last_retrieved_at TIMESTAMPTZ;
+-- OTA-032: payment lock + support escalation (see docs/lost-response.md).
+-- payment_lock_expires_at is set when the hold is dispatched (= hold
+-- deadline); the worker expires HELD/UNKNOWN orders past it instead of
+-- locking payment/re-booking forever. support_escalated_at is set when
+-- reconcile-by-reference stays inconclusive past the attempt limit and
+-- the order moves to SUPPORT_REVIEW (lock released at hand-off).
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_lock_expires_at TIMESTAMPTZ;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS support_escalated_at TIMESTAMPTZ;
 CREATE TABLE IF NOT EXISTS order_passengers (
   id SERIAL PRIMARY KEY,
   order_id UUID NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
@@ -156,6 +164,14 @@ CREATE TABLE IF NOT EXISTS hold_commands (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS hold_commands_poll_idx ON hold_commands(status, created_at);
+-- OTA-032: bounded reconcile-by-reference. reconcile_attempts counts
+-- inconclusive lookups (never re-sends of Book — that is attempts);
+-- next_reconcile_at is the backoff schedule; escalated_at marks the
+-- hand-off to support, after which the worker never touches the
+-- command again.
+ALTER TABLE hold_commands ADD COLUMN IF NOT EXISTS reconcile_attempts INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE hold_commands ADD COLUMN IF NOT EXISTS next_reconcile_at TIMESTAMPTZ;
+ALTER TABLE hold_commands ADD COLUMN IF NOT EXISTS escalated_at TIMESTAMPTZ;
 -- OTA-029 (#30): append-only domain-event log (transactional outbox
 -- audit trail). Every order/book state change writes its event in the
 -- SAME transaction as the state change itself, so a committed order can
@@ -191,6 +207,11 @@ CREATE TABLE IF NOT EXISTS airports (
   aliases JSONB NOT NULL DEFAULT '[]'::jsonb,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+-- OTA-032 backfill: orders held before the payment-lock column existed
+-- lock until their hold deadline, exactly like newly dispatched holds.
+UPDATE orders SET payment_lock_expires_at = hold_until
+ WHERE payment_lock_expires_at IS NULL AND hold_until IS NOT NULL
+   AND status IN ('HELD', 'UNKNOWN');
 CREATE TABLE IF NOT EXISTS airlines (
   code TEXT PRIMARY KEY,
   name TEXT NOT NULL,

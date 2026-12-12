@@ -134,6 +134,9 @@ export interface OrderRecord {
    */
   retrieveVersion: number;
   lastRetrievedAt: string | null;
+  /** OTA-032: payment-lock deadline + support hand-off (worker-owned). */
+  paymentLockExpiresAt: string | null;
+  supportEscalatedAt: string | null;
 }
 
 /**
@@ -200,7 +203,14 @@ export type OrderEventType =
   /** OTA-031 (TC-25): a retrieve was skipped — already current, older
    *  than the stored version, or a late rejection for an already-HELD
    *  order. Nothing was overwritten; see the event payload for why. */
-  | "RETRIEVE_STALE";
+  | "RETRIEVE_STALE"
+  /** OTA-032: a reconcile lookup by reference was inconclusive; the
+   *  next lookup is scheduled with backoff (payload carries the count). */
+  | "RECONCILE_INCONCLUSIVE"
+  /** OTA-032: reconcile attempts exhausted — support owns the order. */
+  | "SUPPORT_ESCALATED"
+  /** OTA-032: payment lock / hold deadline passed unpaid. */
+  | "PAYMENT_LOCK_EXPIRED";
 export interface OrderEvent {
   seq: number;
   orderId: string;
@@ -215,7 +225,7 @@ export interface OrderEvent {
  * can be matched against provider records by hashing. priceDeltaVnd is
  * null for outcomes without a confirmed price (UNKNOWN, REJECTED).
  */
-export type ReconciliationOutcome = "HELD" | "REJECTED" | "UNKNOWN" | "RECONCILED";
+export type ReconciliationOutcome = "HELD" | "REJECTED" | "UNKNOWN" | "RECONCILED" | "ESCALATED" | "EXPIRED";
 export interface ReconciliationEntry {
   orderId: string;
   commandId: string;
@@ -389,6 +399,9 @@ export class InMemoryStore implements Store {
       // OTA-031: never synced from the provider yet.
       retrieveVersion: 0,
       lastRetrievedAt: null,
+      // OTA-032: no payment lock until the hold is dispatched.
+      paymentLockExpiresAt: null,
+      supportEscalatedAt: null,
     };
     this.orders.set(order.orderId, order);
     this.idempotency.set(idemKey, { hash: input.payloadHash, resourceId: order.orderId });
@@ -639,6 +652,10 @@ export class PgStore implements Store {
       // never synced from the provider.
       retrieveVersion: Number(r.retrieve_version ?? 0),
       lastRetrievedAt: iso(r.last_retrieved_at),
+      // OTA-032: NULL for orders dispatched before the lock existed
+      // (migration backfills from hold_until where there is one).
+      paymentLockExpiresAt: iso(r.payment_lock_expires_at),
+      supportEscalatedAt: iso(r.support_escalated_at),
     };
   }
 
