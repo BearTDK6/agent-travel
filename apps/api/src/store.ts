@@ -1163,6 +1163,34 @@ export const errPaymentDeadlineTooClose = () =>
     "Hạn giữ chỗ còn quá ngắn để mở phiên thanh toán an toàn. Vui lòng liên hệ hỗ trợ.",
     "CONTACT_SUPPORT", false,
   );
+/** Follow-up #123: money already collected for this order and not
+ *  fully refunded — opening (or handing back) another payable
+ *  session would collect twice. */
+export const errPaymentAlreadyCollected = () =>
+  new StoreError(
+    409, "PAYMENT_ALREADY_COLLECTED",
+    "Đơn đã được thanh toán nên không mở thêm phiên thanh toán. " +
+      "Vui lòng liên hệ hỗ trợ nếu cần kiểm tra.",
+    "CONTACT_SUPPORT", false,
+  );
+
+/**
+ * Follow-up #123, shared verbatim by both stores: refuse to open or
+ * reuse a payable session while net collected money is still held
+ * for the order. Net = amounts of PAID/LATE_PAID/REFUNDED
+ * transactions minus recorded refunds (payment_refunds is the
+ * source of truth; REFUNDED means that transaction was refunded
+ * 100%, so it nets to zero and a fully-refunded order may open a
+ * fresh session). Partial refunds keep net > 0 and stay blocked.
+ * Callers check this AFTER session scope (404) and eligibility
+ * (422) but BEFORE the expiry sweep, OPEN reuse and the OTA-074
+ * kill-switch, so the 409 writes nothing at all — not even an
+ * EXPIRED sweep — and a still-live OPEN session is never handed
+ * back for a second payment.
+ */
+function assertNoNetCollectedPayment(netCollectedVnd: number): void {
+  if (netCollectedVnd > 0) throw errPaymentAlreadyCollected();
+}
 
 /**
  * OTA-053 eligibility + expiry, shared verbatim by both stores so the
@@ -1408,8 +1436,13 @@ export interface Store {
    *  Session-scoped like getOrder (wrong session -> 404). Only a HELD,
    *  unblocked order with a payment deadline more than the safety
    *  buffer away may open one; otherwise a 422 StoreError and nothing
-   *  is created. Two tabs/retries share the one OPEN transaction
-   *  (reused=true); an expired OPEN one is marked EXPIRED and replaced.
+   *  is created. Follow-up #123: while net collected money is held
+   *  (PAID/LATE_PAID not fully refunded) this refuses 409
+   *  PAYMENT_ALREADY_COLLECTED and writes nothing — no new row and
+   *  no reuse of a still-live OPEN session; fully refunded (net
+   *  zero) may open fresh. Two tabs/retries share the one OPEN
+   *  transaction (reused=true); an expired OPEN one is marked
+   *  EXPIRED and replaced.
    *  The PAYMENT_TRANSACTION_CREATED order event is written in the same
    *  unit of work as the new row, and only on creation. `nowIso` is the
    *  caller's clock so expiry semantics are testable. The caller (API)
@@ -2021,6 +2054,18 @@ export class InMemoryStore implements Store {
       holdUntil: order.holdUntil,
       nowMs: new Date(nowIso).getTime(),
     });
+    // Follow-up #123: after eligibility, before sweep/reuse — a
+    // 409 here writes nothing and never hands a live OPEN back.
+    assertNoNetCollectedPayment(
+      this.paymentTransactions
+        .filter((t) => t.orderId === orderId &&
+          (t.status === "PAID" || t.status === "LATE_PAID" ||
+            t.status === "REFUNDED"))
+        .reduce((sum, t) => sum + t.amountVnd, 0) -
+      this.paymentRefunds
+        .filter((r) => r.orderId === orderId)
+        .reduce((sum, r) => sum + r.amountVnd, 0),
+    );
     for (const t of this.paymentTransactions) {
       if (t.orderId === orderId && t.status === "OPEN" && t.expiresAt <= nowIso) {
         t.status = "EXPIRED";
@@ -3694,6 +3739,25 @@ export class PgStore implements Store {
         holdUntil: iso(o.hold_until),
         nowMs: new Date(nowIso).getTime(),
       });
+      // Follow-up #123: net collected (PAID/LATE_PAID/REFUNDED
+      // amounts minus recorded refunds) under the same order-row
+      // lock, after eligibility and before the sweep/reuse below —
+      // the 409 rolls back having written nothing (no EXPIRED
+      // sweep either) and a live OPEN session is never handed back
+      // for a second payment. Fully refunded nets to zero and may
+      // open fresh.
+      const collected = await client.query(
+        `SELECT
+           COALESCE((SELECT SUM(amount_vnd) FROM payment_transactions
+                     WHERE order_id = $1
+                       AND status IN ('PAID', 'LATE_PAID', 'REFUNDED')), 0)
+           - COALESCE((SELECT SUM(amount_vnd) FROM payment_refunds
+                       WHERE order_id = $1), 0) AS net_collected_vnd`,
+        [orderId],
+      );
+      assertNoNetCollectedPayment(
+        Number((collected.rows[0] as Row).net_collected_vnd),
+      );
       // An OPEN transaction past its expiry is dead: mark it EXPIRED
       // (freeing the one-OPEN slot) before looking for a reusable one.
       await client.query(

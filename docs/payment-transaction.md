@@ -46,6 +46,16 @@ Không đạt điều kiện nào thì **không tạo giao dịch**. Điều ki�
 dụng khi tái sử dụng: đơn bị chặn sau khi đã mở giao dịch sẽ không được
 trả lại phiên thanh toán nữa.
 
+Đã thu tiền (follow-up #123): còn tiền đã thu chưa hoàn hết (giao
+dịch `PAID`/`LATE_PAID` kể cả đã hoàn một phần; tổng thu ròng =
+`PAID`/`LATE_PAID`/`REFUNDED` trừ `payment_refunds` > 0) thì mở mới
+**và** tái sử dụng phiên `OPEN` còn sống đều bị từ chối
+`409 PAYMENT_ALREADY_COLLECTED`, không ghi gì (kể cả không quét
+`OPEN` hết hạn — kiểm tra này đứng sau eligibility `422`, trước
+quét/tái sử dụng/cờ `payment=false`). Đã hoàn toàn phần (tổng thu
+ròng = 0, giao dịch `REFUNDED`) thì mở giao dịch mới như thường.
+Chi tiết: `docs/state-race-hardening.md` mục #123.
+
 Hạn giao dịch an toàn: `expiresAt = min(now + 15 phút, deadline − 10
 phút)` — phiên cổng không bao giờ sống quá hạn giữ trừ hao thời gian
 xác nhận/IPN về (OTA-054/055).
@@ -115,4 +125,6 @@ Test: `apps/api/test/payment-transaction.test.ts` (tắt mặc định 404,
 fake tạo 201, hai tab/đồng thời cùng một giao dịch, hết hạn tạo mới,
 không đủ hạn 422, chưa HELD/bị chặn 422, sai session 404, thiếu CSRF
 403, amount client không chi phối, production+fake fail-fast, guard
-OTA-045 không đổi).
+OTA-045 không đổi); `apps/api/test/payment-already-collected.test.ts`
+(#123: đã thu tiền chưa hoàn hết → `409` không mở/không reuse,
+hoàn toàn phần mở mới được).

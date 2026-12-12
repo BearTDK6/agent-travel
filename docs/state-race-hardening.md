@@ -106,12 +106,43 @@ replay sau crash là at-least-once — vẫn hơn rollback-về-PENDING vì
 khóa ổn định và attempts bị chặn. Chưa có provider/sender thật
 (needs:external), chưa gửi email/OTP thật.
 
-## Còn lại, đã tách issue follow-up #123 (chưa vá trong lượt này)
+## Đã vá tiếp (#123): không mở phiên thanh toán thứ hai sau khi đã thu tiền
 
-- Mở giao dịch thanh toán thứ hai sau khi đã `PAID` (đơn vẫn `HELD`)
-  → thu tiền hai lần; hệ thống hiện chỉ phát hiện sau
-  (`DUPLICATE_PAYMENT`). Cần chốt hành vi khi đã hoàn toàn phần /
-  `LATE_PAID` trước khi chặn.
+Trước #123 đơn vẫn `HELD` sau `PAID` nên mở tiếp giao dịch thanh
+toán mới (hoặc tái sử dụng phiên `OPEN` còn sống cạnh khoản đã thu)
+sẽ thu tiền hai lần; hệ thống chỉ phát hiện sau
+(`DUPLICATE_PAYMENT`). Hành vi PM đã chốt, áp dụng cả InMemoryStore
+lẫn PgStore (`createOrReusePaymentTransaction`, Pg kiểm tra trong
+cùng transaction khóa hàng đơn):
+
+- Còn tiền đã thu chưa hoàn hết — tổng thu ròng > 0, tính từ các
+  giao dịch `PAID`/`LATE_PAID`/`REFUNDED` trừ `payment_refunds` của
+  đơn (hoàn một phần vẫn chặn; `REFUNDED` = đã hoàn 100% giao dịch
+  đó) → từ chối `409 PAYMENT_ALREADY_COLLECTED`, không ghi gì và
+  **không** trả lại phiên `OPEN` cũ còn sống để khách trả tiếp.
+- Đã hoàn toàn phần (tổng thu ròng = 0) → mở giao dịch mới như
+  thường.
+- Thứ tự kiểm tra giữ nguyên và nhất quán hai store: sai phiên
+  `404` (không rò) → eligibility `422` (HELD/không blocked/còn hạn)
+  → `409` đã thu tiền → quét `OPEN` hết hạn → tái sử dụng `OPEN`
+  (chưa thu tiền) → cờ `payment=false` khóa tạo mới nhưng vẫn tái
+  sử dụng `OPEN` cũ khi chưa thu tiền (OTA-074). `409` đứng trước
+  quét hết hạn nên không ghi gì cả, kể cả không sweep.
+
+Test hồi quy (`apps/api/test/payment-already-collected.test.ts`, dữ
+liệu giả): `PAID` rồi mở mới `409` qua HTTP; `PAID` + `OPEN` còn
+sống `409` không reuse/không sweep; `LATE_PAID` chưa hoàn hết
+`409`; hoàn một phần `409`, hoàn toàn phần mở mới được; đồng thời
+5 lần mở sau `PAID` đều `409` không thêm dòng/event; sai phiên vẫn
+`404`; eligibility `422` vẫn thắng `409`. Trước khi vá 5/7 test
+fail (mở/trả phiên thứ hai thành công). PgStore cũng đã kiểm trên
+Postgres thật (cluster tạm, dữ liệu giả, dọn sau kiểm): `PAID` →
+`409`, 5 lần mở đồng thời đều `409` không thêm dòng/event, hoàn
+một phần `409`, hoàn toàn phần mở mới, `LATE_PAID` + `OPEN` còn
+sống/hết hạn đều `409` không sweep, sai phiên `404`.
+
+## Còn lại
+
 - Reconcile xuất vé trong lúc `ISSUING` với `NOT_ISSUED` cũ có thể
   mở lượt xuất vé thứ hai; chỉ mở với provider thật có stale read,
   contract hiện đòi `NOT_ISSUED` chỉ khi chắc chắn không in-flight.

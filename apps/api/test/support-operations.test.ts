@@ -466,11 +466,19 @@ describe("OTA-060 support operations queues (#61)", () => {
   });
 
   it("duplicate collection: DUPLICATE_PAYMENT, refund and issue name different transactions", async () => {
-    const { client, order, tx, payTx } = await heldOrder(store, ctx);
-    const second = await client.call(
-      "POST", `/api/v1/orders/${order.orderId}/payment-transactions`, {});
-    expect(second.status).toBe(201);
-    await payTx(second.body.paymentTransactionId, second.body.amountVnd);
+    const { order, tx } = await heldOrder(store, ctx);
+    // Follow-up #123 blocks opening a second session after PAID via
+    // the API, so a duplicate collection can now only arrive as
+    // legacy/pre-#123 data (or a late payment) — inject that second
+    // PAID row directly; the queue must still detect it.
+    const first = store.paymentTransactionsFor(order.orderId)[0];
+    const second = {
+      ...first,
+      paymentTransactionId: randomUUID(),
+      gatewayTransactionId: `fake-gw-060-dup-${randomUUID()}`,
+      createdAt: new Date(Date.parse(first.createdAt) + MIN).toISOString(),
+    };
+    (store as any).paymentTransactions.push(second);
 
     const view = await detail(order.orderId);
     expect(view.operations.discrepancyReasons).toEqual(["DUPLICATE_PAYMENT"]);
@@ -478,7 +486,7 @@ describe("OTA-060 support operations queues (#61)", () => {
     // Refund recording targets the latest collected transaction; the
     // issuance still names the first clean PAID one.
     expect(view.operations.payment.paymentTransactionId)
-      .toBe(second.body.paymentTransactionId);
+      .toBe(second.paymentTransactionId);
     expect(view.operations.ticketing.paymentTransactionId)
       .toBe(tx.paymentTransactionId);
     expect(view.actions).toContain("record-refund");
