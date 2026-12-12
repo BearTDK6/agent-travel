@@ -12,8 +12,9 @@
 #                          (worker only claims PENDING and reconciles
 #                          stale DISPATCHING/UNKNOWN, so none can fire)
 #   retrieve_requests      PENDING -> QUARANTINED
-#   notification_outbox    PENDING -> SKIPPED, destination cleared
-#   order_lookup_otp_outbox PENDING -> EXPIRED, destination/OTP cleared
+#   notification_outbox    PENDING/SENDING -> SKIPPED, destination cleared
+#   order_lookup_otp_outbox PENDING/SENDING -> EXPIRED, destination/OTP cleared
+#                          (SENDING = #125 claim committed, send unproven)
 #   order_lookup_grants    deleted; open challenges expired
 #   worker_heartbeats      deleted (no stale "worker ok" signal)
 #   payment_transactions   OPEN -> EXPIRED (OTA-053; a payment session
@@ -90,12 +91,12 @@ WITH q AS (
   UPDATE notification_outbox
      SET status = 'SKIPPED', destination_encrypted = '',
          last_error = 'restore-drill quarantine (OTA-052)', updated_at = now()
-   WHERE status = 'PENDING' RETURNING 1)
+   WHERE status IN ('PENDING', 'SENDING') RETURNING 1)
 SELECT 'quarantined_notifications', count(*) FROM q;
 WITH q AS (
   UPDATE order_lookup_otp_outbox
      SET status = 'EXPIRED', destination_encrypted = '', otp_encrypted = ''
-   WHERE status = 'PENDING' RETURNING 1)
+   WHERE status IN ('PENDING', 'SENDING') RETURNING 1)
 SELECT 'quarantined_otp', count(*) FROM q;
 WITH q AS (DELETE FROM order_lookup_grants RETURNING 1)
 SELECT 'revoked_lookup_grants', count(*) FROM q;
@@ -207,8 +208,8 @@ fi
 pending="$(psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -Atc "
   SELECT (SELECT count(*) FROM hold_commands WHERE status IN ('PENDING','DISPATCHING','UNKNOWN'))
        + (SELECT count(*) FROM retrieve_requests WHERE status = 'PENDING')
-       + (SELECT count(*) FROM notification_outbox WHERE status = 'PENDING')
-       + (SELECT count(*) FROM order_lookup_otp_outbox WHERE status = 'PENDING')")"
+       + (SELECT count(*) FROM notification_outbox WHERE status IN ('PENDING','SENDING'))
+       + (SELECT count(*) FROM order_lookup_otp_outbox WHERE status IN ('PENDING','SENDING'))")"
 if [ "$has_payment_transactions" = "t" ]; then
   open_payments="$(psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -Atc \
     "SELECT count(*) FROM payment_transactions WHERE status = 'OPEN'")"

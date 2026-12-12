@@ -268,8 +268,17 @@ CREATE TABLE IF NOT EXISTS order_lookup_otp_outbox (
   status TEXT NOT NULL DEFAULT 'PENDING',
   expires_at TIMESTAMPTZ NOT NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  sent_at TIMESTAMPTZ
+  sent_at TIMESTAMPTZ,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+-- #125 two-phase outbox: updated_at is the claim clock. The worker
+-- commits status='SENDING' + updated_at before sending, sends
+-- outside the transaction, then records the outcome separately; a
+-- stale SENDING row is reclaimed with the same idempotency key.
+-- Notification rows reuse their existing updated_at the same way
+-- (status gains SENDING; no DDL needed there).
+ALTER TABLE order_lookup_otp_outbox
+  ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT now();
 -- OTA-040: the read grant issued after a correct OTP. Only the token
 -- hash is stored; scope is one order, read-only, bound to the session
 -- that proved the OTP, and it expires (15 minutes) on its own.

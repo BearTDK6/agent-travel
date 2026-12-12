@@ -950,21 +950,29 @@ describe("processOnce", () => {
     expect(db.reconciliation.map((r) => r.outcome)).toEqual(["REJECTED"]);
   });
 
-  it("reconciliation insert failure rolls back the whole hold outcome (OTA-030, TC-18)", async () => {
+  it("reconciliation insert failure rolls back outcome, claim stays DISPATCHING (#125)", async () => {
     const db = new FakeDb();
     seed(db);
     db.failOn = "INSERT INTO reconciliation_log";
 
     await expect(processOnce(db, T0)).rejects.toThrow("simulated DB failure");
-    expect(db.commands[0].status).toBe("PENDING");
-    expect(db.commands[0].attempts).toBe(0);
+    // Two-phase: the DISPATCHING claim committed before the provider
+    // call, so it cannot roll back to PENDING (that would re-send
+    // Book). Only the outcome transaction rolls back.
+    expect(db.commands[0].status).toBe("DISPATCHING");
+    expect(db.commands[0].attempts).toBe(1);
     expect(db.orders[0].status).toBe("PENDING");
     expect(db.events).toEqual([]);
     expect(db.reconciliation).toEqual([]);
 
     db.failOn = null;
-    expect(await processOnce(db, at(1_000))).toMatchObject({ action: "held" });
-    expect(db.reconciliation.map((r) => r.outcome)).toEqual(["HELD"]);
+    // Fresh DISPATCHING is left alone; stale DISPATCHING reconciles
+    // by client_ref without a second dispatch (attempts stays 1).
+    expect(await processOnce(db, at(1_000))).toMatchObject({ action: "idle" });
+    expect(await processOnce(db, at(31_000))).toMatchObject({ action: "reconciled" });
+    expect(db.commands[0].attempts).toBe(1);
+    expect(db.orders[0].status).toBe("HELD");
+    expect(db.reconciliation.map((r) => r.outcome)).toEqual(["RECONCILED"]);
   });
 
   it("lost-response: parks UNKNOWN, reconciles by client_ref after ~5s", async () => {
@@ -1045,20 +1053,22 @@ describe("processOnce", () => {
     expect(db.orders[0].status).toBe("HELD");
   });
 
-  it("event insert failure rolls back the whole hold outcome (OTA-029)", async () => {
+  it("event insert failure rolls back outcome, claim stays DISPATCHING (#125)", async () => {
     const db = new FakeDb();
     seed(db);
     db.failOn = "INSERT INTO order_events";
 
     await expect(processOnce(db, T0)).rejects.toThrow("simulated DB failure");
-    expect(db.commands[0].status).toBe("PENDING");
-    expect(db.commands[0].attempts).toBe(0);
+    // Two-phase: claim already committed; outcome tx rolled back.
+    expect(db.commands[0].status).toBe("DISPATCHING");
+    expect(db.commands[0].attempts).toBe(1);
     expect(db.orders[0].status).toBe("PENDING");
     expect(db.events).toEqual([]);
 
     db.failOn = null;
-    expect(await processOnce(db, at(1_000))).toMatchObject({ action: "held" });
-    expect(db.events.map((e) => e.type)).toEqual(["BOOK_HELD"]);
+    expect(await processOnce(db, at(31_000))).toMatchObject({ action: "reconciled" });
+    expect(db.commands[0].attempts).toBe(1);
+    expect(db.events.map((e) => e.type)).toEqual(["BOOK_RECONCILED"]);
   });
 
   it("idle when the outbox is empty", async () => {

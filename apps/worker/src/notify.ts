@@ -67,6 +67,11 @@ export const MAX_SEND_ATTEMPTS = 5;
 /** First retry delay; doubles per attempt (30s, 60s, 120s, 240s). */
 export const SEND_RETRY_BASE_MS = 30_000;
 
+/** #125: a SENDING claim older than this is abandoned (worker died
+ *  after claim-commit, possibly after send) and may be reclaimed —
+ *  re-sent with the same idempotency key, never a new one. */
+export const STALE_SENDING_MS = 60_000;
+
 export function sendRetryDelayMs(attempt: number): number {
   return Math.min(SEND_RETRY_BASE_MS * 2 ** Math.max(0, attempt - 1), 240_000);
 }
@@ -93,6 +98,14 @@ export interface OutboundMessage {
   destination: string;
   subject: string;
   body: string;
+  /**
+   * #125 two-phase outbox: stable key for this logical message
+   * (notification dedupe_key / OTP outbox id). The claim commits
+   * BEFORE send, so a crash after send replays with the SAME key —
+   * a real provider adapter MUST honour it (dedupe server-side) for
+   * exactly-once effect; without that, replay is at-least-once.
+   */
+  idempotencyKey: string;
 }
 
 export interface NotificationSender {
@@ -122,8 +135,13 @@ export function maskOrderCode(orderCode: string): string {
  */
 export class FakeNotificationSender implements NotificationSender {
   readonly sent: OutboundMessage[] = [];
+  private readonly deliveredKeys = new Set<string>();
 
   async send(message: OutboundMessage): Promise<void> {
+    // Model a provider that honours the idempotency key: a replay
+    // after a crash-after-send is acknowledged, not delivered twice.
+    if (this.deliveredKeys.has(message.idempotencyKey)) return;
+    this.deliveredKeys.add(message.idempotencyKey);
     this.sent.push(message);
     console.log(
       `[worker] notify(fake) kind=${message.kind} channel=${message.channel} to=${maskDestination(message.destination)}`,
@@ -527,6 +545,8 @@ export type NotifyOutcome =
 
 interface NotificationRow {
   id: string;
+  dedupe_key: string;
+  status: string;
   order_id: string;
   kind: NotificationKind;
   channel: string;
@@ -544,7 +564,7 @@ interface NotificationRow {
 }
 
 const CLAIM_NOTIFICATION_SQL = `
-  SELECT n.id, n.order_id, n.kind, n.channel, n.destination_encrypted,
+  SELECT n.id, n.dedupe_key, n.status, n.order_id, n.kind, n.channel, n.destination_encrypted,
          n.payload, n.attempts, o.status AS order_status, o.hold_until, o.schedule_changed_at, o.price_mismatch_at,
          t.id AS current_ticket_attempt_id
   FROM notification_outbox n
@@ -554,9 +574,11 @@ const CLAIM_NOTIFICATION_SQL = `
     WHERE order_id = o.id AND status = 'TICKETED'
     ORDER BY created_at DESC, id DESC LIMIT 1
   ) t ON true
-  WHERE n.status = 'PENDING'
+  WHERE ((n.status = 'PENDING'
     AND n.scheduled_for <= $1::timestamptz
-    AND (n.next_attempt_at IS NULL OR n.next_attempt_at <= $1::timestamptz)
+    AND (n.next_attempt_at IS NULL OR n.next_attempt_at <= $1::timestamptz))
+    OR (n.status = 'SENDING'
+    AND n.updated_at <= $1::timestamptz - ($2::bigint * interval '1 millisecond')))
   ORDER BY n.scheduled_for ASC, n.created_at ASC
   LIMIT 1
   FOR UPDATE OF n SKIP LOCKED`;
@@ -635,10 +657,16 @@ async function readBrand(client: DbClient): Promise<BrandWording> {
 }
 
 /**
- * Process at most one due notification. The claim + outcome update run
- * in one transaction; the sender call happens inside it (fake sender
- * is instant; a real provider adapter must claim-commit first, like
- * the hold path documents). Send errors never touch the order.
+ * Process at most one due notification — two-phase outbox (#125):
+ *   tx1: claim (PENDING due, or stale SENDING) -> commit SENDING +
+ *        attempts, so the claim survives a crash;
+ *   send OUTSIDE any transaction, with idempotencyKey = dedupe_key;
+ *   tx2: record SENT / retry-PENDING / FAILED, only while the row
+ *        is still SENDING.
+ * A crash after send but before tx2 leaves a stale SENDING row that
+ * is re-sent with the SAME idempotency key (provider must dedupe);
+ * it can never roll back to an unclaimed PENDING. Send errors never
+ * touch the order.
  */
 export async function processNotificationOnce(
   db: Db,
@@ -648,42 +676,82 @@ export async function processNotificationOnce(
 ): Promise<NotifyOutcome> {
   const client = await db.connect();
   try {
-    await client.query("BEGIN");
-    const { rows } = await client.query<NotificationRow>(CLAIM_NOTIFICATION_SQL, [now]);
-    if (rows.length === 0) {
-      await client.query("COMMIT");
-      return { action: "idle" };
-    }
-    const row = rows[0];
-    const holdUntil = row.hold_until ? new Date(row.hold_until) : null;
-    const reason = skipReason(row.kind, row.order_status, holdUntil, now,
-      row.schedule_changed_at ? new Date(row.schedule_changed_at) : null,
-      row.price_mismatch_at ? new Date(row.price_mismatch_at) : null,
-      {
-        payloadAttemptId: row.payload?.attemptId ?? null,
-        currentAttemptId: row.current_ticket_attempt_id ?? null,
-      });
-    if (reason) {
+    // ---- tx1: claim + commit ----
+    let row: NotificationRow;
+    let attempts: number;
+    let brand: BrandWording;
+    try {
+      await client.query("BEGIN");
+      const { rows } = await client.query<NotificationRow>(CLAIM_NOTIFICATION_SQL, [
+        now,
+        STALE_SENDING_MS,
+      ]);
+      if (rows.length === 0) {
+        await client.query("COMMIT");
+        return { action: "idle" };
+      }
+      row = rows[0];
+      const holdUntil = row.hold_until ? new Date(row.hold_until) : null;
+      const reason = skipReason(row.kind, row.order_status, holdUntil, now,
+        row.schedule_changed_at ? new Date(row.schedule_changed_at) : null,
+        row.price_mismatch_at ? new Date(row.price_mismatch_at) : null,
+        {
+          payloadAttemptId: row.payload?.attemptId ?? null,
+          currentAttemptId: row.current_ticket_attempt_id ?? null,
+        });
+      if (reason) {
+        await client.query(
+          `UPDATE notification_outbox
+           SET status = 'SKIPPED', destination_encrypted = '', last_error = $2,
+               updated_at = $3::timestamptz
+           WHERE id = $1 AND status IN ('PENDING', 'SENDING')`,
+          [row.id, reason, now],
+        );
+        await client.query("COMMIT");
+        return {
+          action: "skipped",
+          notificationId: row.id,
+          orderId: row.order_id,
+          kind: row.kind,
+          attempts: row.attempts,
+        };
+      }
+      if (row.status === "SENDING" && row.attempts >= MAX_SEND_ATTEMPTS) {
+        // Abandoned claim with no attempts left: outcome unknown,
+        // do not send again.
+        await client.query(
+          `UPDATE notification_outbox
+           SET status = 'FAILED', destination_encrypted = '',
+               last_error = 'send outcome unknown after abandoned claim',
+               updated_at = $2::timestamptz
+           WHERE id = $1 AND status = 'SENDING'`,
+          [row.id, now],
+        );
+        await client.query("COMMIT");
+        return {
+          action: "failed",
+          notificationId: row.id,
+          orderId: row.order_id,
+          kind: row.kind,
+          attempts: row.attempts,
+        };
+      }
+      attempts = row.attempts + 1;
       await client.query(
         `UPDATE notification_outbox
-         SET status = 'SKIPPED', destination_encrypted = '', last_error = $2,
-             updated_at = $3::timestamptz
-         WHERE id = $1`,
-        [row.id, reason, now],
+         SET status = 'SENDING', attempts = $2, updated_at = $3::timestamptz
+         WHERE id = $1 AND status IN ('PENDING', 'SENDING')`,
+        [row.id, attempts, now],
       );
+      brand = await readBrand(client);
       await client.query("COMMIT");
-      return {
-        action: "skipped",
-        notificationId: row.id,
-        orderId: row.order_id,
-        kind: row.kind,
-        attempts: row.attempts,
-      };
+    } catch (err) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw err;
     }
 
-    const attempts = row.attempts + 1;
+    // ---- send outside any transaction ----
     try {
-      const brand = await readBrand(client);
       // OTA-057: mint the signed itinerary link only now, for the
       // verified current ticket version (guard above). It goes
       // into the outbound message and nowhere else — not the
@@ -704,27 +772,35 @@ export async function processNotificationOnce(
         destination: decryptField(row.destination_encrypted),
         subject,
         body,
+        idempotencyKey: row.dedupe_key ?? row.id,
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : "send failed";
       const exhausted = attempts >= MAX_SEND_ATTEMPTS;
-      await client.query(
-        `UPDATE notification_outbox
-         SET status = $2, attempts = $3,
-             next_attempt_at = $4::timestamptz, last_error = $5,
-             destination_encrypted = CASE WHEN $2 = 'FAILED' THEN '' ELSE destination_encrypted END,
-             updated_at = $6::timestamptz
-         WHERE id = $1`,
-        [
-          row.id,
-          exhausted ? "FAILED" : "PENDING",
-          attempts,
-          exhausted ? null : new Date(now.getTime() + sendRetryDelayMs(attempts)),
-          message.slice(0, 500),
-          now,
-        ],
-      );
-      await client.query("COMMIT");
+      // ---- tx2: record the failure ----
+      try {
+        await client.query("BEGIN");
+        await client.query(
+          `UPDATE notification_outbox
+           SET status = $2, attempts = $3,
+               next_attempt_at = $4::timestamptz, last_error = $5,
+               destination_encrypted = CASE WHEN $2 = 'FAILED' THEN '' ELSE destination_encrypted END,
+               updated_at = $6::timestamptz
+           WHERE id = $1 AND status = 'SENDING'`,
+          [
+            row.id,
+            exhausted ? "FAILED" : "PENDING",
+            attempts,
+            exhausted ? null : new Date(now.getTime() + sendRetryDelayMs(attempts)),
+            message.slice(0, 500),
+            now,
+          ],
+        );
+        await client.query("COMMIT");
+      } catch (txErr) {
+        await client.query("ROLLBACK").catch(() => undefined);
+        throw txErr;
+      }
       return {
         action: exhausted ? "failed" : "retry",
         notificationId: row.id,
@@ -734,14 +810,23 @@ export async function processNotificationOnce(
       };
     }
 
-    await client.query(
-      `UPDATE notification_outbox
-       SET status = 'SENT', attempts = $2, destination_encrypted = '',
-           sent_at = $3::timestamptz, last_error = NULL, updated_at = $3::timestamptz
-       WHERE id = $1`,
-      [row.id, attempts, now],
-    );
-    await client.query("COMMIT");
+    // ---- tx2: record success ----
+    try {
+      await client.query("BEGIN");
+      await client.query(
+        `UPDATE notification_outbox
+         SET status = 'SENT', attempts = $2, destination_encrypted = '',
+             sent_at = $3::timestamptz, last_error = NULL, updated_at = $3::timestamptz
+         WHERE id = $1 AND status = 'SENDING'`,
+        [row.id, attempts, now],
+      );
+      await client.query("COMMIT");
+    } catch (err) {
+      // Row stays SENDING; stale reclaim re-sends with the same
+      // idempotency key instead of duplicating the message.
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw err;
+    }
     return {
       action: "sent",
       notificationId: row.id,
@@ -749,9 +834,6 @@ export async function processNotificationOnce(
       kind: row.kind,
       attempts,
     };
-  } catch (err) {
-    await client.query("ROLLBACK").catch(() => undefined);
-    throw err;
   } finally {
     client.release();
   }
@@ -765,6 +847,7 @@ export type OtpOutcome =
 
 interface OtpRow {
   id: string;
+  status: string;
   channel: string;
   destination_encrypted: string;
   otp_encrypted: string;
@@ -772,16 +855,23 @@ interface OtpRow {
 }
 
 const CLAIM_OTP_SQL = `
-  SELECT id, channel, destination_encrypted, otp_encrypted, expires_at
+  SELECT id, status, channel, destination_encrypted, otp_encrypted, expires_at
   FROM order_lookup_otp_outbox
   WHERE status = 'PENDING'
+     OR (status = 'SENDING'
+         AND updated_at <= $1::timestamptz - ($2::bigint * interval '1 millisecond'))
   ORDER BY created_at ASC
   LIMIT 1
   FOR UPDATE SKIP LOCKED`;
 
 /**
- * Deliver at most one queued order-lookup OTP. Expired rows are marked
- * EXPIRED and never sent; sent/expired/failed rows have their encrypted
+ * Deliver at most one queued order-lookup OTP — two-phase (#125):
+ * claim commits SENDING before send; send runs outside any
+ * transaction with idempotencyKey = outbox id; outcome is recorded
+ * in a separate transaction. A stale SENDING row (crash after
+ * claim, possibly after send) is reclaimed and re-sent with the
+ * same key/code while still live. Expired rows are marked EXPIRED
+ * and never sent; sent/expired/failed rows have their encrypted
  * destination + OTP cleared. The OTP itself is never logged.
  */
 export async function processOtpOnce(
@@ -791,25 +881,44 @@ export async function processOtpOnce(
 ): Promise<OtpOutcome> {
   const client = await db.connect();
   try {
-    await client.query("BEGIN");
-    const { rows } = await client.query<OtpRow>(CLAIM_OTP_SQL);
-    if (rows.length === 0) {
-      await client.query("COMMIT");
-      return { action: "idle" };
-    }
-    const row = rows[0];
-    if (new Date(row.expires_at).getTime() <= now.getTime()) {
+    // ---- tx1: claim + commit ----
+    let row: OtpRow;
+    let brand: BrandWording;
+    try {
+      await client.query("BEGIN");
+      const { rows } = await client.query<OtpRow>(CLAIM_OTP_SQL, [now, STALE_SENDING_MS]);
+      if (rows.length === 0) {
+        await client.query("COMMIT");
+        return { action: "idle" };
+      }
+      row = rows[0];
+      if (new Date(row.expires_at).getTime() <= now.getTime()) {
+        await client.query(
+          `UPDATE order_lookup_otp_outbox
+           SET status = 'EXPIRED', destination_encrypted = '', otp_encrypted = '',
+               updated_at = $2::timestamptz
+           WHERE id = $1 AND status IN ('PENDING', 'SENDING')`,
+          [row.id, now],
+        );
+        await client.query("COMMIT");
+        return { action: "otp-expired", outboxId: row.id, channel: row.channel };
+      }
       await client.query(
         `UPDATE order_lookup_otp_outbox
-         SET status = 'EXPIRED', destination_encrypted = '', otp_encrypted = ''
-         WHERE id = $1`,
-        [row.id],
+         SET status = 'SENDING', updated_at = $2::timestamptz
+         WHERE id = $1 AND status IN ('PENDING', 'SENDING')`,
+        [row.id, now],
       );
+      brand = await readBrand(client);
       await client.query("COMMIT");
-      return { action: "otp-expired", outboxId: row.id, channel: row.channel };
+    } catch (err) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw err;
     }
+
+    // ---- send outside any transaction ----
+    let sendFailed = false;
     try {
-      const brand = await readBrand(client);
       const { subject, body } = renderOtpMessage(decryptField(row.otp_encrypted), brand);
       await sender.send({
         kind: "ORDER_LOOKUP_OTP",
@@ -817,31 +926,46 @@ export async function processOtpOnce(
         destination: decryptField(row.destination_encrypted),
         subject,
         body,
+        idempotencyKey: `otp:${row.id}`,
       });
     } catch {
       // One shot: the OTP lives 5 minutes, a retry queue would mostly
       // deliver dead codes. The customer can request a new OTP.
-      await client.query(
-        `UPDATE order_lookup_otp_outbox
-         SET status = 'FAILED', destination_encrypted = '', otp_encrypted = ''
-         WHERE id = $1`,
-        [row.id],
-      );
-      await client.query("COMMIT");
-      return { action: "otp-failed", outboxId: row.id, channel: row.channel };
+      sendFailed = true;
     }
-    await client.query(
-      `UPDATE order_lookup_otp_outbox
-       SET status = 'SENT', destination_encrypted = '', otp_encrypted = '',
-           sent_at = $2::timestamptz
-       WHERE id = $1`,
-      [row.id, now],
-    );
-    await client.query("COMMIT");
-    return { action: "otp-sent", outboxId: row.id, channel: row.channel };
-  } catch (err) {
-    await client.query("ROLLBACK").catch(() => undefined);
-    throw err;
+
+    // ---- tx2: record outcome ----
+    try {
+      await client.query("BEGIN");
+      if (sendFailed) {
+        await client.query(
+          `UPDATE order_lookup_otp_outbox
+           SET status = 'FAILED', destination_encrypted = '', otp_encrypted = '',
+               updated_at = $2::timestamptz
+           WHERE id = $1 AND status = 'SENDING'`,
+          [row.id, now],
+        );
+      } else {
+        await client.query(
+          `UPDATE order_lookup_otp_outbox
+           SET status = 'SENT', destination_encrypted = '', otp_encrypted = '',
+               sent_at = $2::timestamptz, updated_at = $2::timestamptz
+           WHERE id = $1 AND status = 'SENDING'`,
+          [row.id, now],
+        );
+      }
+      await client.query("COMMIT");
+    } catch (err) {
+      // Row stays SENDING; stale reclaim re-sends the same code
+      // with the same idempotency key while it is still live.
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw err;
+    }
+    return {
+      action: sendFailed ? "otp-failed" : "otp-sent",
+      outboxId: row.id,
+      channel: row.channel,
+    };
   } finally {
     client.release();
   }

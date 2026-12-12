@@ -73,16 +73,45 @@ DB lật `EXPIRED` ngay tại câu apply, guard đọc từ SQL thật): cả ba
 quả provider fail trước vá, đạt sau vá. Chưa chạy Postgres thật/Docker
 trong lượt vá này.
 
-## Còn lại, đã tách issue follow-up #123/#125 (chưa vá trong lượt này)
+## Đã vá tiếp (#125): outbox hai pha — commit claim trước khi gửi lệnh ngoài
+
+Trước #125 cả ba đường gửi ngoài (hold Book, email thông báo, OTP)
+đều claim + gửi + ghi outcome trong một transaction: crash sau khi
+gửi, trước COMMIT rollback về `PENDING` và lượt sau gửi lại — nhân
+đôi tác dụng khi gắn provider/sender thật, và đường stale-claim
+không tới được từ crash của chính code này.
+
+Vá (`apps/worker/src/hold.ts`, `apps/worker/src/notify.ts`):
+
+1. **Hold:** transaction 1 claim `PENDING` → commit `DISPATCHING` +
+   attempts + payment lock; gọi provider ngoài transaction
+   (`client_ref` là khóa idempotency); transaction 2 ghi outcome.
+   Crash sau claim-commit để lại `DISPATCHING` bền vững → stale
+   (>30s) reconcile theo `client_ref`, không bao giờ gửi lại Book.
+2. **Thông báo:** transaction 1 claim (đến hạn `PENDING`, hoặc
+   `SENDING` stale >60s) → commit `SENDING` + attempts; gửi ngoài
+   transaction với `idempotencyKey = dedupe_key`; transaction 2 ghi
+   `SENT`/retry/`FAILED` chỉ khi row còn `SENDING`. Crash sau gửi →
+   reclaim stale gửi lại **cùng khóa**; hết lượt → `FAILED` không
+   gửi thêm. Fake sender dedupe theo khóa như provider đúng chuẩn.
+3. **OTP:** tương tự, khóa `otp:{outboxId}`; stale `SENDING` còn hạn
+   gửi lại cùng mã/cùng khóa, hết hạn → `EXPIRED` không gửi.
+   `order_lookup_otp_outbox.updated_at` (migration idempotent) là
+   đồng hồ claim.
+4. Restore drill quarantine thêm `SENDING` cho cả hai outbox.
+
+Giới hạn thật: exactly-once phía email/OTP phụ thuộc provider thật
+tôn trọng `idempotencyKey` (dedupe phía provider); không có thì
+replay sau crash là at-least-once — vẫn hơn rollback-về-PENDING vì
+khóa ổn định và attempts bị chặn. Chưa có provider/sender thật
+(needs:external), chưa gửi email/OTP thật.
+
+## Còn lại, đã tách issue follow-up #123 (chưa vá trong lượt này)
 
 - Mở giao dịch thanh toán thứ hai sau khi đã `PAID` (đơn vẫn `HELD`)
   → thu tiền hai lần; hệ thống hiện chỉ phát hiện sau
   (`DUPLICATE_PAYMENT`). Cần chốt hành vi khi đã hoàn toàn phần /
   `LATE_PAID` trước khi chặn.
-- Gửi lệnh ngoài (hold Book, email/OTP) trong cùng transaction với
-  claim: crash sau khi gửi, trước commit → rollback về `PENDING` và
-  gửi lại. Fake hiện tại deterministic/chỉ log nên chưa nhân đôi
-  thật; adapter thật phải commit claim trước khi gửi (outbox hai pha).
 - Reconcile xuất vé trong lúc `ISSUING` với `NOT_ISSUED` cũ có thể
   mở lượt xuất vé thứ hai; chỉ mở với provider thật có stale read,
   contract hiện đòi `NOT_ISSUED` chỉ khi chắc chắn không in-flight.

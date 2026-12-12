@@ -39,11 +39,14 @@
  * the log stores only sha256 of the reference, never the PNR / hold
  * code itself (see docs/booking-reconciliation.md).
  *
- * The fake provider is in-process and instant, so one unit of work runs in a
- * single short transaction. A real provider call must NOT hold this
- * transaction open: claim + commit DISPATCHING first, call the provider,
- * then record the outcome (UNKNOWN on lost response) in a second
- * transaction. The reconcile path below already covers that crash window.
+ * Two-phase outbox (#125): the claim transaction commits DISPATCHING
+ * + attempts + payment lock BEFORE the provider call, the call runs
+ * outside any transaction (client_ref is the idempotency key), and
+ * the outcome is recorded in a second transaction. A crash after
+ * claim-commit — before, during or after the provider call — leaves
+ * a durable DISPATCHING row that the stale-DISPATCHING reconcile
+ * above resolves by client_ref; it can never roll back to PENDING
+ * and re-send Book.
  */
 import { createHash } from "node:crypto";
 import { aggregateLegStatus, paymentBlockedFor, type ProviderLeg } from "./legs.js";
@@ -1246,8 +1249,9 @@ async function processRetrieve(client: DbClient, now: Date): Promise<ProcessOutc
  * Process at most one unit of work: first a due reconcile (UNKNOWN past the
  * reconcile delay, or stale DISPATCHING), otherwise the oldest PENDING
  * command. Returns "idle" when there is nothing to do. Throws on DB errors
- * so the caller can back off; the transaction is rolled back, leaving the
- * command in its previous durable state for the next attempt.
+ * so the caller can back off. Before the claim commit a failure rolls
+ * back to the previous durable state; after it (#125) the command
+ * stays DISPATCHING and stale-reconcile owns it — never re-dispatched.
  */
 export async function processOnce(db: Db, now: Date = new Date()): Promise<ProcessOutcome> {
   const client = await db.connect();
@@ -1519,9 +1523,22 @@ export async function processOnce(db: Db, now: Date = new Date()): Promise<Proce
       cmd.order_id,
     ]);
 
-    // OTA-030: the provider confirmation (fake semantics by scenario).
     const pricing = await readOrderPricing(client, cmd.order_id);
+
+    // #125 phase 1 ends: commit the DISPATCHING claim (+ attempts +
+    // payment lock) BEFORE calling the provider. From here a crash
+    // cannot roll the command back to PENDING.
+    await client.query("COMMIT");
+
+    // OTA-030: the provider confirmation (fake semantics by
+    // scenario), outside any transaction; client_ref is the
+    // idempotency key a real adapter sends with Book.
     const confirm = confirmHold(cmd.client_ref, cmd.scenario, pricing.totalPriceVnd, pricing.serviceFeeVnd);
+
+    // #125 phase 2: record the outcome in its own transaction. If
+    // this fails, the command stays DISPATCHING and the
+    // stale-DISPATCHING reconcile resolves it by client_ref.
+    await client.query("BEGIN");
 
     if (confirm.outcome === "unknown") {
       // Provider may or may not have created the hold; we never guess and
