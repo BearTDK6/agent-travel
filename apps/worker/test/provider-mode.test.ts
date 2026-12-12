@@ -31,6 +31,11 @@ describe("resolveProviderMode (worker, OTA-006)", () => {
       NODE_ENV: "production", PROVIDER_MODE: "fake",
       ALLOW_FAKE_FLIGHT_PROVIDER_DEMO: "true",
     })).toBe("fake");
+    // QA #142: spelling variants of production still refuse fake.
+    for (const nodeEnv of ["Production", "PRODUCTION", " production "]) {
+      expect(() => resolveProviderMode({ NODE_ENV: nodeEnv, PROVIDER_MODE: "fake" }))
+        .toThrow(/refused/);
+    }
   });
 });
 

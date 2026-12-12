@@ -44,7 +44,7 @@ export function resolveProviderMode(
     );
   }
   if (
-    env.NODE_ENV?.trim() === "production" &&
+    env.NODE_ENV?.trim().toLowerCase() === "production" &&
     env.ALLOW_FAKE_FLIGHT_PROVIDER_DEMO !== "true"
   ) {
     throw new Error(

@@ -45,6 +45,13 @@ describe("resolveProviderMode (OTA-006)", () => {
     }
   });
 
+  it("production spelling variants still refuse fake (QA #142)", () => {
+    for (const nodeEnv of ["Production", "PRODUCTION", " production "]) {
+      expect(() => resolveProviderMode({ NODE_ENV: nodeEnv, PROVIDER_MODE: "fake" }))
+        .toThrow(/refused/);
+    }
+  });
+
   it("production with the exact demo opt-in resolves to fake (compose demo)", () => {
     expect(resolveProviderMode({
       NODE_ENV: "production", PROVIDER_MODE: "fake",
