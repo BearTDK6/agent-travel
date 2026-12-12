@@ -215,6 +215,17 @@ CREATE TABLE IF NOT EXISTS airports (
 UPDATE orders SET payment_lock_expires_at = hold_until
  WHERE payment_lock_expires_at IS NULL AND hold_until IS NOT NULL
    AND status IN ('HELD', 'UNKNOWN');
+-- OTA-039 (#40): worker heartbeat for outbox monitoring. Each worker
+-- process upserts its own row every poll (throttled to 1/s); the API
+-- reads the freshest row to tell "worker stopped" from "queue empty".
+-- Rows are never deleted by the app: a stale row is exactly the signal
+-- ops needs, and worker_id carries no customer data.
+CREATE TABLE IF NOT EXISTS worker_heartbeats (
+  worker_id TEXT PRIMARY KEY,
+  started_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  last_seen_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  poll_count BIGINT NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS airlines (
   code TEXT PRIMARY KEY,
   name TEXT NOT NULL,

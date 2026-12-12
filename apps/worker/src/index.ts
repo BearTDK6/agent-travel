@@ -7,6 +7,7 @@
  * Logs carry ids/status/scenario/attempts only — no customer data, no PNR,
  * no connection string.
  */
+import { hostname } from "node:os";
 import { Pool } from "pg";
 import { processOnce, type Db } from "./hold.js";
 
@@ -27,10 +28,48 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+export const HEARTBEAT_INTERVAL_MS = 1_000;
+
+/** OTA-039: stable per-process id (no customer data). WORKER_ID wins so
+ *  ops can name instances; otherwise hostname+pid distinguishes restarts. */
+export function workerId(env: NodeJS.ProcessEnv = process.env): string {
+  return env.WORKER_ID?.trim() || `${hostname()}-${process.pid}`;
+}
+
+export const HEARTBEAT_SQL = `
+  INSERT INTO worker_heartbeats (worker_id, started_at, last_seen_at, poll_count)
+  VALUES ($1, now(), now(), 1)
+  ON CONFLICT (worker_id) DO UPDATE
+    SET last_seen_at = now(), poll_count = worker_heartbeats.poll_count + 1`;
+
+/**
+ * OTA-039 (#40): upsert this worker's heartbeat. Best-effort by design —
+ * a heartbeat failure must never stop hold processing; the stale
+ * heartbeat it leaves behind is exactly the WORKER_DOWN signal.
+ */
+export async function writeHeartbeat(db: Db, id: string): Promise<void> {
+  const client = await db.connect();
+  try {
+    await client.query(HEARTBEAT_SQL, [id]);
+  } finally {
+    client.release();
+  }
+}
+
 export async function runWorker(db: Db, shouldStop: () => boolean): Promise<void> {
   let failures = 0;
+  const id = workerId();
+  let lastHeartbeatAt = 0;
   while (!shouldStop()) {
     try {
+      if (Date.now() - lastHeartbeatAt >= HEARTBEAT_INTERVAL_MS) {
+        lastHeartbeatAt = Date.now();
+        await writeHeartbeat(db, id).catch((err: unknown) => {
+          console.error(
+            `[worker] heartbeat failed: ${err instanceof Error ? err.message : "unknown error"}`,
+          );
+        });
+      }
       const outcome = await processOnce(db);
       failures = 0;
       if (outcome.action === "idle") {

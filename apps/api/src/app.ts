@@ -27,11 +27,13 @@ import {
   type SampleSink,
 } from "./samples.js";
 import {
+  evaluateWorkerHealth,
   observabilityConfigFromEnv,
   observabilityMiddleware,
   redactText,
   RequestStats,
   traceIdOf,
+  workerHealthConfigFromEnv,
 } from "./observability.js";
 
 const QUOTE_TTL_MS = 15 * 60_000;
@@ -222,9 +224,16 @@ export function createApp(
   // OTA-027: per-route latency (p50/p95/p99), provider-error counters,
   // search-quota watch and alerts. No passenger data, no session ids —
   // a slow request is located by its traceId alone.
-  app.get("/api/v1/observability", (_req, res) => {
-    res.json(stats.snapshot());
-  });
+  app.get("/api/v1/observability", wrap(async (_req, res) => {
+    // OTA-039 (#40): worker heartbeat + outbox age/lock alerts ride along
+    // with the OTA-027 snapshot; alerts clear themselves once the worker
+    // drains the queue (evaluateWorkerHealth is stateless).
+    const worker = evaluateWorkerHealth(
+      await store.getWorkerHealthInput(),
+      workerHealthConfigFromEnv(),
+    );
+    res.json({ ...stats.snapshot(), worker });
+  }));
 
   app.get("/api/v1/session", (req, res) => {
     const sessionId = sessionIdOf(req, res);

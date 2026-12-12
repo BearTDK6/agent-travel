@@ -250,3 +250,49 @@ describe("traceId + observability endpoint (OTA-027)", () => {
     }
   });
 });
+
+describe("worker health alerts (OTA-039)", () => {
+  const now = Date.parse("2026-12-12T03:00:00.000Z");
+  const iso = (msAgo: number) => new Date(now - msAgo).toISOString();
+  const empty = {
+    pending: 0, dispatching: 0, unknown: 0, retrievePending: 0,
+    oldestPendingAt: null, oldestDispatchingAt: null, oldestRetrievePendingAt: null,
+  };
+
+  it("alerts WORKER_DOWN when heartbeat is missing or stale, clears when fresh", async () => {
+    const { evaluateWorkerHealth } = await import("../src/observability.js");
+    const missing = evaluateWorkerHealth({ lastHeartbeatAt: null, workerCount: 0, outbox: empty }, undefined, now);
+    expect(missing.status).toBe("alert");
+    expect(missing.alerts.map((a) => a.type)).toEqual(["WORKER_DOWN"]);
+    const stale = evaluateWorkerHealth({ lastHeartbeatAt: iso(60_000), workerCount: 1, outbox: empty }, undefined, now);
+    expect(stale.alerts.map((a) => a.type)).toEqual(["WORKER_DOWN"]);
+    expect(stale.heartbeatAgeMs).toBe(60_000);
+    const fresh = evaluateWorkerHealth({ lastHeartbeatAt: iso(1_000), workerCount: 1, outbox: empty }, undefined, now);
+    expect(fresh.status).toBe("ok");
+    expect(fresh.alerts).toEqual([]);
+  });
+
+  it("alerts on aged outbox and abandoned DISPATCHING lock, clears after drain", async () => {
+    const { evaluateWorkerHealth } = await import("../src/observability.js");
+    const stuck = evaluateWorkerHealth({
+      lastHeartbeatAt: iso(1_000), workerCount: 1,
+      outbox: { ...empty, pending: 2, dispatching: 1, retrievePending: 1,
+        oldestPendingAt: iso(120_000), oldestDispatchingAt: iso(90_000),
+        oldestRetrievePendingAt: iso(45_000) },
+    }, undefined, now);
+    expect(stuck.alerts.map((a) => a.type)).toEqual(["OUTBOX_AGE_EXCEEDED", "ABANDONED_LOCK"]);
+    expect(stuck.outbox.oldestPendingAgeMs).toBe(120_000);
+    // Worker drained the queue: same evaluator, no latched alerts.
+    const drained = evaluateWorkerHealth({ lastHeartbeatAt: iso(500), workerCount: 1, outbox: empty }, undefined, now);
+    expect(drained.status).toBe("ok");
+    expect(drained.alerts).toEqual([]);
+  });
+
+  it("workerHealthConfigFromEnv falls back on invalid values", async () => {
+    const { workerHealthConfigFromEnv, DEFAULT_WORKER_HEALTH_CONFIG } = await import("../src/observability.js");
+    expect(workerHealthConfigFromEnv({ WORKER_HEARTBEAT_STALE_MS: "x" } as NodeJS.ProcessEnv))
+      .toEqual(DEFAULT_WORKER_HEALTH_CONFIG);
+    expect(workerHealthConfigFromEnv({ OUTBOX_AGE_ALERT_MS: "60000" } as NodeJS.ProcessEnv).outboxAgeAlertMs)
+      .toBe(60_000);
+  });
+});

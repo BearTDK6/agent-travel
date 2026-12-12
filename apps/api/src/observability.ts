@@ -245,6 +245,146 @@ export class RequestStats {
   }
 }
 
+/* ---------------- OTA-039 (#40): worker / outbox health ---------------- */
+
+/**
+ * Raw worker/outbox facts read from PostgreSQL by the store. Timestamps
+ * are ISO strings (null = none). No order ids, no customer data — counts
+ * and ages only, so the snapshot is safe to show to ops.
+ */
+export interface WorkerHealthInput {
+  /** Freshest worker heartbeat, null when no worker has ever run. */
+  lastHeartbeatAt: string | null;
+  /** Distinct worker ids that have ever heartbeated. */
+  workerCount: number;
+  outbox: {
+    pending: number;
+    dispatching: number;
+    unknown: number;
+    retrievePending: number;
+    /** created_at of the oldest PENDING hold command. */
+    oldestPendingAt: string | null;
+    /** updated_at (claim time) of the oldest DISPATCHING command. */
+    oldestDispatchingAt: string | null;
+    /** created_at of the oldest PENDING retrieve request. */
+    oldestRetrievePendingAt: string | null;
+  };
+}
+
+export interface WorkerHealthConfig {
+  /** Heartbeat older than this (or missing) -> WORKER_DOWN. */
+  heartbeatStaleMs: number;
+  /** Oldest queued item older than this -> OUTBOX_AGE_EXCEEDED. */
+  outboxAgeAlertMs: number;
+  /** DISPATCHING older than this is an abandoned lock (matches the
+   *  worker's STALE_DISPATCHING_MS reconcile threshold). */
+  abandonedLockMs: number;
+}
+
+export const DEFAULT_WORKER_HEALTH_CONFIG: WorkerHealthConfig = {
+  heartbeatStaleMs: 15_000,
+  outboxAgeAlertMs: 30_000,
+  abandonedLockMs: 30_000,
+};
+
+export function workerHealthConfigFromEnv(env: NodeJS.ProcessEnv = process.env): WorkerHealthConfig {
+  const num = (key: string, fallback: number): number => {
+    const raw = Number(env[key]);
+    return Number.isFinite(raw) && raw > 0 ? raw : fallback;
+  };
+  return {
+    heartbeatStaleMs: num("WORKER_HEARTBEAT_STALE_MS", DEFAULT_WORKER_HEALTH_CONFIG.heartbeatStaleMs),
+    outboxAgeAlertMs: num("OUTBOX_AGE_ALERT_MS", DEFAULT_WORKER_HEALTH_CONFIG.outboxAgeAlertMs),
+    abandonedLockMs: num("ABANDONED_LOCK_MS", DEFAULT_WORKER_HEALTH_CONFIG.abandonedLockMs),
+  };
+}
+
+export type WorkerAlertType = "WORKER_DOWN" | "OUTBOX_AGE_EXCEEDED" | "ABANDONED_LOCK";
+
+export interface WorkerAlert {
+  type: WorkerAlertType;
+  ageMs: number | null;
+  thresholdMs: number;
+  message: string;
+}
+
+export interface WorkerHealth {
+  status: "ok" | "alert";
+  lastHeartbeatAt: string | null;
+  heartbeatAgeMs: number | null;
+  workerCount: number;
+  outbox: WorkerHealthInput["outbox"] & {
+    oldestPendingAgeMs: number | null;
+    oldestDispatchingAgeMs: number | null;
+    oldestRetrievePendingAgeMs: number | null;
+  };
+  thresholds: WorkerHealthConfig;
+  alerts: WorkerAlert[];
+}
+
+const ageMs = (iso: string | null, nowMs: number): number | null => {
+  if (!iso) return null;
+  const t = new Date(iso).getTime();
+  return Number.isFinite(t) ? Math.max(0, nowMs - t) : null;
+};
+
+/**
+ * Pure alert evaluation (OTA-039 acceptance): stopping the worker raises
+ * WORKER_DOWN (and, once queued work ages past the threshold,
+ * OUTBOX_AGE_EXCEEDED); when the worker runs again and drains the queue
+ * every alert clears — nothing is latched.
+ */
+export function evaluateWorkerHealth(
+  input: WorkerHealthInput,
+  config: WorkerHealthConfig = DEFAULT_WORKER_HEALTH_CONFIG,
+  nowMs: number = Date.now(),
+): WorkerHealth {
+  const heartbeatAgeMs = ageMs(input.lastHeartbeatAt, nowMs);
+  const oldestPendingAgeMs = ageMs(input.outbox.oldestPendingAt, nowMs);
+  const oldestDispatchingAgeMs = ageMs(input.outbox.oldestDispatchingAt, nowMs);
+  const oldestRetrievePendingAgeMs = ageMs(input.outbox.oldestRetrievePendingAt, nowMs);
+  const alerts: WorkerAlert[] = [];
+  if (heartbeatAgeMs === null || heartbeatAgeMs > config.heartbeatStaleMs) {
+    alerts.push({
+      type: "WORKER_DOWN",
+      ageMs: heartbeatAgeMs,
+      thresholdMs: config.heartbeatStaleMs,
+      message: heartbeatAgeMs === null
+        ? "Chưa từng thấy heartbeat của worker — worker có thể chưa chạy."
+        : `Heartbeat worker đã cũ ${Math.round(heartbeatAgeMs / 1000)}s (ngưỡng ${Math.round(config.heartbeatStaleMs / 1000)}s) — worker có thể đã dừng.`,
+    });
+  }
+  const queuedAges = [oldestPendingAgeMs, oldestRetrievePendingAgeMs].filter(
+    (v): v is number => v !== null,
+  );
+  const oldestQueuedAgeMs = queuedAges.length ? Math.max(...queuedAges) : null;
+  if (oldestQueuedAgeMs !== null && oldestQueuedAgeMs > config.outboxAgeAlertMs) {
+    alerts.push({
+      type: "OUTBOX_AGE_EXCEEDED",
+      ageMs: oldestQueuedAgeMs,
+      thresholdMs: config.outboxAgeAlertMs,
+      message: `Lệnh outbox cũ nhất đã chờ ${Math.round(oldestQueuedAgeMs / 1000)}s (ngưỡng ${Math.round(config.outboxAgeAlertMs / 1000)}s).`,
+    });
+  }
+  if (oldestDispatchingAgeMs !== null && oldestDispatchingAgeMs > config.abandonedLockMs) {
+    alerts.push({
+      type: "ABANDONED_LOCK",
+      ageMs: oldestDispatchingAgeMs,
+      thresholdMs: config.abandonedLockMs,
+      message: `Có lệnh DISPATCHING giữ lock ${Math.round(oldestDispatchingAgeMs / 1000)}s (ngưỡng ${Math.round(config.abandonedLockMs / 1000)}s) — worker sẽ đối soát theo client_ref, không gửi lại Book.`,
+    });
+  }
+  return {
+    status: alerts.length ? "alert" : "ok",
+    lastHeartbeatAt: input.lastHeartbeatAt,
+    heartbeatAgeMs,
+    workerCount: input.workerCount,
+    outbox: { ...input.outbox, oldestPendingAgeMs, oldestDispatchingAgeMs, oldestRetrievePendingAgeMs },
+    thresholds: config,
+    alerts,
+  };
+}
+
 export interface AccessLogLine {
   level: "info" | "warn";
   msg: string;

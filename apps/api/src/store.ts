@@ -22,6 +22,7 @@ import type {
 } from "@ota/contracts";
 import type { Pool, PoolClient } from "pg";
 import { decryptContact, decryptPassenger, encryptContact, encryptPassenger } from "./pii.js";
+import type { WorkerHealthInput } from "./observability.js";
 
 export class StoreError extends Error {
   constructor(
@@ -282,6 +283,9 @@ export interface Store {
    *  caller must already have checked ownership + that the order is
    *  booked (DRAFT has no provider booking to read). */
   requestRetrieve(orderId: string, sessionId: string): Promise<RetrieveRequest>;
+  /** OTA-039 (#40): raw worker heartbeat + outbox facts for the
+   *  observability snapshot (counts/ages only, no ids or PII). */
+  getWorkerHealthInput(): Promise<WorkerHealthInput>;
   close(): Promise<void>;
 }
 
@@ -478,6 +482,25 @@ export class InMemoryStore implements Store {
   /** Test/inspection helper: number of hold commands created. */
   commandCount(): number {
     return this.commands.size;
+  }
+  async getWorkerHealthInput(): Promise<WorkerHealthInput> {
+    // No worker runs against the in-memory store: heartbeat is always
+    // absent (WORKER_DOWN is the honest signal) and queued commands are
+    // the ones bookOrder created but nobody will drain here.
+    return {
+      lastHeartbeatAt: null,
+      workerCount: 0,
+      outbox: {
+        pending: this.commands.size,
+        dispatching: 0,
+        unknown: 0,
+        retrievePending: this.retrieveRequests.filter((r) => r.status === "PENDING").length,
+        oldestPendingAt: null,
+        oldestDispatchingAt: null,
+        oldestRetrievePendingAt:
+          this.retrieveRequests.find((r) => r.status === "PENDING")?.createdAt ?? null,
+      },
+    };
   }
   /** OTA-029 test helper: number of events recorded for one order. */
   eventCount(orderId?: string): number {
@@ -891,6 +914,38 @@ export class PgStore implements Store {
     }
   }
 
+  async getWorkerHealthInput(): Promise<WorkerHealthInput> {
+    // OTA-039: one aggregate read; ages are derived by the caller so the
+    // alert rules stay pure/testable. DISPATCHING age uses updated_at —
+    // the claim stamp the worker writes when it takes the lock.
+    const { rows } = await this.pool.query(
+      `SELECT
+         (SELECT max(last_seen_at) FROM worker_heartbeats) AS last_heartbeat_at,
+         (SELECT count(*) FROM worker_heartbeats) AS worker_count,
+         count(*) FILTER (WHERE status = 'PENDING') AS pending,
+         count(*) FILTER (WHERE status = 'DISPATCHING') AS dispatching,
+         count(*) FILTER (WHERE status = 'UNKNOWN') AS unknown,
+         min(created_at) FILTER (WHERE status = 'PENDING') AS oldest_pending_at,
+         min(updated_at) FILTER (WHERE status = 'DISPATCHING') AS oldest_dispatching_at,
+         (SELECT count(*) FROM retrieve_requests WHERE status = 'PENDING') AS retrieve_pending,
+         (SELECT min(created_at) FROM retrieve_requests WHERE status = 'PENDING') AS oldest_retrieve_at
+       FROM hold_commands`,
+    );
+    const r = rows[0] as Row;
+    return {
+      lastHeartbeatAt: iso(r.last_heartbeat_at),
+      workerCount: Number(r.worker_count ?? 0),
+      outbox: {
+        pending: Number(r.pending ?? 0),
+        dispatching: Number(r.dispatching ?? 0),
+        unknown: Number(r.unknown ?? 0),
+        retrievePending: Number(r.retrieve_pending ?? 0),
+        oldestPendingAt: iso(r.oldest_pending_at),
+        oldestDispatchingAt: iso(r.oldest_dispatching_at),
+        oldestRetrievePendingAt: iso(r.oldest_retrieve_at),
+      },
+    };
+  }
   async close(): Promise<void> {
     await this.pool.end();
   }
