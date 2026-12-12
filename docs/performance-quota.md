@@ -32,7 +32,10 @@ node scripts/load-mock.mjs
 
 Script tự spawn API (fake + in-memory, cổng ngẫu nhiên), chạy 3 pha:
 quota, tải luồng khách đầy đủ, tách thời gian nguồn; in JSON và thoát
-khác 0 nếu có lỗi request hoặc quota sai. Dữ liệu hành khách là giả
+khác 0 nếu có lỗi request hoặc quota sai. Env tải sai
+(`LOAD_LEVELS`/`LOAD_FLOWS` không phải số nguyên dương,
+`LOAD_SOURCE_LATENCY_MS` ngoài 0–10000) thoát mã 2 ngay, không đo
+rỗng rồi báo OK (QA #135). Dữ liệu hành khách là giả
 (`load@example.com`).
 
 ## Kết quả đo (2 lượt, mỗi mức 100 luồng search→get→quote→order)

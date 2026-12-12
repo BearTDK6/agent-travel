@@ -1,3 +1,6 @@
+import { spawnSync } from "node:child_process";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_POOL_CONFIG,
@@ -66,5 +69,30 @@ describe("OTA-067 fakeProviderLatencyMsFromEnv", () => {
     expect(fakeProviderLatencyMsFromEnv({ FAKE_PROVIDER_LATENCY_MS: "99999" })).toBe(10_000);
     expect(fakeProviderLatencyMsFromEnv({ FAKE_PROVIDER_LATENCY_MS: "-5" })).toBe(0);
     expect(fakeProviderLatencyMsFromEnv({ FAKE_PROVIDER_LATENCY_MS: "x" })).toBe(0);
+  });
+});
+
+describe("OTA-067 load-mock env validation (QA #135)", () => {
+  // Invalid load env used to exit 0 with zero levels/flows and a NaN
+  // source latency — a measurement of nothing reported as OK.
+  const script = join(
+    dirname(fileURLToPath(import.meta.url)), "../../../scripts/load-mock.mjs",
+  );
+  it.each([
+    ["LOAD_LEVELS", "abc"],
+    ["LOAD_LEVELS", "10,0"],
+    ["LOAD_FLOWS", "xyz"],
+    ["LOAD_FLOWS", "0"],
+    ["LOAD_SOURCE_LATENCY_MS", "xyz"],
+    ["LOAD_SOURCE_LATENCY_MS", "10001"],
+  ])("rejects %s=%s before spawning the API", (name, value) => {
+    const result = spawnSync(process.execPath, [script], {
+      env: { ...process.env, [name]: value },
+      encoding: "utf8",
+      timeout: 15_000,
+    });
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain(`Invalid ${name}`);
+    expect(result.stdout).not.toContain('"levels"');
   });
 });

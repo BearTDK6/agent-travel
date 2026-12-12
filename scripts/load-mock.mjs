@@ -27,10 +27,27 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
+// QA #135: invalid load env must fail fast — previously LOAD_LEVELS=abc
+// silently produced zero levels, LOAD_FLOWS=xyz zero flows and
+// LOAD_SOURCE_LATENCY_MS=xyz a NaN latency, yet the script exited 0
+// claiming "OK". A measurement that measured nothing is not a pass.
+function invalidEnv(name, value, expected) {
+  console.error(`Invalid ${name}=${JSON.stringify(value)}: expected ${expected}`);
+  process.exit(2);
+}
 const LEVELS = (process.env.LOAD_LEVELS ?? "1,10,25,50")
-  .split(",").map((v) => Number(v.trim())).filter((v) => Number.isInteger(v) && v > 0);
+  .split(",").map((v) => Number(v.trim()));
+if (LEVELS.length === 0 || LEVELS.some((v) => !Number.isInteger(v) || v <= 0)) {
+  invalidEnv("LOAD_LEVELS", process.env.LOAD_LEVELS, "comma-separated positive integers");
+}
 const FLOWS = Number(process.env.LOAD_FLOWS ?? 100);
+if (!Number.isInteger(FLOWS) || FLOWS <= 0) {
+  invalidEnv("LOAD_FLOWS", process.env.LOAD_FLOWS, "a positive integer");
+}
 const SOURCE_LATENCY_MS = Number(process.env.LOAD_SOURCE_LATENCY_MS ?? 200);
+if (!Number.isInteger(SOURCE_LATENCY_MS) || SOURCE_LATENCY_MS < 0 || SOURCE_LATENCY_MS > 10_000) {
+  invalidEnv("LOAD_SOURCE_LATENCY_MS", process.env.LOAD_SOURCE_LATENCY_MS, "an integer 0..10000");
+}
 const DEPARTURE = new Date(Date.now() + 14 * 24 * 3600_000).toISOString().slice(0, 10);
 
 function percentile(samples, p) {
@@ -188,7 +205,7 @@ async function main() {
 
   // 1) Quota: hard 429 exactly past the configured per-IP limit.
   {
-    const api = await startApi({ SEARCH_RATE_LIMIT_PER_MIN: "5" });
+    const api = await startApi({ SEARCH_RATE_LIMIT_PER_MIN: "5", FAKE_PROVIDER_LATENCY_MS: "0" });
     try {
       const client = await newClient(api.base);
       const statuses = [];
