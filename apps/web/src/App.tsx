@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { DEFAULT_SYSTEM_CONFIG, type SystemConfig } from "@ota/contracts";
 import { fetchSystemConfig } from "./systemConfig.js";
 import SupportScreen from "./SupportScreen.js";
@@ -14,7 +14,7 @@ import {
   formatCountdown, isCompleteLookupOtp, lookupErrorMessage, lookupResendCooldownSeconds,
   maskLookupContactInput, normalizeLookupOtpInput, passengerReviewRows, secondsUntil,
   validateLookupRequest,
-  orderPollDelayMs, orderTrackingView, passengerTypeList, quoteVersionKey, resultsEmptyState,
+  orderPollDelayMs, orderStatusGuidance, orderTrackingView, passengerTypeList, quoteVersionKey, resultsEmptyState,
   reviewConsentValid, totalPassengers,
   validatePassengerForm, validateSearchCriteria,
   type FieldErrors, type SortMode, type TimeBucket,
@@ -173,11 +173,48 @@ export default function App() {
     } finally { setQuoteBusy(null); }
   }
 
+  // OTA-048: SPA screen changes move keyboard/screen-reader focus to the
+  // new screen instead of leaving it on a removed button (focus -> body).
+  const mainRef = useRef<HTMLElement>(null);
+  const firstScreen = useRef(true);
+  useEffect(() => {
+    if (firstScreen.current) { firstScreen.current = false; return; }
+    mainRef.current?.focus({ preventScroll: true });
+  }, [screen]);
+
+  // OTA-048: price-change modal is a real alertdialog for keyboard
+  // users — focus moves in on open, Tab cycles inside, Esc takes the
+  // safe exit (back to choosing another flight), focus returns to the
+  // element that opened it.
+  const modalRef = useRef<HTMLDivElement>(null);
+  const modalReturnFocus = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    if (!priceChange) return;
+    modalReturnFocus.current = document.activeElement as HTMLElement | null;
+    const modal = modalRef.current;
+    modal?.querySelector<HTMLElement>("[data-modal-safe]")?.focus();
+    function onKey(e: KeyboardEvent) {
+      if (e.key === "Escape") { setPriceChange(null); return; }
+      if (e.key !== "Tab" || !modal) return;
+      const focusable = [...modal.querySelectorAll<HTMLElement>("button:not(:disabled)")];
+      if (focusable.length === 0) return;
+      const first = focusable[0]; const last = focusable[focusable.length - 1];
+      if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+    }
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      modalReturnFocus.current?.focus?.();
+    };
+  }, [priceChange]);
+
   const stepIdx = screen === "search" ? 0 : screen === "results" ? 1 : screen === "checkout" ? 2 : screen === "order" ? 3 : -1;
   const styleVars = { "--primary": config.primaryColor, "--accent": config.accentColor } as React.CSSProperties;
 
   return (
     <div className="app" style={styleVars}>
+      <a className="skip-link" href="#noi-dung">Bỏ qua tới nội dung chính</a>
       <div className="demo-banner" role="note">Dữ liệu giả lập — bản demo, không đặt vé thật</div>
       <header className="header">
         <div className="container header-inner">
@@ -190,7 +227,7 @@ export default function App() {
           <button type="button" className="btn ghost" onClick={goSupport}>Hỗ trợ nội bộ</button>
         </div>
       </header>
-      <main className="container">
+      <main className="container" id="noi-dung" ref={mainRef} tabIndex={-1}>
         <ol className="steps" aria-label="Các bước đặt vé">
           {["Tìm chuyến", "Chọn chuyến & gói cước", "Hành khách", "Giữ chỗ"].map((label, i) => (
             <li key={label} className={i === stepIdx ? "active" : i < stepIdx ? "done" : ""}
@@ -243,9 +280,9 @@ export default function App() {
       </footer>
       {priceChange && (
         <div className="modal-backdrop" role="presentation">
-          <div className="modal" role="alertdialog" aria-modal="true" aria-labelledby="pc-title">
+          <div className="modal" role="alertdialog" aria-modal="true" aria-labelledby="pc-title" aria-describedby="pc-desc" ref={modalRef}>
             <h2 id="pc-title">Giá vé đã thay đổi</h2>
-            <p>Hãng vừa cập nhật giá cho gói cước bạn chọn. Vui lòng xác nhận giá mới trước khi tiếp tục — chúng tôi không tự ý giữ chỗ theo giá khác.</p>
+            <p id="pc-desc">Hãng vừa cập nhật giá cho gói cước bạn chọn. Vui lòng xác nhận giá mới trước khi tiếp tục — chúng tôi không tự ý giữ chỗ theo giá khác.</p>
             <div className="price-change">
               <div><small>Giá trước</small><s>{formatVnd(priceChange.previousTotalPriceVnd ?? selected?.pkg.totalPriceVnd ?? 0)}</s></div>
               <span aria-hidden="true">→</span>
@@ -256,7 +293,7 @@ export default function App() {
               <p className="muted">Trong đó phí dịch vụ: {formatVnd(priceChange.serviceFeeVnd)}</p>
             )}
             <div className="modal-actions">
-              <button type="button" className="btn ghost" disabled={!!quoteBusy}
+              <button type="button" className="btn ghost" data-modal-safe disabled={!!quoteBusy}
                 onClick={() => setPriceChange(null)}>Quay lại chọn chuyến khác</button>
               <button type="button" className="btn primary" disabled={!!quoteBusy} onClick={acceptPriceChange}>
                 {quoteBusy === "accept" ? "Đang xác nhận…" : "Đồng ý giá mới, tiếp tục"}
@@ -275,6 +312,12 @@ function AirportPicker(props: { label: string; value: Airport; onChange: (a: Air
   const [query, setQuery] = useState("");
   const [options, setOptions] = useState<Airport[]>(FALLBACK_AIRPORTS);
   const [open, setOpen] = useState(false);
+  // OTA-048: combobox keyboard support — arrows move the active option,
+  // Enter picks it, Esc closes without changing the selection.
+  const [activeIdx, setActiveIdx] = useState(-1);
+  const uid = useId().replace(/[^a-zA-Z0-9]/g, "");
+  const inputId = `airport-${uid}`;
+  const listId = `airport-list-${uid}`;
   const timer = useRef<number | undefined>(undefined);
 
   function load(text: string) {
@@ -285,29 +328,52 @@ function AirportPicker(props: { label: string; value: Airport; onChange: (a: Air
     });
   }
   function onInput(text: string) {
-    setQuery(text); setOpen(true);
+    setQuery(text); setOpen(true); setActiveIdx(-1);
     window.clearTimeout(timer.current);
     timer.current = window.setTimeout(() => load(text), 250);
   }
 
   return (
     <div className="field airport">
-      <label>{props.label}</label>
+      <label htmlFor={inputId}>{props.label}</label>
       <input
+        id={inputId}
+        role="combobox" aria-expanded={open && options.length > 0}
+        aria-controls={listId} aria-autocomplete="list"
+        aria-activedescendant={open && activeIdx >= 0 && options[activeIdx]
+          ? `${listId}-${options[activeIdx].code}` : undefined}
         value={open ? query : `${props.value.city} (${props.value.code})`}
         placeholder="Nhập thành phố hoặc mã sân bay"
-        onFocus={() => { setQuery(""); setOpen(true); load(""); }}
-        onBlur={() => window.setTimeout(() => setOpen(false), 150)}
+        onFocus={() => { setQuery(""); setOpen(true); setActiveIdx(-1); load(""); }}
+        onBlur={() => window.setTimeout(() => { setOpen(false); setActiveIdx(-1); }, 150)}
         onChange={(e) => onInput(e.target.value)}
-        aria-label={props.label} autoComplete="off"
+        onKeyDown={(e) => {
+          if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+            e.preventDefault();
+            if (!open) { setOpen(true); load(query); return; }
+            if (options.length === 0) return;
+            const delta = e.key === "ArrowDown" ? 1 : -1;
+            setActiveIdx((i) => (i + delta + options.length) % options.length);
+          } else if (e.key === "Enter" && open && activeIdx >= 0 && options[activeIdx]) {
+            e.preventDefault();
+            props.onChange(options[activeIdx]); setOpen(false); setActiveIdx(-1);
+          } else if (e.key === "Escape" && open) {
+            e.preventDefault(); setOpen(false); setActiveIdx(-1);
+          }
+        }}
+        autoComplete="off"
       />
       <small className="muted">{props.value.name} · {props.value.code}</small>
       {open && options.length > 0 && (
-        <ul className="dropdown">
-          {options.map((a) => (
-            <li key={a.code}>
-              <button type="button" onMouseDown={(e) => e.preventDefault()}
-                onClick={() => { props.onChange(a); setOpen(false); }}>
+        <ul className="dropdown" role="listbox" id={listId} aria-label={props.label}>
+          {options.map((a, i) => (
+            <li key={a.code} role="option" id={`${listId}-${a.code}`}
+              aria-selected={i === activeIdx}>
+              <button type="button" tabIndex={-1}
+                className={i === activeIdx ? "dropdown-active" : undefined}
+                onMouseDown={(e) => e.preventDefault()}
+                onMouseEnter={() => setActiveIdx(i)}
+                onClick={() => { props.onChange(a); setOpen(false); setActiveIdx(-1); }}>
                 <strong>{a.city}</strong> <span className="code">{a.code}</span>
                 <small>{a.name}</small>
               </button>
@@ -1104,19 +1170,41 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
     return () => { cancelled = true; window.clearTimeout(timer); };
   }, [p.orderId, pollRound]);
 
-  if (!order && !error) return <section className="card"><p>Đang tải đơn hàng…</p></section>;
+  if (!order && !error) return (
+    <section className="card">
+      <p role="status">Đang tải đơn hàng…</p>
+      <p className="muted">Mã trên đường dẫn: <strong>{p.orderId}</strong> — giữ lại mã này,
+        tải lại trang vẫn mở đúng đơn và không gửi thêm yêu cầu giữ chỗ nào.</p>
+    </section>
+  );
   if (!order) return (
     <section className="card">
+      {/* OTA-048: a load failure must not lose the order reference. */}
+      <h2>Chưa tải được đơn hàng</h2>
+      <p>Mã trên đường dẫn: <strong className="hold-code">{p.orderId}</strong></p>
       <p className="alert error" role="alert">{error}</p>
-      <button type="button" className="btn primary" onClick={() => setPollRound((r) => r + 1)}>Thử tải lại</button>{" "}
-      <button type="button" className="btn ghost" onClick={p.onNewBooking}>Đặt chuyến khác</button>
+      <p>Bước tiếp theo: bấm “Thử tải lại” (chỉ đọc lại đơn, không gửi yêu cầu giữ chỗ mới).
+        Nếu vẫn lỗi, liên hệ {p.config.supportChannelLabel}
+        {p.config.supportPhone ? ` · ${p.config.supportPhone}` : ""}
+        {p.config.supportEmail ? ` · ${p.config.supportEmail}` : ""} và cung cấp mã trên.
+        Vui lòng không đặt lại cho tới khi biết rõ trạng thái đơn này.</p>
+      <div className="modal-actions">
+        <button type="button" className="btn primary" onClick={() => setPollRound((r) => r + 1)}>Thử tải lại</button>
+        <button type="button" className="btn ghost" onClick={p.onNewBooking}>Đặt chuyến khác</button>
+      </div>
     </section>
   );
 
   const tracking = orderTrackingView(order);
+  const guidance = orderStatusGuidance(order);
   return (
     <section className="card order">
-      <div aria-live="polite">
+      {/* OTA-048: announce only the status label on change, not the
+          whole banner (polling text would be re-read every update). */}
+      <p className="visually-hidden" role="status">
+        Đơn {order.orderCode ?? order.orderId}: {guidance.label}. {guidance.nextStep}
+      </p>
+      <div>
         {tracking.category === "held" && (
           <div className="status-banner success">
             <h2>✓ Đã giữ chỗ thành công</h2>
@@ -1140,8 +1228,16 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
                 {tracking.category === "partial" && (
           <div className="status-banner warn">
             <h2>Đã giữ chỗ một phần — đang chờ xác nhận đầy đủ</h2>
-            <p>Hãng đã ghi nhận giữ chỗ nhưng còn thiếu: <strong>{tracking.missingConfirmation.join(", ")}</strong>.
-              <strong> Vui lòng không đặt lại và chưa thanh toán</strong> — hệ thống đang đối soát
+            {tracking.missingConfirmation.length > 0 ? (
+              <p>Hãng đã ghi nhận giữ chỗ nhưng còn thiếu: <strong>{tracking.missingConfirmation.join(", ")}</strong>.</p>
+            ) : (
+              <p>Hãng đã giữ chỗ nhưng đơn đang cần kiểm tra thêm
+                {order.scheduleChanged ? " vì giờ bay đã thay đổi" : ""}
+                {order.priceMismatch ? " vì giá hãng xác nhận có chênh lệch" : ""}
+                {order.paymentBlocked && !order.scheduleChanged && !order.priceMismatch
+                  ? " trước khi thanh toán" : ""}.</p>
+            )}
+            <p><strong>Vui lòng không đặt lại và chưa thanh toán</strong> — hệ thống đang đối soát
               {polling ? "…" : ", bạn có thể bấm “Tải lại trạng thái” để kiểm tra lại."}</p>
             {order.holdCode && <p>Mã giữ chỗ: <strong className="hold-code">{order.holdCode}</strong></p>}
             {order.pnr && <p>Mã đặt chỗ (PNR): <strong className="hold-code">{order.pnr}</strong></p>}
@@ -1210,6 +1306,7 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
         )}
       </div>
       {error && <p className="alert error" role="alert">{error}</p>}
+      <p className="next-step"><strong>Bước tiếp theo:</strong> {guidance.nextStep}</p>
       <dl className="order-facts">
         <div><dt>Mã đơn</dt><dd>{order.orderCode ?? order.orderId}</dd></div>
         <div><dt>Trạng thái</dt><dd>{order.status}</dd></div>
@@ -1311,7 +1408,11 @@ function LookupScreen(p: { config: SystemConfig; onNewBooking: () => void }) {
     if (!isResend) {
       const errors = validateLookupRequest(code, contact);
       setFieldErrors(errors);
-      if (errors.code || errors.contact) return;
+      if (errors.code || errors.contact) {
+        // OTA-048: move focus to the first invalid field.
+        document.getElementById(errors.code ? "lookup-code" : "lookup-contact")?.focus();
+        return;
+      }
     }
     setBusy(true); setError(null);
     try {
@@ -1334,6 +1435,7 @@ function LookupScreen(p: { config: SystemConfig; onNewBooking: () => void }) {
     if (busy || !challengeId) return;
     if (!isCompleteLookupOtp(otp)) {
       setError("Vui lòng nhập đủ 6 số của mã OTP.");
+      document.getElementById("lookup-otp")?.focus();
       return;
     }
     setBusy(true); setError(null);
@@ -1378,14 +1480,18 @@ function LookupScreen(p: { config: SystemConfig; onNewBooking: () => void }) {
   if (step === "order" && order) {
     return (
       <section className="card order">
-        <div aria-live="polite">
-          <div className="status-banner info">
-            <h2>Đơn {order.orderCode} — {order.status}</h2>
-            <p>Bạn đang xem đơn ở chế độ chỉ đọc. Quyền xem còn{" "}
-              <strong>{formatCountdown(grantSecondsLeft)}</strong>; hết quyền, màn hình sẽ
-              tự đóng và cần nhập lại mã OTP.</p>
-            {order.nextStep && <p>{order.nextStep}</p>}
-          </div>
+        {/* OTA-048: the per-second countdown stays OUT of any live
+            region; only the status label is announced, once. */}
+        <p className="visually-hidden" role="status">
+          Đơn {order.orderCode}: {orderStatusGuidance({ ...order, confirmationComplete: Boolean(order.pnr && order.bookedTotalPriceVnd !== null) }).label}
+        </p>
+        <div className="status-banner info">
+          <h2>Đơn {order.orderCode} — {orderStatusGuidance({ ...order, confirmationComplete: Boolean(order.pnr && order.bookedTotalPriceVnd !== null) }).label}</h2>
+          <p>Bạn đang xem đơn ở chế độ chỉ đọc. Quyền xem còn{" "}
+            <strong>{formatCountdown(grantSecondsLeft)}</strong>; hết quyền, màn hình sẽ
+            tự đóng và cần nhập lại mã OTP. Mã đơn <strong>{order.orderCode}</strong> vẫn
+            dùng để tra cứu lại hoặc cung cấp cho hỗ trợ.</p>
+          <p><strong>Bước tiếp theo:</strong> {orderStatusGuidance({ ...order, confirmationComplete: Boolean(order.pnr && order.bookedTotalPriceVnd !== null) }).nextStep}</p>
         </div>
         {(order.paymentBlocked || order.scheduleChanged || order.priceMismatch) && (
           <p className="alert warn" role="alert">

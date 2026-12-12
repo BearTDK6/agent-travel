@@ -682,3 +682,78 @@ export function supportErrorMessage(
     return "Không kết nối được tới máy chủ. Vui lòng kiểm tra mạng và thử lại.";
   return fallback;
 }
+
+/** OTA-048 (docs/accessibility.md): every order state the traveller can
+ *  land on — including an unrecognised status and a HELD order whose
+ *  payment is blocked (OTA-043/044) — carries a non-empty next step, so
+ *  no screen is ever a dead end and the order code stays the reference
+ *  for support. `apiNextStep` (BE wording) wins when present; the FE
+ *  fallback only fills the gap, it never invents a payment/hold action:
+ *  states that must not be re-booked or paid say so explicitly. */
+export interface OrderStatusGuidance {
+  /** Short Vietnamese status label for headings / live announcements. */
+  label: string;
+  /** What the traveller should do next — never empty. */
+  nextStep: string;
+  /** True when placing a second booking could duplicate the hold. */
+  doNotRebook: boolean;
+  /** True only for a fully confirmed, unblocked HELD order. */
+  mayPay: boolean;
+}
+export function orderStatusGuidance(order: {
+  status: string;
+  holdCode?: string | null;
+  pnr?: string | null;
+  bookedTotalPriceVnd?: number | null;
+  paymentBlocked?: boolean;
+  scheduleChanged?: boolean;
+  priceMismatch?: boolean;
+  nextStep?: string | null;
+  /** OTA-046 lookup view has no holdCode field; the caller states
+   *  whether provider confirmation is complete (PNR + booked total)
+   *  so a fully held order is not mislabelled partial there. */
+  confirmationComplete?: boolean;
+}): OrderStatusGuidance {
+  const tracking = orderTrackingView(
+    order.confirmationComplete && order.status === "HELD"
+      ? { ...order, holdCode: order.holdCode ?? "confirmed" }
+      : order);
+  const fallback: Record<OrderTrackingCategory, { label: string; nextStep: string }> = {
+    held: {
+      label: "Đã giữ chỗ thành công",
+      nextStep: "Vui lòng thanh toán trước hạn giữ để xuất vé, và giữ lại mã đơn để tra cứu khi cần.",
+    },
+    partial: {
+      label: "Đã giữ chỗ một phần — đang chờ xác nhận đầy đủ",
+      nextStep: "Vui lòng không đặt lại và chưa thanh toán. Bấm “Tải lại trạng thái” để kiểm tra lại, hoặc liên hệ hỗ trợ và cung cấp mã đơn.",
+    },
+    processing: {
+      label: "Đang xử lý giữ chỗ",
+      nextStep: "Vui lòng chờ trong giây lát — trạng thái sẽ tự cập nhật, vui lòng không đặt lại; tải lại trang cũng không gửi thêm yêu cầu nào.",
+    },
+    "not-sent": {
+      label: "Đơn chưa gửi yêu cầu giữ chỗ",
+      nextStep: "Chưa có yêu cầu giữ chỗ nào được gửi và chưa phát sinh thanh toán. Bạn có thể tìm chuyến và đặt lại từ đầu; giữ lại mã đơn nếu cần hỗ trợ đối chiếu.",
+    },
+    unknown: {
+      label: "Đang kiểm tra đặt chỗ",
+      nextStep: "Vui lòng không đặt lại và chưa thanh toán. Hệ thống đang đối soát với hãng; bấm “Tải lại trạng thái” sau ít phút hoặc liên hệ hỗ trợ kèm mã đơn.",
+    },
+    expired: {
+      label: "Hạn giữ chỗ đã hết",
+      nextStep: "Hạn giữ chỗ / thanh toán đã hết nên chỗ không còn được giữ. Vui lòng tìm chuyến và đặt lại; mã đơn cũ vẫn dùng để đối chiếu khi cần hỗ trợ.",
+    },
+    failed: {
+      label: "Giữ chỗ không thành công",
+      nextStep: "Hãng đã từ chối giữ chỗ và chưa có khoản thanh toán nào phát sinh. Vui lòng chọn chuyến khác; giữ lại mã đơn nếu cần hỗ trợ đối chiếu.",
+    },
+  };
+  const base = fallback[tracking.category];
+  const apiNextStep = order.nextStep?.trim();
+  return {
+    label: base.label,
+    nextStep: apiNextStep ? apiNextStep : base.nextStep,
+    doNotRebook: tracking.doNotRebook,
+    mayPay: tracking.showPayment,
+  };
+}
