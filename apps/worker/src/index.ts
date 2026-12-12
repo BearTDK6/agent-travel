@@ -35,6 +35,12 @@ export async function runWorker(db: Db, shouldStop: () => boolean): Promise<void
       failures = 0;
       if (outcome.action === "idle") {
         await sleep(POLL_INTERVAL_MS);
+      } else if ("retrieveId" in outcome) {
+        // OTA-031: a re-read resolved (retrieved / retrieve-stale /
+        // retrieve-skipped) — no hold command involved.
+        console.log(
+          `[worker] retrieve ${outcome.action} retrieve=${outcome.retrieveId} order=${outcome.orderId} scenario=${outcome.scenario ?? "success"}`,
+        );
       } else {
         // Drain promptly, but still yield so a hot queue cannot starve timers.
         console.log(

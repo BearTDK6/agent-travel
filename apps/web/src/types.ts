@@ -41,6 +41,8 @@ export interface Order {
   holdCode?: string | null; holdUntil?: string | null; payBy?: string | null;
   // OTA-030: provider confirmation (null until the worker books).
   pnr?: string | null; bookedTotalPriceVnd?: number | null; priceDeltaVnd?: number | null;
+  // OTA-031: versioned sync state (0 / null = never synced from the provider).
+  retrieveVersion?: number; lastRetrievedAt?: string | null;
   passengers?: PassengerInput[]; contact?: ContactInput;
   offer?: Offer | null; scenario?: string; nextStep?: string; actions?: string[];
 }

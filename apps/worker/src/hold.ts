@@ -78,6 +78,17 @@ export type ProcessOutcome =
       orderId: string;
       scenario: string | null;
       attempts: number;
+    }
+  /** OTA-031 (TC-25): a retrieve request was resolved. "retrieved" =
+   *  a newer provider state was applied; "retrieve-stale" = already
+   *  current / older than stored / late rejection for a HELD order
+   *  (nothing overwritten); "retrieve-skipped" = no provider outcome
+   *  to read yet (or the order is gone). */
+  | {
+      action: "retrieved" | "retrieve-stale" | "retrieve-skipped";
+      retrieveId: string;
+      orderId: string;
+      scenario: string | null;
     };
 
 // Unambiguous charset: no I/L/O/0/1, so a hold code read over the phone or
@@ -194,6 +205,74 @@ export function confirmHold(
   };
 }
 
+export interface RetrieveBookingResult {
+  /** The provider has a record for this booking reference. */
+  found: boolean;
+  /** Provider-side status of the booking right now. */
+  status: "HELD" | "REJECTED";
+  /** Provider booking reference (PNR). Only for held outcomes. */
+  pnr: string | null;
+  /** Total the provider confirms. Only for held outcomes. */
+  confirmedTotalVnd: number | null;
+  /** confirmedTotalVnd − order total. Only for held outcomes. */
+  priceDeltaVnd: number | null;
+  /** Machine-readable reason for a rejection (null otherwise). */
+  reason: string | null;
+  /**
+   * Provider-side last-update of the booking, epoch ms — the version
+   * the apply guard compares against the stored retrieve_version.
+   * In fake mode the caller passes the hold command's updated_at (the
+   * last time the provider state changed); a real Airdata adapter
+   * returns the booking's updatedAt instead. It must NOT move when a
+   * retrieve is applied — otherwise every later retrieve would look
+   * "newer" and the stale guard could never fire.
+   */
+  sourceVersion: number;
+}
+
+/**
+ * OTA-031 (TC-25): the provider retrieve seam — the fake stand-in for
+ * Airdata `GET /flights/booking/{bookingCode}?source=` /
+ * `POST /flights/booking/bookingCode` (FindPNRRequest { bookingCode,
+ * contact }). A real adapter replaces this function; the worker's
+ * version guard, events and reconciliation log stay the same. Fake
+ * semantics by scenario (same provider truth as confirmHold):
+ *   success / price-change → the hold exists (HELD, deterministic PNR)
+ *   lost-response          → the hold exists too — the RESPONSE was
+ *                             lost, not the booking; retrieve is how a
+ *                             lost response is found again (HELD)
+ *   sold-out / rejected    → the provider refused the hold (REJECTED)
+ * The caller supplies sourceVersion (provider-side last-update); this
+ * function never invents one.
+ */
+export function retrieveBooking(
+  clientRef: string,
+  scenario: string | null,
+  orderTotalVnd: number,
+  serviceFeeVnd: number,
+  sourceVersion: number,
+): RetrieveBookingResult {
+  if (scenario === "sold-out") {
+    return { found: true, status: "REJECTED", pnr: null, confirmedTotalVnd: null, priceDeltaVnd: null, reason: "SOLD_OUT", sourceVersion };
+  }
+  if (scenario === "rejected") {
+    return { found: true, status: "REJECTED", pnr: null, confirmedTotalVnd: null, priceDeltaVnd: null, reason: "PROVIDER_REJECTED", sourceVersion };
+  }
+  // Held at the provider — including lost-response, where confirmHold
+  // says "unknown" only because the response never arrived. Retrieve
+  // resolves that uncertainty from the provider's own record.
+  const confirm = confirmHold(clientRef, scenario, orderTotalVnd, serviceFeeVnd);
+  return {
+    found: true,
+    status: "HELD",
+    pnr: confirm.pnr ?? pnrFor(clientRef),
+    confirmedTotalVnd: confirm.confirmedTotalVnd ?? orderTotalVnd,
+    priceDeltaVnd: confirm.priceDeltaVnd ?? 0,
+    reason: null,
+    sourceVersion,
+  };
+}
+
 const RECONCILE_CANDIDATE_SQL = `
   SELECT id, order_id, client_ref, scenario, status, attempts
   FROM hold_commands
@@ -270,6 +349,288 @@ const MARK_ORDER_UNKNOWN_SQL = `
   UPDATE orders
   SET status = 'UNKNOWN', updated_at = $1::timestamptz
   WHERE id = $2 AND status <> 'HELD'`;
+
+/** OTA-031 (TC-25): retrieve-request outbox (see docs/retrieve.md). */
+const CLAIM_RETRIEVE_SQL = `
+  SELECT id, order_id, session_id, status, outcome, source_version, note, created_at, updated_at
+  FROM retrieve_requests
+  WHERE status = 'PENDING'
+  ORDER BY created_at ASC
+  LIMIT 1
+  FOR UPDATE SKIP LOCKED`;
+
+const SELECT_RETRIEVE_ORDER_SQL = `
+  SELECT o.id, o.status, o.scenario, o.total_price_vnd, o.service_fee_vnd,
+         o.retrieve_version, h.id AS command_id, h.client_ref,
+         h.status AS command_status, h.updated_at AS command_updated_at
+  FROM orders o
+  LEFT JOIN hold_commands h ON h.order_id = o.id
+  WHERE o.id = $1`;
+
+const MARK_RETRIEVE_DONE_SQL = `
+  UPDATE retrieve_requests
+  SET status = 'DONE', outcome = $2, source_version = $3, note = $4, updated_at = $5::timestamptz
+  WHERE id = $1`;
+
+/**
+ * OTA-031: version-guarded retrieve apply. The `retrieve_version < $8`
+ * clause IS the guard — it makes the update atomic: rowCount 0 means a
+ * newer sync already landed between the read and this update (a
+ * concurrent retrieve), so the caller treats it as stale instead of
+ * overwriting. COALESCE keeps an already-recorded hold code / PNR /
+ * confirmed total stable when a retrieve only confirms the current state.
+ */
+const APPLY_RETRIEVED_SQL = `
+  UPDATE orders
+  SET status = $2,
+      hold_code = COALESCE(hold_code, $3),
+      hold_until = COALESCE(hold_until, $4::timestamptz),
+      pnr = COALESCE(pnr, $5),
+      booked_total_price_vnd = COALESCE(booked_total_price_vnd, $6),
+      price_delta_vnd = COALESCE(price_delta_vnd, $7),
+      retrieve_version = $8,
+      last_retrieved_at = $9::timestamptz,
+      updated_at = $9::timestamptz
+  WHERE id = $1 AND retrieve_version < $8`;
+
+/** OTA-031: rejection apply — same version guard, plus never downgrade
+ *  an order that is already HELD (a hold that exists must not be erased
+ *  by a late rejection). */
+const APPLY_RETRIEVED_REJECTED_SQL = `
+  UPDATE orders
+  SET status = 'REJECTED',
+      retrieve_version = $2,
+      last_retrieved_at = $3::timestamptz,
+      updated_at = $3::timestamptz
+  WHERE id = $1 AND status <> 'HELD' AND retrieve_version < $2`;
+
+/**
+ * OTA-031: mark the hold command DONE once retrieve has confirmed its
+ * outcome, so the reconcile branch never re-processes it. updated_at is
+ * deliberately NOT touched here: the command's updated_at is the
+ * provider-side version clock for this booking (see retrieveBooking) —
+ * moving it would make every later retrieve look "newer" and the stale
+ * guard could never fire.
+ */
+const MARK_COMMAND_DONE_KEEP_VERSION_SQL = `
+  UPDATE hold_commands SET status = 'DONE' WHERE id = $1`;
+
+interface RetrieveRequestRow {
+  id: string;
+  order_id: string;
+  session_id: string;
+  status: string;
+  outcome: string | null;
+  source_version: number | null;
+  note: string;
+  created_at: Date;
+  updated_at: Date;
+}
+
+interface RetrieveOrderRow {
+  id: string;
+  status: string;
+  scenario: string | null;
+  /**
+   * pg returns BIGINT columns as strings — the caller coerces these
+   * with Number() before any comparison or arithmetic (a string
+   * retrieve_version would make `sourceVersion === storedVersion`
+   * false even when equal, mislabelling an already-current sync).
+   */
+  total_price_vnd: number | string;
+  service_fee_vnd: number | string;
+  retrieve_version: number | string;
+  command_id: string | null;
+  client_ref: string | null;
+  command_status: string | null;
+  command_updated_at: Date | string | null;
+}
+
+/**
+ * OTA-031 (TC-25): resolve at most one pending retrieve request. Runs
+ * inside processOnce's transaction — it never commits; the caller does.
+ * Returns null when there is no pending request.
+ *
+ * Order of checks (each writes its outcome to the request row):
+ *   no order / no hold command / DRAFT|PENDING → NOT_READY, no change
+ *   sourceVersion <= stored retrieve_version → STALE + RETRIEVE_STALE
+ *   provider REJECTED + stored HELD → STALE (CONFLICT_HELD), no change
+ *   otherwise → apply the provider state (guarded UPDATE), event
+ *     RETRIEVE_APPLIED, reconciliation row only when the status actually
+ *     changed, hold command DONE (version clock untouched).
+ */
+async function processRetrieve(client: DbClient, now: Date): Promise<ProcessOutcome | null> {
+  const claimed = await client.query<RetrieveRequestRow>(CLAIM_RETRIEVE_SQL);
+  if (claimed.rows.length === 0) return null;
+  const req = claimed.rows[0];
+  const done = async (
+    outcome: "APPLIED" | "STALE" | "NOT_READY",
+    sourceVersion: number | null,
+    note: string,
+  ): Promise<void> => {
+    await client.query(MARK_RETRIEVE_DONE_SQL, [req.id, outcome, sourceVersion, note, now]);
+  };
+  const stale = async (
+    sourceVersion: number,
+    storedVersion: number,
+    reason: string,
+    note: string,
+  ): Promise<{ action: "retrieve-stale"; retrieveId: string; orderId: string; scenario: string | null }> => {
+    await client.query(INSERT_EVENT_SQL, [
+      req.order_id,
+      "RETRIEVE_STALE",
+      JSON.stringify({ retrieveId: req.id, sourceVersion, storedVersion, reason }),
+    ]);
+    await done("STALE", sourceVersion, note);
+    return { action: "retrieve-stale", retrieveId: req.id, orderId: req.order_id, scenario: null };
+  };
+
+  const loaded = await client.query<RetrieveOrderRow>(SELECT_RETRIEVE_ORDER_SQL, [req.order_id]);
+  const order = loaded.rows[0];
+  if (!order) {
+    await done("NOT_READY", null, "Đơn không còn tồn tại.");
+    return { action: "retrieve-skipped", retrieveId: req.id, orderId: req.order_id, scenario: null };
+  }
+  // No provider outcome to read yet: the hold command has not produced
+  // one (DRAFT / PENDING, or book never reached the worker). Close the
+  // request instead of queueing forever — the customer retries after
+  // the hold resolves.
+  if (!order.command_id || !order.client_ref || order.status === "DRAFT" || order.status === "PENDING") {
+    await done("NOT_READY", null, "Chưa có kết quả giữ chỗ để đọc lại.");
+    return { action: "retrieve-skipped", retrieveId: req.id, orderId: req.order_id, scenario: order.scenario };
+  }
+  // Provider-side version of this booking: the hold command's updated_at
+  // is the last time the provider state changed (claim/outcome). A real
+  // adapter returns the booking's updatedAt instead. Coerce the BIGINT
+  // columns: pg returns them as strings, and a string storedVersion
+  // would break the === comparison below (see RetrieveOrderRow).
+  const storedVersion = Number(order.retrieve_version);
+  const totalPriceVnd = Number(order.total_price_vnd);
+  const serviceFeeVnd = Number(order.service_fee_vnd);
+  const sourceVersion = order.command_updated_at
+    ? new Date(order.command_updated_at).getTime()
+    : 0;
+  if (sourceVersion <= storedVersion) {
+    const reason = sourceVersion === storedVersion ? "ALREADY_CURRENT" : "STALE";
+    const outcome = await stale(
+      sourceVersion,
+      storedVersion,
+      reason,
+      reason === "ALREADY_CURRENT"
+        ? "Đã đồng bộ ở phiên bản này."
+        : "Sự kiện cũ hơn phiên bản đã lưu — bỏ qua.",
+    );
+    return { ...outcome, scenario: order.scenario };
+  }
+  const provider = retrieveBooking(
+    order.client_ref,
+    order.scenario,
+    totalPriceVnd,
+    serviceFeeVnd,
+    sourceVersion,
+  );
+  if (provider.status === "REJECTED" && order.status === "HELD") {
+    // A hold that exists must never be erased by a late rejection —
+    // same guard as the worker's own rejection path (OTA-030).
+    const outcome = await stale(
+      sourceVersion,
+      storedVersion,
+      "CONFLICT_HELD",
+      "Hãng trả từ chối sau khi đơn đã giữ — giữ nguyên HELD.",
+    );
+    return { ...outcome, scenario: order.scenario };
+  }
+  const statusChanged = provider.status !== order.status;
+  if (provider.status === "HELD") {
+    const applied = await client.query(APPLY_RETRIEVED_SQL, [
+      order.id,
+      "HELD",
+      holdCodeFor(order.client_ref),
+      new Date(now.getTime() + HOLD_DURATION_MS),
+      provider.pnr,
+      provider.confirmedTotalVnd,
+      provider.priceDeltaVnd,
+      sourceVersion,
+      now,
+    ]);
+    if (applied.rowCount !== 1) {
+      // Lost the race: a newer sync landed between the read and the
+      // guarded update — treat exactly like a stale event.
+      const outcome = await stale(
+        sourceVersion,
+        storedVersion,
+        "RACE",
+        "Đã có đồng bộ mới hơn ghi trước — bỏ qua.",
+      );
+      return { ...outcome, scenario: order.scenario };
+    }
+    await client.query(MARK_COMMAND_DONE_KEEP_VERSION_SQL, [order.command_id]);
+    await client.query(INSERT_EVENT_SQL, [
+      order.id,
+      "RETRIEVE_APPLIED",
+      JSON.stringify({
+        retrieveId: req.id,
+        sourceVersion,
+        previousStatus: order.status,
+        status: "HELD",
+      }),
+    ]);
+    if (statusChanged) {
+      await client.query(INSERT_RECONCILIATION_SQL, [
+        order.id,
+        order.command_id,
+        "RECONCILED",
+        referenceHash(provider.pnr ?? order.client_ref),
+        provider.priceDeltaVnd,
+        "Đọc lại từ hãng: hãng đã giữ chỗ.",
+      ]);
+    }
+    await done(
+      "APPLIED",
+      sourceVersion,
+      statusChanged ? "Đọc lại từ hãng: đơn đã giữ chỗ." : "Đã đồng bộ, trạng thái không đổi.",
+    );
+    return { action: "retrieved", retrieveId: req.id, orderId: req.order_id, scenario: order.scenario };
+  }
+  // Provider REJECTED and the stored order is not HELD.
+  const applied = await client.query(APPLY_RETRIEVED_REJECTED_SQL, [order.id, sourceVersion, now]);
+  if (applied.rowCount !== 1) {
+    const outcome = await stale(
+      sourceVersion,
+      storedVersion,
+      "RACE",
+      "Đã có đồng bộ mới hơn ghi trước — bỏ qua.",
+    );
+    return { ...outcome, scenario: order.scenario };
+  }
+  await client.query(MARK_COMMAND_DONE_KEEP_VERSION_SQL, [order.command_id]);
+  await client.query(INSERT_EVENT_SQL, [
+    order.id,
+    "RETRIEVE_APPLIED",
+    JSON.stringify({
+      retrieveId: req.id,
+      sourceVersion,
+      previousStatus: order.status,
+      status: "REJECTED",
+    }),
+  ]);
+  if (statusChanged) {
+    await client.query(INSERT_RECONCILIATION_SQL, [
+      order.id,
+      order.command_id,
+      "REJECTED",
+      referenceHash(order.client_ref),
+      null,
+      provider.reason ?? "PROVIDER_REJECTED",
+    ]);
+  }
+  await done(
+    "APPLIED",
+    sourceVersion,
+    statusChanged ? "Đọc lại từ hãng: hãng đã từ chối giữ chỗ." : "Đã đồng bộ, trạng thái không đổi.",
+  );
+  return { action: "retrieved", retrieveId: req.id, orderId: req.order_id, scenario: order.scenario };
+}
 
 /**
  * Process at most one unit of work: first a due reconcile (UNKNOWN past the
@@ -368,6 +729,16 @@ export async function processOnce(db: Db, now: Date = new Date()): Promise<Proce
         scenario: cmd.scenario,
         attempts: cmd.attempts,
       };
+    }
+
+    // OTA-031 (TC-25): a pending re-read request outranks new hold
+    // work — the customer (or support) explicitly asked for the current
+    // provider state. The reconcile branch above already ran first, so
+    // a due UNKNOWN is reconciled by the normal path before retrieve.
+    const retrieved = await processRetrieve(client, now);
+    if (retrieved) {
+      await client.query("COMMIT");
+      return retrieved;
     }
 
     const claimed = await client.query<HoldCommandRow>(CLAIM_PENDING_SQL);

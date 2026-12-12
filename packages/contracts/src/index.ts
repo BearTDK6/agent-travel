@@ -218,6 +218,17 @@ export interface Order {
   offer: FlightOffer;
   scenario: Scenario;
   createdAt: string;
+  /**
+   * OTA-031 (TC-25): version of the provider state last applied to this
+   * order (0 = never synced from the source) + wall time of that sync
+   * (null = never synced). Stored data vs source sync: lastRetrievedAt
+   * null means what you see is only what we stored at book time;
+   * non-null means a retrieve confirmed it against the provider at
+   * that time. A newer retrieve never lets an older provider event
+   * overwrite the order (see docs/retrieve.md).
+   */
+  retrieveVersion: number;
+  lastRetrievedAt: string | null;
   nextStep: string;
   actions: string[];
 }
@@ -239,4 +250,18 @@ export interface ReconciliationEntry {
   priceDeltaVnd: number | null;
   checkedAt: string;
   note: string;
+}
+
+/**
+ * OTA-031 (TC-25): the answer to POST /api/v1/orders/:orderId/retrieve.
+ * The re-read is asynchronous — the worker applies the provider state —
+ * so this only confirms the request was queued (or an identical one was
+ * already pending). Poll GET /orders/:orderId: retrieveVersion /
+ * lastRetrievedAt move only when a newer provider state is applied.
+ */
+export interface RetrieveResponse {
+  retrieveId: string;
+  orderId: string;
+  /** "PENDING" while the worker has not picked the request up. */
+  status: "PENDING";
 }

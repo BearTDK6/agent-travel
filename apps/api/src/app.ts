@@ -141,6 +141,10 @@ function orderView(o: OrderRecord): Order {
     pnr: o.pnr,
     bookedTotalPriceVnd: o.bookedTotalPriceVnd,
     priceDeltaVnd: o.priceDeltaVnd,
+    // OTA-031: versioned sync state — 0 / null means never synced from
+    // the provider, so what you see is only what we stored at book time.
+    retrieveVersion: o.retrieveVersion,
+    lastRetrievedAt: o.lastRetrievedAt,
     passengers: o.passengers,
     contact: o.contact,
     offer: o.offer,
@@ -547,6 +551,29 @@ export function createApp(
     if (!order) throw errNotFound("Đơn hàng");
     const entries = await store.listReconciliation(orderId, sessionId);
     res.json({ orderId, entries });
+  }));
+
+  // OTA-031 (TC-25): queue a re-read of the order from the provider.
+  // The API only queues — the worker applies the provider state (the
+  // API never calls the provider itself, see docs/retrieve.md). The
+  // re-read is asynchronous: poll GET /orders/:id, whose retrieveVersion
+  // / lastRetrievedAt move only when a NEWER provider state is applied;
+  // an older or already-applied state is skipped, never overwriting.
+  // DRAFT has no provider booking to read back (409 NOT_BOOKED).
+  app.post("/api/v1/orders/:orderId/retrieve", wrap(async (req, res) => {
+    const sessionId = sessionIdOf(req, res);
+    const orderId = String(req.params.orderId);
+    const order = await store.getOrder(orderId, sessionId);
+    if (!order) throw errNotFound("Đơn hàng");
+    if (order.status === "DRAFT") {
+      return fail(
+        res, 409, "NOT_BOOKED",
+        "Đơn chưa gửi giữ chỗ nên chưa có mã hãng để đọc lại.",
+        "BOOK_ORDER", false,
+      );
+    }
+    const request = await store.requestRetrieve(orderId, sessionId);
+    res.status(202).json({ retrieveId: request.retrieveId, orderId, status: request.status });
   }));
 
   app.use((_req, res) => fail(res, 404, "NOT_FOUND", "Đường dẫn không tồn tại."));

@@ -103,6 +103,36 @@ CREATE TABLE IF NOT EXISTS reconciliation_log (
   checked_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS reconciliation_log_order_idx ON reconciliation_log(order_id, id);
+-- OTA-031 (TC-25): retrieve requests — the outbox for re-reading an
+-- order from the provider (see docs/retrieve.md). The API only queues;
+-- the worker applies the provider state, so the API never calls the
+-- provider itself. One PENDING request per order (partial unique index)
+-- so a double-tap on "read again" cannot queue two syncs. outcome is
+-- APPLIED (a newer provider state was stored), STALE (already current
+-- or older than what is stored — nothing overwritten) or NOT_READY
+-- (no provider outcome to read yet: DRAFT/PENDING). Rows are never
+-- deleted; they are the audit trail of every re-read.
+CREATE TABLE IF NOT EXISTS retrieve_requests (
+  id UUID PRIMARY KEY,
+  order_id UUID NOT NULL REFERENCES orders(id),
+  session_id TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'PENDING',
+  outcome TEXT,
+  source_version BIGINT,
+  note TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS retrieve_requests_one_pending_idx
+  ON retrieve_requests(order_id) WHERE status = 'PENDING';
+-- OTA-031: versioned sync state on the order itself. retrieve_version
+-- is the provider-side version of the last applied sync (0 = never
+-- synced); last_retrieved_at is the wall time of that sync (NULL =
+-- never synced). A retrieve applies only when its sourceVersion is
+-- strictly greater — an older provider event can never overwrite the
+-- order, whatever order the events arrive in.
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS retrieve_version BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS last_retrieved_at TIMESTAMPTZ;
 CREATE TABLE IF NOT EXISTS order_passengers (
   id SERIAL PRIMARY KEY,
   order_id UUID NOT NULL REFERENCES orders(id) ON DELETE CASCADE,

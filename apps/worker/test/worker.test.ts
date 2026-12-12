@@ -8,6 +8,7 @@ import {
   pnrFor,
   processOnce,
   referenceHash,
+  retrieveBooking,
   type Db,
   type DbClient,
   type QueryResult,
@@ -27,6 +28,9 @@ interface FakeCommand {
 interface FakeOrder {
   id: string;
   status: string;
+  /** OTA-031: the booking's scenario lives on the order (the real SQL
+   *  reads o.scenario, not the hold command's copy). */
+  scenario: string | null;
   hold_code: string | null;
   hold_until: Date | null;
   total_price_vnd: number;
@@ -34,6 +38,22 @@ interface FakeOrder {
   pnr: string | null;
   booked_total_price_vnd: number | null;
   price_delta_vnd: number | null;
+  /** OTA-031: provider-side version of the last applied retrieve. */
+  retrieve_version: number;
+  last_retrieved_at: Date | null;
+  updated_at: Date;
+}
+
+/** OTA-031: mirror of the retrieve_requests table. */
+interface FakeRetrieve {
+  id: string;
+  order_id: string;
+  session_id: string;
+  status: string;
+  outcome: string | null;
+  source_version: number | null;
+  note: string;
+  created_at: Date;
   updated_at: Date;
 }
 
@@ -65,6 +85,8 @@ class FakeDb implements Db {
   events: FakeEvent[] = [];
   /** OTA-030: mirror of the reconciliation_log table. */
   reconciliation: FakeRecon[] = [];
+  /** OTA-031: mirror of the retrieve_requests table. */
+  retrieves: FakeRetrieve[] = [];
   queries: string[] = [];
   failOn: string | null = null;
   private snapshot: {
@@ -72,6 +94,7 @@ class FakeDb implements Db {
     orders: FakeOrder[];
     events: FakeEvent[];
     reconciliation: FakeRecon[];
+    retrieves: FakeRetrieve[];
   } | null = null;
 
   async connect(): Promise<DbClient> {
@@ -88,6 +111,7 @@ class FakeDb implements Db {
       orders: this.orders,
       events: this.events,
       reconciliation: this.reconciliation,
+      retrieves: this.retrieves,
     });
   }
 
@@ -111,9 +135,94 @@ class FakeDb implements Db {
         this.orders = this.snapshot.orders;
         this.events = this.snapshot.events;
         this.reconciliation = this.snapshot.reconciliation;
+        this.retrieves = this.snapshot.retrieves;
         this.snapshot = null;
       }
       return { rows: [], rowCount: 0 };
+    }
+    // OTA-031: claim the oldest PENDING retrieve request. This branch
+    // must come before the hold-commands PENDING branch below: both
+    // SELECTs contain "status = 'PENDING'".
+    if (sql.startsWith("SELECT") && sql.includes("FROM retrieve_requests")) {
+      const pending = this.retrieves
+        .filter((r) => r.status === "PENDING")
+        .sort((a, b) => a.created_at.getTime() - b.created_at.getTime());
+      return { rows: pending.slice(0, 1), rowCount: Math.min(pending.length, 1) };
+    }
+    // OTA-031: load the order + its hold command for a retrieve. Before
+    // the pricing branch: this SELECT also mentions total_price_vnd.
+    if (sql.startsWith("SELECT") && sql.includes("LEFT JOIN hold_commands")) {
+      const [orderId] = params as [string];
+      const order = this.orders.find((o) => o.id === orderId);
+      if (!order) return { rows: [], rowCount: 0 };
+      const cmd = this.commands.find((c) => c.order_id === orderId);
+      return {
+        rows: [{
+          id: order.id,
+          status: order.status,
+          scenario: order.scenario,
+          total_price_vnd: order.total_price_vnd,
+          service_fee_vnd: order.service_fee_vnd,
+          retrieve_version: order.retrieve_version,
+          command_id: cmd?.id ?? null,
+          client_ref: cmd?.client_ref ?? null,
+          command_status: cmd?.status ?? null,
+          command_updated_at: cmd?.updated_at ?? null,
+        }],
+        rowCount: 1,
+      };
+    }
+    // OTA-031: resolve a retrieve request (DONE + outcome).
+    if (sql.startsWith("UPDATE retrieve_requests")) {
+      const [id, outcome, sourceVersion, note, now] = params as [string, string, number | null, string, Date];
+      const req = this.retrieves.find((r) => r.id === id);
+      if (!req) throw new Error(`no retrieve request ${id}`);
+      req.status = "DONE";
+      req.outcome = outcome;
+      req.source_version = sourceVersion;
+      req.note = note;
+      req.updated_at = now;
+      return { rows: [], rowCount: 1 };
+    }
+    // OTA-031: version-guarded retrieve apply. The `retrieve_version <`
+    // guard is real here: rowCount 0 when a newer sync already landed.
+    if (sql.startsWith("UPDATE orders") && sql.includes("retrieve_version")) {
+      if (sql.includes("SET status = 'REJECTED'")) {
+        const [orderId, sourceVersion, now] = params as [string, number, Date];
+        const order = this.mustOrder(orderId);
+        if (order.status === "HELD" || order.retrieve_version >= sourceVersion) {
+          return { rows: [], rowCount: 0 };
+        }
+        order.status = "REJECTED";
+        order.retrieve_version = sourceVersion;
+        order.last_retrieved_at = now;
+        order.updated_at = now;
+        return { rows: [], rowCount: 1 };
+      }
+      const [orderId, status, holdCode, holdUntil, pnr, bookedTotal, priceDelta, sourceVersion, now] = params as [
+        string, string, string, Date, string, number, number, number, Date,
+      ];
+      const order = this.mustOrder(orderId);
+      if (order.retrieve_version >= sourceVersion) return { rows: [], rowCount: 0 };
+      order.status = status;
+      order.hold_code = order.hold_code ?? holdCode;
+      order.hold_until = order.hold_until ?? holdUntil;
+      order.pnr = order.pnr ?? pnr;
+      order.booked_total_price_vnd = order.booked_total_price_vnd ?? bookedTotal;
+      order.price_delta_vnd = order.price_delta_vnd ?? priceDelta;
+      order.retrieve_version = sourceVersion;
+      order.last_retrieved_at = now;
+      order.updated_at = now;
+      return { rows: [], rowCount: 1 };
+    }
+    // OTA-031: mark the hold command DONE without touching updated_at —
+    // the command's updated_at IS the provider version clock. Before
+    // the generic hold_commands branch, which would move updated_at.
+    if (sql.startsWith("UPDATE hold_commands") && sql.includes("SET status = 'DONE'") && !sql.includes("updated_at")) {
+      const [id] = params as [string];
+      const cmd = this.mustCommand(id);
+      cmd.status = "DONE";
+      return { rows: [], rowCount: 1 };
     }
     if (sql.startsWith("SELECT") && sql.includes("status = 'UNKNOWN'")) {
       const [now, reconcileMs, staleMs] = params as [Date, number, number];
@@ -246,6 +355,7 @@ function seed(
   const order: FakeOrder = {
     id: "order-1",
     status: "PENDING",
+    scenario: null,
     hold_code: null,
     hold_until: null,
     total_price_vnd: 1_500_000,
@@ -253,6 +363,8 @@ function seed(
     pnr: null,
     booked_total_price_vnd: null,
     price_delta_vnd: null,
+    retrieve_version: 0,
+    last_retrieved_at: null,
     updated_at: T0,
     ...orderOverrides,
   };
@@ -269,7 +381,29 @@ function seed(
   };
   db.orders.push(order);
   db.commands.push(cmd);
+  // OTA-031: the order and its hold command always carry the same
+  // scenario (the command's is a copy taken at book time) — keep the
+  // mirror faithful to the real SQL, which reads o.scenario.
+  if (order.scenario === null) order.scenario = cmd.scenario;
   return { cmd, order };
+}
+
+/** OTA-031: queue a retrieve request for the seeded order. */
+function seedRetrieve(db: FakeDb, overrides: Partial<FakeRetrieve> = {}): FakeRetrieve {
+  const req: FakeRetrieve = {
+    id: "ret-1",
+    order_id: "order-1",
+    session_id: "session-1",
+    status: "PENDING",
+    outcome: null,
+    source_version: null,
+    note: "",
+    created_at: T0,
+    updated_at: T0,
+    ...overrides,
+  };
+  db.retrieves.push(req);
+  return req;
 }
 
 describe("holdCodeFor", () => {
@@ -635,6 +769,214 @@ describe("processOnce", () => {
 
   it("idle when the outbox is empty", async () => {
     expect(await processOnce(new FakeDb(), T0)).toEqual({ action: "idle" });
+  });
+});
+
+describe("retrieveBooking + processRetrieve (OTA-031, TC-25)", () => {
+  it("retrieveBooking: success / price-change / lost-response all find the hold; rejected / sold-out refuse it", () => {
+    expect(retrieveBooking("client-ref-1", "success", 1_500_000, 50_000, 123)).toEqual({
+      found: true,
+      status: "HELD",
+      pnr: pnrFor("client-ref-1"),
+      confirmedTotalVnd: 1_500_000,
+      priceDeltaVnd: 0,
+      reason: null,
+      sourceVersion: 123,
+    });
+    const changed = retrieveBooking("client-ref-1", "price-change", 1_500_000, 50_000, 123);
+    expect(changed.status).toBe("HELD");
+    expect(changed.confirmedTotalVnd).toBe(1_616_000);
+    expect(changed.priceDeltaVnd).toBe(116_000);
+    // Lost-response: the hold exists — only the response was lost.
+    // Retrieve is how a lost response is found again.
+    const lost = retrieveBooking("client-ref-1", "lost-response", 1_500_000, 50_000, 123);
+    expect(lost.status).toBe("HELD");
+    expect(lost.pnr).toBe(pnrFor("client-ref-1"));
+    expect(lost.confirmedTotalVnd).toBe(1_500_000);
+    expect(retrieveBooking("client-ref-1", "rejected", 1_500_000, 50_000, 123).status).toBe("REJECTED");
+    expect(retrieveBooking("client-ref-1", "sold-out", 1_500_000, 50_000, 123).reason).toBe("SOLD_OUT");
+  });
+
+  it("HELD order: retrieve applies the newer provider version, then a repeat is already-current", async () => {
+    const db = new FakeDb();
+    const { cmd, order } = seed(
+      db,
+      { status: "DONE", updated_at: at(1_000) },
+      {
+        status: "HELD",
+        pnr: pnrFor("client-ref-1"),
+        booked_total_price_vnd: 1_500_000,
+        price_delta_vnd: 0,
+        hold_code: holdCodeFor("client-ref-1"),
+        hold_until: at(1_000 + HOLD_DURATION_MS),
+      },
+    );
+    const req = seedRetrieve(db);
+
+    expect(await processOnce(db, at(2_000))).toEqual({
+      action: "retrieved",
+      retrieveId: "ret-1",
+      orderId: "order-1",
+      scenario: "success",
+    });
+    expect(order.retrieve_version).toBe(at(1_000).getTime());
+    expect(order.last_retrieved_at?.getTime()).toBe(at(2_000).getTime());
+    expect(order.status).toBe("HELD");
+    expect(order.pnr).toBe(pnrFor("client-ref-1"));
+    expect(req.status).toBe("DONE");
+    expect(req.outcome).toBe("APPLIED");
+    expect(req.source_version).toBe(at(1_000).getTime());
+    // No status change, so no new reconciliation row — only the event.
+    expect(db.events).toEqual([
+      {
+        order_id: "order-1",
+        type: "RETRIEVE_APPLIED",
+        payload: {
+          retrieveId: "ret-1",
+          sourceVersion: at(1_000).getTime(),
+          previousStatus: "HELD",
+          status: "HELD",
+        },
+      },
+    ]);
+    expect(db.reconciliation).toEqual([]);
+    // The command's updated_at is the version clock: retrieve must not move it.
+    expect(cmd.updated_at.getTime()).toBe(at(1_000).getTime());
+    expect(cmd.status).toBe("DONE");
+
+    // A second retrieve sees the same provider version — already current.
+    seedRetrieve(db, { id: "ret-2", created_at: at(2_500) });
+    expect(await processOnce(db, at(3_000))).toEqual({
+      action: "retrieve-stale",
+      retrieveId: "ret-2",
+      orderId: "order-1",
+      scenario: "success",
+    });
+    expect(order.retrieve_version).toBe(at(1_000).getTime());
+    expect(order.last_retrieved_at?.getTime()).toBe(at(2_000).getTime());
+    expect(db.retrieves[1].outcome).toBe("STALE");
+    expect(db.events[1].type).toBe("RETRIEVE_STALE");
+    expect(db.events[1].payload.reason).toBe("ALREADY_CURRENT");
+  });
+
+  it("stale provider version (older than stored) never overwrites", async () => {
+    const db = new FakeDb();
+    const { order } = seed(
+      db,
+      { status: "DONE", updated_at: at(1_000) },
+      {
+        status: "HELD",
+        pnr: pnrFor("client-ref-1"),
+        booked_total_price_vnd: 1_500_000,
+        price_delta_vnd: 0,
+        retrieve_version: at(5_000).getTime(),
+        last_retrieved_at: at(5_000),
+      },
+    );
+    const req = seedRetrieve(db);
+
+    expect(await processOnce(db, at(6_000))).toMatchObject({ action: "retrieve-stale" });
+    expect(order.retrieve_version).toBe(at(5_000).getTime());
+    expect(order.last_retrieved_at?.getTime()).toBe(at(5_000).getTime());
+    expect(req.outcome).toBe("STALE");
+    expect(db.events[0].payload).toMatchObject({
+      reason: "STALE",
+      sourceVersion: at(1_000).getTime(),
+      storedVersion: at(5_000).getTime(),
+    });
+  });
+
+  it("UNKNOWN + lost-response: retrieve finds the hold before the reconcile window", async () => {
+    const db = new FakeDb();
+    const { cmd, order } = seed(
+      db,
+      { status: "UNKNOWN", attempts: 1, scenario: "lost-response", updated_at: at(1_000) },
+      { status: "UNKNOWN" },
+    );
+    const req = seedRetrieve(db);
+
+    // Reconcile is not due yet (5s window) — retrieve is the path that finds it.
+    expect(await processOnce(db, at(2_000))).toMatchObject({ action: "retrieved" });
+    expect(order.status).toBe("HELD");
+    expect(order.pnr).toBe(pnrFor("client-ref-1"));
+    expect(order.booked_total_price_vnd).toBe(1_500_000);
+    expect(order.price_delta_vnd).toBe(0);
+    expect(order.hold_code).toBe(holdCodeFor("client-ref-1"));
+    expect(cmd.status).toBe("DONE");
+    expect(req.outcome).toBe("APPLIED");
+    expect(db.events.map((e) => e.type)).toEqual(["RETRIEVE_APPLIED"]);
+    expect(db.reconciliation).toEqual([
+      {
+        order_id: "order-1",
+        command_id: "cmd-1",
+        outcome: "RECONCILED",
+        reference_hash: referenceHash(pnrFor("client-ref-1")),
+        price_delta_vnd: 0,
+        note: "Đọc lại từ hãng: hãng đã giữ chỗ.",
+      },
+    ]);
+  });
+
+  it("late rejection for an already-HELD order never downgrades it", async () => {
+    const db = new FakeDb();
+    const { order } = seed(
+      db,
+      { status: "DONE", scenario: "rejected", updated_at: at(1_000) },
+      {
+        status: "HELD",
+        pnr: pnrFor("client-ref-1"),
+        booked_total_price_vnd: 1_500_000,
+        price_delta_vnd: 0,
+      },
+    );
+    const req = seedRetrieve(db);
+
+    expect(await processOnce(db, at(2_000))).toMatchObject({ action: "retrieve-stale" });
+    expect(order.status).toBe("HELD");
+    expect(order.retrieve_version).toBe(0);
+    expect(req.outcome).toBe("STALE");
+    expect(db.events[0].payload).toMatchObject({ reason: "CONFLICT_HELD" });
+    expect(db.reconciliation).toEqual([]);
+  });
+
+  it("PENDING order: nothing to read yet -> NOT_READY, no event, no state change", async () => {
+    const db = new FakeDb();
+    seed(db);
+    const req = seedRetrieve(db);
+
+    expect(await processOnce(db, T0)).toMatchObject({ action: "retrieve-skipped" });
+    expect(req.status).toBe("DONE");
+    expect(req.outcome).toBe("NOT_READY");
+    expect(db.events).toEqual([]);
+    expect(db.orders[0].status).toBe("PENDING");
+    // The hold command is untouched: the next tick still processes it.
+    expect(db.commands[0].status).toBe("PENDING");
+  });
+
+  it("event insert failure rolls back the whole retrieve apply", async () => {
+    const db = new FakeDb();
+    seed(
+      db,
+      { status: "DONE", updated_at: at(1_000) },
+      {
+        status: "HELD",
+        pnr: pnrFor("client-ref-1"),
+        booked_total_price_vnd: 1_500_000,
+        price_delta_vnd: 0,
+      },
+    );
+    seedRetrieve(db);
+    db.failOn = "INSERT INTO order_events";
+
+    await expect(processOnce(db, at(2_000))).rejects.toThrow("simulated DB failure");
+    expect(db.retrieves[0].status).toBe("PENDING");
+    expect(db.orders[0].retrieve_version).toBe(0);
+    expect(db.orders[0].last_retrieved_at).toBeNull();
+    expect(db.events).toEqual([]);
+
+    db.failOn = null;
+    expect(await processOnce(db, at(3_000))).toMatchObject({ action: "retrieved" });
+    expect(db.orders[0].retrieve_version).toBe(at(1_000).getTime());
   });
 });
 

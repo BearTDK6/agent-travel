@@ -8,6 +8,7 @@
  * keeps plaintext; never point production traffic at it.
  */
 import { DEFAULT_SYSTEM_CONFIG } from "@ota/contracts";
+import { randomUUID } from "node:crypto";
 import type {
   FareConditions,
   FlightOffer,
@@ -125,6 +126,14 @@ export interface OrderRecord {
    * later price/terms change cannot rewrite history.
    */
   priceSnapshot: OrderPriceSnapshot;
+  /**
+   * OTA-031 (TC-25): versioned sync state. retrieveVersion is the
+   * provider-side version of the last applied retrieve (0 = never
+   * synced); lastRetrievedAt is the wall time of that sync (null =
+   * never synced). Stored data vs source sync is exactly this pair.
+   */
+  retrieveVersion: number;
+  lastRetrievedAt: string | null;
 }
 
 /**
@@ -185,7 +194,13 @@ export type OrderEventType =
   | "BOOK_HELD"
   | "BOOK_UNKNOWN"
   | "BOOK_RECONCILED"
-  | "BOOK_REJECTED";
+  | "BOOK_REJECTED"
+  /** OTA-031 (TC-25): a retrieve applied a newer provider state. */
+  | "RETRIEVE_APPLIED"
+  /** OTA-031 (TC-25): a retrieve was skipped — already current, older
+   *  than the stored version, or a late rejection for an already-HELD
+   *  order. Nothing was overwritten; see the event payload for why. */
+  | "RETRIEVE_STALE";
 export interface OrderEvent {
   seq: number;
   orderId: string;
@@ -211,6 +226,27 @@ export interface ReconciliationEntry {
   note: string;
 }
 
+/**
+ * OTA-031 (TC-25): one re-read request. The API queues it (status
+ * PENDING); the worker resolves it to DONE with an outcome — APPLIED
+ * (a newer provider state was stored), STALE (already current or older
+ * than what is stored) or NOT_READY (no provider outcome to read yet).
+ * sourceVersion is the provider-side version the worker saw (null
+ * until resolved). One PENDING request per order, enforced by the
+ * partial unique index (PgStore) / the in-memory check below.
+ */
+export type RetrieveOutcome = "APPLIED" | "STALE" | "NOT_READY";
+export interface RetrieveRequest {
+  retrieveId: string;
+  orderId: string;
+  sessionId: string;
+  status: "PENDING" | "DONE";
+  outcome: RetrieveOutcome | null;
+  sourceVersion: number | null;
+  note: string;
+  createdAt: string;
+}
+
 export interface Store {
   getSystemConfig(): Promise<SystemConfig>;
   createSearch(rec: SearchRecord): Promise<void>;
@@ -230,6 +266,12 @@ export interface Store {
    *  (same rule as getOrder). The in-memory store has no worker, so
    *  it always returns [] — the log only exists where the worker runs. */
   listReconciliation(orderId: string, sessionId: string): Promise<ReconciliationEntry[]>;
+  /** OTA-031 (TC-25): queue a re-read of the order from the provider.
+   *  Idempotent per order: when a PENDING request already exists for
+   *  this order, it is returned instead of queueing a second one. The
+   *  caller must already have checked ownership + that the order is
+   *  booked (DRAFT has no provider booking to read). */
+  requestRetrieve(orderId: string, sessionId: string): Promise<RetrieveRequest>;
   close(): Promise<void>;
 }
 
@@ -267,6 +309,10 @@ export class InMemoryStore implements Store {
   /** OTA-029: mirror of the order_events table (same write rules). */
   private events: OrderEvent[] = [];
   private nextSeq = 1;
+  /** OTA-031: mirror of the retrieve_requests table. The worker never
+   *  runs against this store, so requests stay PENDING here — the API
+   *  tests only check queueing + idempotency, not the worker apply. */
+  private retrieveRequests: RetrieveRequest[] = [];
 
   private recordEvent(orderId: string, type: OrderEventType, payload: Record<string, unknown>): void {
     this.events.push({ seq: this.nextSeq++, orderId, type, payload, createdAt: new Date().toISOString() });
@@ -340,6 +386,9 @@ export class InMemoryStore implements Store {
       // OTA-028: deep copy — later mutation of the caller's snapshot
       // (or of the quote) must never rewrite the stored acceptance.
       priceSnapshot: structuredClone(input.priceSnapshot),
+      // OTA-031: never synced from the provider yet.
+      retrieveVersion: 0,
+      lastRetrievedAt: null,
     };
     this.orders.set(order.orderId, order);
     this.idempotency.set(idemKey, { hash: input.payloadHash, resourceId: order.orderId });
@@ -366,6 +415,27 @@ export class InMemoryStore implements Store {
     // OTA-030: the in-memory store has no worker, so no reconciliation
     // rows are ever written here; Postgres is where the log lives.
     return [];
+  }
+  async requestRetrieve(orderId: string, sessionId: string): Promise<RetrieveRequest> {
+    // OTA-031: one PENDING request per order — a second call while one
+    // is pending returns the existing request instead of queueing a
+    // duplicate (same rule as the partial unique index in PgStore).
+    const existing = this.retrieveRequests.find(
+      (r) => r.orderId === orderId && r.sessionId === sessionId && r.status === "PENDING",
+    );
+    if (existing) return existing;
+    const request: RetrieveRequest = {
+      retrieveId: randomUUID(),
+      orderId,
+      sessionId,
+      status: "PENDING",
+      outcome: null,
+      sourceVersion: null,
+      note: "",
+      createdAt: new Date().toISOString(),
+    };
+    this.retrieveRequests.push(request);
+    return request;
   }
   async bookOrder(input: BookOrderInput): Promise<OrderRecord> {
     const order = await this.getOrder(input.orderId, input.sessionId);
@@ -565,6 +635,10 @@ export class PgStore implements Store {
       scenario: r.scenario as Scenario,
       createdAt: iso(r.created_at) as string,
       priceSnapshot: snapshotFromRow(r, offer),
+      // OTA-031: rows written before OTA-031 have 0 / NULL here —
+      // never synced from the provider.
+      retrieveVersion: Number(r.retrieve_version ?? 0),
+      lastRetrievedAt: iso(r.last_retrieved_at),
     };
   }
 
@@ -604,6 +678,40 @@ export class PgStore implements Store {
       checkedAt: iso(r.checked_at) as string,
       note: String(r.note ?? ""),
     }));
+  }
+
+  async requestRetrieve(orderId: string, sessionId: string): Promise<RetrieveRequest> {
+    // OTA-031: the partial unique index makes the insert a no-op when a
+    // PENDING request already exists for this order; the existing row is
+    // then returned, so a double-tap queues nothing twice.
+    const inserted = await this.pool.query(
+      `INSERT INTO retrieve_requests (id, order_id, session_id, status)
+       VALUES ($1,$2,$3,'PENDING')
+       ON CONFLICT (order_id) WHERE status = 'PENDING' DO NOTHING
+       RETURNING id, order_id, session_id, status, outcome, source_version, note, created_at`,
+      [randomUUID(), orderId, sessionId],
+    );
+    const row = inserted.rows[0] ??
+      (await this.pool.query(
+        `SELECT id, order_id, session_id, status, outcome, source_version, note, created_at
+         FROM retrieve_requests WHERE order_id = $1 AND session_id = $2 AND status = 'PENDING'
+         ORDER BY created_at ASC LIMIT 1`,
+        [orderId, sessionId],
+      )).rows[0];
+    if (!row) throw new Error("retrieve request vanished after insert");
+    const r = row as Row;
+    return {
+      retrieveId: String(r.id),
+      orderId: String(r.order_id),
+      sessionId: String(r.session_id),
+      status: r.status as RetrieveRequest["status"],
+      outcome: (r.outcome as RetrieveOutcome | null) ?? null,
+      sourceVersion: r.source_version === null || r.source_version === undefined
+        ? null
+        : Number(r.source_version),
+      note: String(r.note ?? ""),
+      createdAt: iso(r.created_at) as string,
+    };
   }
 
   async createOrder(input: CreateOrderInput): Promise<OrderRecord> {
