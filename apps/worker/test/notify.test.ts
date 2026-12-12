@@ -454,4 +454,40 @@ describe("TICKET_ISSUED itinerary delivery (OTA-057, TC-38)", () => {
     expect(update?.params?.[2]).toBe(1); // attempts
     expect(calls.some((c) => /UPDATE orders/.test(c.text))).toBe(false);
   });
+
+  it("email exhaustion (OTA-062): FAILED + destination cleared, ticketed order untouched, no re-issue path", async () => {
+    const failing: NotificationSender = {
+      send: async () => {
+        throw new Error("provider down");
+      },
+    };
+    const { db, calls } = mockDb((text) => {
+      if (text.includes("FROM notification_outbox")) {
+        return {
+          rows: [ticketRow({ attempts: MAX_SEND_ATTEMPTS - 1 })],
+          rowCount: 1,
+        };
+      }
+      if (text.includes('"SystemConfig"')) return { rows: [], rowCount: 0 };
+      return { rows: [], rowCount: 1 };
+    });
+    const outcome = await processNotificationOnce(
+      db, failing, new Date(), linkEnv);
+    expect(outcome).toMatchObject({ action: "failed", kind: "TICKET_ISSUED" });
+    const update = calls.find(
+      (c) => c.text.includes("UPDATE notification_outbox") &&
+        c.params?.[1] === "FAILED");
+    expect(update).toBeDefined();
+    expect(update?.params?.[2]).toBe(MAX_SEND_ATTEMPTS);
+    expect(update?.text).toContain(
+      "destination_encrypted = CASE WHEN $2 = 'FAILED' THEN ''");
+    // The ticket itself is not the email: exhaustion never writes
+    // the order, so nothing here can un-ticket or re-issue it.
+    expect(calls.some((c) => /UPDATE orders/.test(c.text))).toBe(false);
+    // (The outbox SELECT joins ticketing_attempts read-only to
+    // check the current version; no write may touch either table.)
+    expect(calls.some((c) =>
+      /(UPDATE|INSERT INTO|DELETE FROM)\s+(ticketing_attempts|ticket_documents)/
+        .test(c.text))).toBe(false);
+  });
 });
