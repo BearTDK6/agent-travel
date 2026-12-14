@@ -92,9 +92,13 @@ describe("order view legs (OTA-043)", () => {
     expect(order.priceMismatch).toBe(false);
     expect(order.legs).toEqual([{
       direction: "outbound", status: "PENDING", pnr: null, passengerCount: 1,
+      holdCode: null,
+      totalPriceVnd: order.totalPriceVnd - order.serviceFeeVnd,
+      holdUntil: null, payBy: null,
       departureAt: order.offer.departureAt, previousDepartureAt: null,
       scheduleChanged: false, reason: null,
     }]);
+    expect(order.retrieveComparison).toBeNull();
   });
 
   it("PARTIAL order: legs shown, paymentBlocked, payBy null (no holdUntil fallback)", async () => {

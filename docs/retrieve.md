@@ -50,6 +50,13 @@ phía hãng" với `confirmHold()`):
 | `lost-response` | **HELD** — giữ chỗ tồn tại, chỉ phản hồi bị mất | Retrieve chính là cách tìm lại giữ chỗ sau khi mất phản hồi |
 | `sold-out` | REJECTED, lý do `SOLD_OUT` | Hãng từ chối |
 | `rejected` | REJECTED, lý do `PROVIDER_REJECTED` | Hãng từ chối |
+| `partial-return-failed` / `partial-return-unknown` | PARTIAL (outbound HELD, return REJECTED/UNKNOWN), khóa thanh toán | OTA-RT-01, xem `docs/round-trip.md` |
+
+OTA-RT-01 (#160): đơn khứ hồi retrieve ra cả hai leg (PNR/holdCode/
+tiền riêng từng chiều) và `Order.retrieveComparison` đối chiếu
+khách/chặng/tiền sau khi retrieve đã áp dụng (`matched` chỉ khi mọi
+leg HELD và tổng hãng xác nhận bằng tổng đơn). Đây là đối chiếu fake
+phía sản phẩm; UAT Retrieve khứ hồi thật vẫn mở ở #98.
 
 ## 3. Trạng thái theo phiên bản — dữ liệu lưu vs đồng bộ nguồn
 

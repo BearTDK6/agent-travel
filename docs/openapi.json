@@ -1131,6 +1131,7 @@
           "sold-out",
           "rejected",
           "partial-return-failed",
+          "partial-return-unknown",
           "schedule-changed"
         ],
         "description": "Kịch bản nhà cung cấp giả cho demo/diễn tập. Mặc định success; client thật không gửi."
@@ -1222,6 +1223,37 @@
         ],
         "additionalProperties": false
       },
+      "DirectionPrice": {
+        "type": "object",
+        "description": "OTA-RT-01: tiền vé thuần một chiều (chưa gồm phí dịch vụ). totalPriceVnd = tổng priceBreakdown của chiều.",
+        "properties": {
+          "direction": {
+            "type": "string",
+            "enum": [
+              "outbound",
+              "return"
+            ],
+            "description": "Chiều đi / chiều về."
+          },
+          "totalPriceVnd": {
+            "type": "integer",
+            "description": "Tiền vé thuần của chiều (VND)."
+          },
+          "priceBreakdown": {
+            "type": "array",
+            "description": "Chi tiết giá theo loại khách của chiều này.",
+            "items": {
+              "$ref": "#/components/schemas/PriceBreakdownLine"
+            }
+          }
+        },
+        "required": [
+          "direction",
+          "totalPriceVnd",
+          "priceBreakdown"
+        ],
+        "additionalProperties": false
+      },
       "FarePackage": {
         "type": "object",
         "properties": {
@@ -1263,7 +1295,7 @@
           },
           "totalPriceVnd": {
             "type": "integer",
-            "description": "Tổng khách trả cho gói (VND) = tổng các dòng priceBreakdown + serviceFeeVnd."
+            "description": "Tổng khách trả cho gói (VND) = tổng directionPrices (tiền vé thuần các chiều) + serviceFeeVnd (phí một lần). priceBreakdown là gộp theo loại khách cả hai chiều."
           },
           "serviceFeeVnd": {
             "type": "integer",
@@ -1274,6 +1306,13 @@
             "description": "Chi tiết giá theo loại khách.",
             "items": {
               "$ref": "#/components/schemas/PriceBreakdownLine"
+            }
+          },
+          "directionPrices": {
+            "type": "array",
+            "description": "OTA-RT-01: tiền vé thuần từng chiều (OW 1 phần tử outbound, RT outbound+return). totalPriceVnd = tổng directionPrices + serviceFeeVnd; phí dịch vụ tính một lần/khách/đơn, không nhân theo chiều.",
+            "items": {
+              "$ref": "#/components/schemas/DirectionPrice"
             }
           },
           "conditions": {
@@ -1353,6 +1392,68 @@
         ],
         "additionalProperties": false
       },
+      "OfferLeg": {
+        "type": "object",
+        "description": "OTA-RT-01: một chiều của chuyến; OW có 1 leg outbound, RT có outbound + return. Trường cấp offer là leg outbound.",
+        "properties": {
+          "direction": {
+            "type": "string",
+            "enum": [
+              "outbound",
+              "return"
+            ]
+          },
+          "airlineCode": {
+            "type": "string"
+          },
+          "airlineName": {
+            "type": "string"
+          },
+          "flightNumber": {
+            "type": "string"
+          },
+          "origin": {
+            "type": "string"
+          },
+          "destination": {
+            "type": "string"
+          },
+          "departureAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "arrivalAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "durationMinutes": {
+            "type": "integer"
+          },
+          "stops": {
+            "type": "integer"
+          },
+          "segments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FlightSegment"
+            }
+          }
+        },
+        "required": [
+          "direction",
+          "airlineCode",
+          "airlineName",
+          "flightNumber",
+          "origin",
+          "destination",
+          "departureAt",
+          "arrivalAt",
+          "durationMinutes",
+          "stops",
+          "segments"
+        ],
+        "additionalProperties": false
+      },
       "FlightOffer": {
         "type": "object",
         "properties": {
@@ -1368,10 +1469,9 @@
             "type": "string",
             "enum": [
               "OW",
-              "RT",
-              "MC"
+              "RT"
             ],
-            "description": "Một chiều / khứ hồi / nhiều chặng. Demo S0 chỉ OW."
+            "description": "Một chiều / khứ hồi (OTA-RT-01; MC bị từ chối 400 khi tìm)."
           },
           "direction": {
             "type": "string",
@@ -1424,9 +1524,16 @@
           },
           "segments": {
             "type": "array",
-            "description": "Các chặng theo thứ tự bay; bay thẳng có đúng một chặng.",
+            "description": "Các chặng của chiều đi (outbound) theo thứ tự bay; bay thẳng có đúng một chặng.",
             "items": {
               "$ref": "#/components/schemas/FlightSegment"
+            }
+          },
+          "legs": {
+            "type": "array",
+            "description": "OTA-RT-01: luôn có — OW 1 leg outbound, RT outbound + return.",
+            "items": {
+              "$ref": "#/components/schemas/OfferLeg"
             }
           },
           "farePackages": {
@@ -1457,6 +1564,7 @@
           "durationMinutes",
           "stops",
           "segments",
+          "legs",
           "farePackages"
         ],
         "additionalProperties": false
@@ -1479,6 +1587,19 @@
             "description": "Ngày bay YYYY-MM-DD, không ở quá khứ theo giờ Việt Nam.",
             "format": "date",
             "example": "2026-12-20"
+          },
+          "tripType": {
+            "type": "string",
+            "enum": [
+              "OW",
+              "RT"
+            ],
+            "description": "OTA-RT-01: bỏ trống + không returnDate = OW; bỏ trống + có returnDate = RT; OW kèm returnDate / RT thiếu returnDate / giá trị khác (kể cả MC) = 400."
+          },
+          "returnDate": {
+            "type": "string",
+            "format": "date",
+            "description": "Ngày về YYYY-MM-DD, >= departureDate (về cùng ngày hợp lệ); sai định dạng/quá khứ/trước ngày đi = 400."
           },
           "passengers": {
             "type": "object",
@@ -1537,6 +1658,22 @@
             ],
             "description": "Tìm đồng bộ: kết quả sẵn sàng ngay khi đọc."
           },
+          "tripType": {
+            "type": "string",
+            "enum": [
+              "OW",
+              "RT"
+            ],
+            "description": "Loại chuyến đã phân giải."
+          },
+          "returnDate": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "description": "Ngày về; null với OW."
+          },
           "expiresAt": {
             "type": "string",
             "description": "Hạn cache kết quả (30 phút); sau hạn đọc/báo giá trả 410 SEARCH_EXPIRED.",
@@ -1546,6 +1683,8 @@
         "required": [
           "searchId",
           "status",
+          "tripType",
+          "returnDate",
           "expiresAt"
         ],
         "additionalProperties": false
@@ -1578,6 +1717,22 @@
             "description": "Ngày bay YYYY-MM-DD.",
             "format": "date"
           },
+          "tripType": {
+            "type": "string",
+            "enum": [
+              "OW",
+              "RT"
+            ],
+            "description": "Loại chuyến đã phân giải; tìm cũ đọc OW."
+          },
+          "returnDate": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "description": "Ngày về; null với OW/tìm cũ."
+          },
           "passengers": {
             "$ref": "#/components/schemas/PassengerCounts"
           },
@@ -1603,6 +1758,8 @@
           "origin",
           "destination",
           "departureDate",
+          "tripType",
+          "returnDate",
           "passengers",
           "scenario",
           "expiresAt",
@@ -1810,6 +1967,36 @@
             ],
             "description": "Mã đặt chỗ của chiều này khi đã giữ; null nếu chưa. Dữ liệu nhạy cảm: không log/ghi ra ngoài."
           },
+          "holdCode": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "OTA-RT-01: mã giữ chỗ của chiều (RT riêng từng chiều; holdCode cấp đơn là outbound). Null nếu chưa HELD."
+          },
+          "totalPriceVnd": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "OTA-RT-01: tiền vé thuần của chiều (chưa phí dịch vụ) nếu biết, kể cả REJECTED/UNKNOWN."
+          },
+          "holdUntil": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "OTA-RT-01: hạn giữ của chiều khi HELD (= hạn đơn; PARTIAL giữ ở leg HELD). Null khi REJECTED/UNKNOWN."
+          },
+          "payBy": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "OTA-RT-01: hạn thanh toán của chiều; null khi khóa thanh toán (PARTIAL) hoặc REJECTED/UNKNOWN."
+          },
           "passengerCount": {
             "type": "integer",
             "description": "Số hành khách của chiều."
@@ -1846,6 +2033,10 @@
           "direction",
           "status",
           "pnr",
+          "holdCode",
+          "totalPriceVnd",
+          "holdUntil",
+          "payBy",
           "passengerCount",
           "departureAt",
           "previousDepartureAt",
@@ -2015,6 +2206,178 @@
         ],
         "additionalProperties": false
       },
+      "RetrieveComparison": {
+        "type": "object",
+        "description": "OTA-RT-01: đối chiếu sau retrieve (fake, dựng từ dữ liệu đã lưu; null khi chưa retrieve). matched chỉ true khi mọi leg HELD và bookedTotalPriceVnd = totalPriceVnd.",
+        "properties": {
+          "orderCode": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/OrderStatus"
+          },
+          "matched": {
+            "type": "boolean"
+          },
+          "checkedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "= lastRetrievedAt."
+          },
+          "retrieveVersion": {
+            "type": "integer"
+          },
+          "totalPriceVnd": {
+            "type": "integer"
+          },
+          "serviceFeeVnd": {
+            "type": "integer"
+          },
+          "bookedTotalPriceVnd": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "legs": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "direction": {
+                  "type": "string",
+                  "enum": [
+                    "outbound",
+                    "return"
+                  ]
+                },
+                "status": {
+                  "$ref": "#/components/schemas/OrderLegStatus"
+                },
+                "pnr": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "holdCode": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "totalPriceVnd": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "departureAt": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "date-time"
+                },
+                "segments": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "flightNumber": {
+                        "type": "string"
+                      },
+                      "origin": {
+                        "type": "string"
+                      },
+                      "destination": {
+                        "type": "string"
+                      },
+                      "departureAt": {
+                        "type": "string",
+                        "format": "date-time"
+                      },
+                      "arrivalAt": {
+                        "type": "string",
+                        "format": "date-time"
+                      }
+                    },
+                    "required": [
+                      "flightNumber",
+                      "origin",
+                      "destination",
+                      "departureAt",
+                      "arrivalAt"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "required": [
+                "direction",
+                "status",
+                "pnr",
+                "holdCode",
+                "totalPriceVnd",
+                "departureAt",
+                "segments"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "passengers": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "passengerIndex": {
+                  "type": "integer"
+                },
+                "type": {
+                  "$ref": "#/components/schemas/PassengerType"
+                },
+                "firstName": {
+                  "type": "string"
+                },
+                "lastName": {
+                  "type": "string"
+                },
+                "directions": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "outbound",
+                      "return"
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "passengerIndex",
+                "type",
+                "firstName",
+                "lastName",
+                "directions"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "orderCode",
+          "status",
+          "matched",
+          "checkedAt",
+          "retrieveVersion",
+          "totalPriceVnd",
+          "serviceFeeVnd",
+          "bookedTotalPriceVnd",
+          "legs",
+          "passengers"
+        ],
+        "additionalProperties": false
+      },
       "Order": {
         "type": "object",
         "properties": {
@@ -2153,6 +2516,17 @@
           "confirmation": {
             "$ref": "#/components/schemas/OrderConfirmationSummary"
           },
+          "retrieveComparison": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RetrieveComparison"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "OTA-RT-01: null khi chưa retrieve (lastRetrievedAt null)."
+          },
           "nextStep": {
             "type": "string",
             "description": "Hướng dẫn bước tiếp theo tiếng Việt do máy chủ suy ra theo trạng thái."
@@ -2191,6 +2565,7 @@
           "scheduleChanged",
           "priceMismatch",
           "confirmation",
+          "retrieveComparison",
           "nextStep",
           "actions"
         ],

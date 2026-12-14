@@ -9,7 +9,7 @@
  * docs/airdata-adapter.md §8.2) into the normalized contract:
  *
  * - an offer is a list of ordered segments (chặng); stops = segments - 1;
- * - tripType (OW/RT/MC), direction (outbound/return) and cabinClass
+ * - tripType (OW/RT), direction (outbound/return) and cabinClass
  *   (ECONOMY/...) describe the journey, not the price;
  * - fareGroup (nhóm giá) distinguishes packages that share a booking
  *   class (VJ120 Eco Light / Eco Plus are both "E");
@@ -27,6 +27,7 @@ import type {
   FarePackage,
   FlightOffer,
   FlightSegment,
+  OfferLeg,
   TripDirection,
   TripType,
 } from "@ota/contracts";
@@ -56,6 +57,12 @@ export interface NormalizeOfferInput {
   direction: TripDirection;
   cabinClass: CabinClass;
   segments: FlightSegment[];
+  /** OTA-RT-01: every direction of the offer (RT: outbound+return).
+   *  Part of offerKey so two RT offers differing only on the return
+   *  leg never collide. Omitted = single outbound leg (legacy OW). */
+  legs?: OfferLeg[];
+  /** OTA-RT-01: return date for RT offers; part of offerKey. */
+  returnDate?: string | null;
   origin: string;
   destination: string;
   departureAt: string;
@@ -68,6 +75,7 @@ export interface NormalizedOfferFields {
   direction: TripDirection;
   cabinClass: CabinClass;
   segments: FlightSegment[];
+  legs: OfferLeg[];
   origin: string;
   destination: string;
   departureAt: string;
@@ -138,12 +146,24 @@ export function normalizeOffer(input: NormalizeOfferInput): NormalizedOfferField
   if (sumLegs > durationMinutes + 1) {
     throw new NormalizationError("sum of segment durations exceeds total durationMinutes");
   }
-  const offerKey = buildOfferKey({ tripType, direction, cabinClass, segments });
+  const legs: OfferLeg[] = input.legs && input.legs.length > 0
+    ? input.legs
+    : [{
+        direction, airlineCode: segments[0].airlineCode, airlineName: "",
+        flightNumber: segments[0].flightNumber, origin, destination,
+        departureAt, arrivalAt, durationMinutes,
+        stops: segments.length - 1, segments,
+      }];
+  const offerKey = buildOfferKey({
+    tripType, direction, cabinClass, segments,
+    legs: input.legs, returnDate: input.returnDate,
+  });
   return {
     tripType,
     direction,
     cabinClass,
     segments,
+    legs,
     origin,
     destination,
     departureAt,
@@ -163,20 +183,38 @@ export function buildOfferKey(input: {
   direction: TripDirection;
   cabinClass: CabinClass;
   segments: FlightSegment[];
+  /** OTA-RT-01: when present (RT), every leg + the return date are
+   *  part of the identity. Absent keeps the pre-RT OW key unchanged. */
+  legs?: OfferLeg[];
+  returnDate?: string | null;
 }): string {
+  const seg = (s: FlightSegment) => ({
+    airlineCode: s.airlineCode,
+    flightNumber: s.flightNumber,
+    origin: s.origin,
+    destination: s.destination,
+    departureAt: s.departureAt,
+    arrivalAt: s.arrivalAt,
+  });
   return sha256Hex(
     stableStringify({
       tripType: input.tripType,
       direction: input.direction,
       cabinClass: input.cabinClass,
-      segments: input.segments.map((s) => ({
-        airlineCode: s.airlineCode,
-        flightNumber: s.flightNumber,
-        origin: s.origin,
-        destination: s.destination,
-        departureAt: s.departureAt,
-        arrivalAt: s.arrivalAt,
-      })),
+      segments: input.segments.map(seg),
+      ...(input.legs && input.legs.length > 1
+        ? {
+            legs: input.legs.map((l) => ({
+              direction: l.direction,
+              origin: l.origin,
+              destination: l.destination,
+              departureAt: l.departureAt,
+              arrivalAt: l.arrivalAt,
+              segments: l.segments.map(seg),
+            })),
+            returnDate: input.returnDate ?? null,
+          }
+        : {}),
     }),
   );
 }

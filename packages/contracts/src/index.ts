@@ -55,6 +55,8 @@ export type Scenario =
   | "sold-out" | "rejected"
   /** OTA-043: outbound held, return refused — multi-PNR partial. */
   | "partial-return-failed"
+  /** OTA-RT-01 (#160): outbound held, return outcome unknown — partial. */
+  | "partial-return-unknown"
   /** OTA-043: held, but the provider moved the departure time. */
   | "schedule-changed";
 export type OrderStatus =
@@ -106,6 +108,14 @@ export interface PriceBreakdownLine {
   totalVnd: number;
 }
 export interface FareConditions { refundable: boolean; changeable: boolean; description: string }
+/** OTA-RT-01 (#160): pure fare for one direction (no service fee).
+ *  totalPriceVnd = sum(priceBreakdown.totalVnd) for that direction. */
+export interface DirectionPrice {
+  direction: TripDirection;
+  totalPriceVnd: number;
+  priceBreakdown: PriceBreakdownLine[];
+}
+export type FareDirectionPrice = DirectionPrice;
 /** OTA-017: canonical fare-group code (nhóm giá), e.g. ECO_SAVER, ECO_FLEX.
  *  Distinct from bookingClass: two packages may share a booking class
  *  (VJ120 Eco Light / Eco Plus both "E") but never a fare group + baggage
@@ -125,9 +135,16 @@ export interface FarePackage {
    *  baggageAllowances carry quantity; 0 means no checked baggage). */
   checkedPieces?: number;
   cabinPieces?: number;
+  /** OTA-RT-01: sum(directionPrices.totalPriceVnd) + serviceFeeVnd.
+   *  The service fee is charged ONCE per ADT/CHD per order, never
+   *  per direction. */
   totalPriceVnd: number;
   serviceFeeVnd: number;
+  /** Merged by passenger type across every direction. */
   priceBreakdown: PriceBreakdownLine[];
+  /** OTA-RT-01: per-direction pure fare; 1 entry (outbound) for OW,
+   *  outbound+return for RT. Optional only for legacy snapshots. */
+  directionPrices?: DirectionPrice[];
   conditions: FareConditions;
 }
 /** OTA-017: one leg of an itinerary (chặng). A direct flight has exactly
@@ -144,9 +161,27 @@ export interface FlightSegment {
   operatingAirlineCode?: string;
   aircraft?: string;
 }
-export type TripType = "OW" | "RT" | "MC";
+/** OTA-RT-01 (#160): only one-way / round-trip are sold; "MC"
+ *  (multi-city) is rejected at search time with 400. */
+export type TripType = "OW" | "RT";
 export type TripDirection = "outbound" | "return";
 export type CabinClass = "ECONOMY" | "PREMIUM_ECONOMY" | "BUSINESS" | "FIRST";
+/** OTA-RT-01 (#160): one direction of an offer. OW offers carry one
+ *  outbound leg; RT offers carry outbound + return. The offer's
+ *  top-level flight fields mirror the outbound leg (back-compat). */
+export interface OfferLeg {
+  direction: TripDirection;
+  airlineCode: string;
+  airlineName: string;
+  flightNumber: string;
+  origin: string;
+  destination: string;
+  departureAt: string;
+  arrivalAt: string;
+  durationMinutes: number;
+  stops: number;
+  segments: FlightSegment[];
+}
 export interface FlightOffer {
   offerId: string;
   /** Content-derived identity: sha256(tripType + direction + cabinClass +
@@ -166,8 +201,11 @@ export interface FlightOffer {
   durationMinutes: number;
   stops: number;
   /** Ordered legs; segments[0].origin === origin,
-   *  segments[last].destination === destination, stops === segments.length - 1. */
+   *  segments[last].destination === destination, stops === segments.length - 1.
+   *  OTA-RT-01: top-level segments are the OUTBOUND leg's segments. */
   segments: FlightSegment[];
+  /** OTA-RT-01: always present — OW 1 outbound leg, RT outbound+return. */
+  legs: OfferLeg[];
   farePackages: FarePackage[];
   /** Present on quote/order snapshots: the package the customer selected. */
   selectedPackage?: FarePackage;
@@ -176,6 +214,12 @@ export interface FlightSearchRequest {
   origin: string;
   destination: string;
   departureDate: string;
+  /** OTA-RT-01 (#160): omitted + no returnDate = OW; omitted with
+   *  returnDate = RT; OW with returnDate, RT without returnDate, or
+   *  any other value (incl. "MC") is a 400. */
+  tripType?: "OW" | "RT";
+  /** YYYY-MM-DD, >= departureDate (same-day return is valid). */
+  returnDate?: string;
   passengers: PassengerCounts;
   scenario?: Scenario;
   /** OTA-021: cabin the customer wants. Optional; when omitted the
@@ -191,6 +235,9 @@ export interface FlightSearch {
   origin: string;
   destination: string;
   departureDate: string;
+  /** OTA-RT-01: resolved trip type; legacy searches read OW / null. */
+  tripType: "OW" | "RT";
+  returnDate: string | null;
   passengers: PassengerCounts;
   scenario: Scenario;
   /** OTA-018: search-cache expiry (ISO 8601). Reading a search or quoting
@@ -231,6 +278,18 @@ export interface OrderLeg {
   direction: "outbound" | "return";
   status: OrderLegStatus;
   pnr: string | null;
+  /** OTA-RT-01: per-direction hold code (RT: distinct per leg; the
+   *  order-level holdCode mirrors outbound). Null unless HELD. */
+  holdCode: string | null;
+  /** OTA-RT-01: pure fare of this direction (no service fee), when
+   *  known — recorded even for REJECTED/UNKNOWN legs. */
+  totalPriceVnd: number | null;
+  /** OTA-RT-01: HELD leg hold deadline (= order deadline); PARTIAL
+   *  keeps it on the held leg. Null for REJECTED/UNKNOWN. */
+  holdUntil: string | null;
+  /** OTA-RT-01: payment deadline; null while payment is blocked
+   *  (PARTIAL) and for REJECTED/UNKNOWN legs. */
+  payBy: string | null;
   passengerCount: number;
   departureAt: string | null;
   previousDepartureAt: string | null;
@@ -239,6 +298,48 @@ export interface OrderLeg {
   reason: string | null;
 }
 export interface OrderContact { name: string; email: string; phone: string }
+/** OTA-RT-01 (#160): fake retrieve comparison — built by the API from
+ *  the stored order/legs/offer/passengers after a retrieve has been
+ *  applied (lastRetrievedAt non-null). It is NOT a live provider read;
+ *  real round-trip UAT stays open in #98 (see docs/round-trip.md). */
+export interface RetrieveComparisonSegment {
+  flightNumber: string;
+  origin: string;
+  destination: string;
+  departureAt: string;
+  arrivalAt: string;
+}
+export interface RetrieveComparisonLeg {
+  direction: TripDirection;
+  status: OrderLegStatus;
+  pnr: string | null;
+  holdCode: string | null;
+  totalPriceVnd: number | null;
+  departureAt: string | null;
+  segments: RetrieveComparisonSegment[];
+}
+export interface RetrieveComparisonPassenger {
+  passengerIndex: number;
+  type: PassengerType;
+  firstName: string;
+  lastName: string;
+  directions: string[];
+}
+export interface RetrieveComparison {
+  orderCode: string;
+  status: OrderStatus;
+  /** True only when every leg is HELD and
+   *  bookedTotalPriceVnd === totalPriceVnd. */
+  matched: boolean;
+  /** = Order.lastRetrievedAt. */
+  checkedAt: string;
+  retrieveVersion: number;
+  totalPriceVnd: number;
+  serviceFeeVnd: number;
+  bookedTotalPriceVnd: number | null;
+  legs: RetrieveComparisonLeg[];
+  passengers: RetrieveComparisonPassenger[];
+}
 export interface Order {
   orderId: string;
   orderCode: string;
@@ -299,6 +400,9 @@ export interface Order {
   /** OTA-059: server-derived confirmation stage (money received /
    *  ticketing / ticketed / refund) — see OrderConfirmationSummary. */
   confirmation: OrderConfirmationSummary;
+  /** OTA-RT-01: null until a retrieve has been applied
+   *  (lastRetrievedAt null), then the comparison snapshot. */
+  retrieveComparison: RetrieveComparison | null;
   nextStep: string;
   actions: string[];
 }

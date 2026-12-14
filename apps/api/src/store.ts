@@ -36,6 +36,7 @@ import { hashesEqual, type LookupChannel } from "./order-lookup.js";
 import type { WorkerHealthInput } from "./observability.js";
 import type { SupportRole } from "./support.js";
 import type { ProviderTicketDocument } from "./ticketing.js";
+import { directionPricesOf, offerLegsOf } from "./domain.js";
 import {
   fakeGatewayRedirectUrl,
   PAYMENT_SAFETY_BUFFER_MS,
@@ -134,6 +135,9 @@ export interface SearchRecord {
   origin: string;
   destination: string;
   departureDate: string;
+  /** OTA-RT-01 (#160): resolved trip type; legacy rows read OW/null. */
+  tripType: "OW" | "RT";
+  returnDate: string | null;
   passengers: PassengerCounts;
   scenario: Scenario;
   /** OTA-018: search-cache expiry; reads/quotes after this instant fail 410. */
@@ -240,6 +244,38 @@ export interface OrderPriceSnapshot {
   feeVersion: number;
   termsVersion: string;
   acceptedAt: string;
+}
+
+/**
+ * OTA-RT-01 (#160): initial PENDING legs for a new order, derived
+ * from the quoted offer — RT gets outbound+return with each
+ * direction's pure fare and departure; OW keeps the single outbound
+ * leg. No hold code/deadline exists until the worker books.
+ */
+export function initialOrderLegs(
+  quote: Pick<QuoteRecord, "offer" | "totalPriceVnd" | "serviceFeeVnd">,
+  passengerCount: number,
+): OrderLeg[] {
+  const selected = quote.offer.selectedPackage;
+  const prices = selected ? directionPricesOf(selected) : [];
+  return offerLegsOf(quote.offer).map((leg) => ({
+    direction: leg.direction,
+    status: "PENDING" as const,
+    pnr: null,
+    holdCode: null,
+    totalPriceVnd:
+      prices.find((d) => d.direction === leg.direction)?.totalPriceVnd ??
+      (leg.direction === "outbound"
+        ? quote.totalPriceVnd - quote.serviceFeeVnd
+        : null),
+    holdUntil: null,
+    payBy: null,
+    passengerCount,
+    departureAt: leg.departureAt ?? null,
+    previousDepartureAt: null,
+    scheduleChanged: false,
+    reason: null,
+  }));
 }
 
 export interface CreateOrderInput {
@@ -1638,7 +1674,11 @@ export class InMemoryStore implements Store {
   }
   async getSearch(searchId: string, sessionId: string): Promise<SearchRecord | null> {
     const rec = this.searches.get(searchId);
-    return rec && rec.sessionId === sessionId ? rec : null;
+    if (!rec || rec.sessionId !== sessionId) return null;
+    // OTA-RT-01: legacy in-memory records predate tripType/returnDate.
+    rec.tripType ??= "OW";
+    rec.returnDate ??= null;
+    return rec;
   }
   async hasQuoteFor(sessionId: string, searchId: string, offerId: string, packageId: string): Promise<boolean> {
     return [...this.quotes.values()].some(
@@ -1703,17 +1743,9 @@ export class InMemoryStore implements Store {
       // OTA-032: no payment lock until the hold is dispatched.
       paymentLockExpiresAt: null,
       supportEscalatedAt: null,
-      // OTA-043: one outbound leg, not sent to the provider yet.
-      legs: [{
-        direction: "outbound",
-        status: "PENDING",
-        pnr: null,
-        passengerCount: input.passengers.length,
-        departureAt: quote.offer.departureAt ?? null,
-        previousDepartureAt: null,
-        scheduleChanged: false,
-        reason: null,
-      }],
+      // OTA-RT-01: legs from the quoted offer (RT: outbound+return),
+      // not sent to the provider yet.
+      legs: initialOrderLegs(quote, input.passengers.length),
       scheduleChangedAt: null,
       priceMismatchAt: null,
     };
@@ -2804,10 +2836,11 @@ export class PgStore implements Store {
   }
   async createSearch(rec: SearchRecord): Promise<void> {
     await this.pool.query(
-      `INSERT INTO flight_searches (search_id, session_id, origin, destination, departure_date, passengers, scenario, expires_at, provider_ref, fee_version, offers)
-       VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9,$10,$11::jsonb)`,
+      `INSERT INTO flight_searches (search_id, session_id, origin, destination, departure_date, passengers, scenario, expires_at, provider_ref, fee_version, trip_type, return_date, offers)
+       VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9,$10,$11,$12,$13::jsonb)`,
       [rec.searchId, rec.sessionId, rec.origin, rec.destination, rec.departureDate,
        JSON.stringify(rec.passengers), rec.scenario, rec.expiresAt, rec.providerRef, rec.feeVersion,
+       rec.tripType ?? "OW", rec.returnDate ?? null,
        JSON.stringify(rec.offers)],
     );
   }
@@ -2822,6 +2855,9 @@ export class PgStore implements Store {
       searchId: String(r.search_id), sessionId: String(r.session_id),
       origin: String(r.origin), destination: String(r.destination),
       departureDate: String(r.departure_date),
+      // OTA-RT-01: rows written before RT search read OW / null.
+      tripType: r.trip_type === "RT" ? "RT" : "OW",
+      returnDate: typeof r.return_date === "string" ? r.return_date : null,
       passengers: r.passengers as PassengerCounts,
       scenario: r.scenario as Scenario,
       // Rows written before OTA-018 have no expiry: treat them as already
@@ -2887,7 +2923,8 @@ export class PgStore implements Store {
     // leg from the order row so every reader sees the same shape.
     const legRows = await client.query(
       `SELECT direction, status, pnr, passenger_count, departure_at,
-              previous_departure_at, schedule_changed, reason
+              previous_departure_at, schedule_changed, reason,
+              hold_code, total_price_vnd, hold_until, pay_by
        FROM order_pnrs WHERE order_id=$1
        ORDER BY CASE direction WHEN 'outbound' THEN 0 ELSE 1 END`,
       [orderId],
@@ -2898,29 +2935,45 @@ export class PgStore implements Store {
           direction: l.direction as OrderLeg["direction"],
           status: l.status as OrderLeg["status"],
           pnr: (l.pnr as string | null) ?? null,
+          // OTA-RT-01: NULL on rows written before these columns.
+          holdCode: (l.hold_code as string | null) ?? null,
+          totalPriceVnd: l.total_price_vnd === null || l.total_price_vnd === undefined
+            ? null : Number(l.total_price_vnd),
+          holdUntil: iso(l.hold_until),
+          payBy: iso(l.pay_by),
           passengerCount: Number(l.passenger_count ?? 0),
           departureAt: iso(l.departure_at),
           previousDepartureAt: iso(l.previous_departure_at),
           scheduleChanged: l.schedule_changed === true,
           reason: (l.reason as string | null) ?? null,
         }))
-      : [{
-          direction: "outbound",
-          status: r.status === "HELD" || r.status === "PARTIAL" ||
-              r.status === "TICKETED"
-            ? "HELD"
-            : r.status === "REJECTED"
-              ? "REJECTED"
-              : r.status === "UNKNOWN"
-                ? "UNKNOWN"
-                : "PENDING",
-          pnr: (r.pnr as string | null) ?? null,
-          passengerCount: pax.rows.length,
-          departureAt: offer.departureAt ?? null,
-          previousDepartureAt: null,
-          scheduleChanged: scheduleChangedAt !== null,
-          reason: null,
-        }];
+      : [(() => {
+          const legStatus: OrderLeg["status"] =
+            r.status === "HELD" || r.status === "PARTIAL" || r.status === "TICKETED"
+              ? "HELD"
+              : r.status === "REJECTED"
+                ? "REJECTED"
+                : r.status === "UNKNOWN"
+                  ? "UNKNOWN"
+                  : "PENDING";
+          const held = legStatus === "HELD";
+          return {
+            direction: "outbound" as const,
+            status: legStatus,
+            pnr: held ? ((r.pnr as string | null) ?? null) : null,
+            // OTA-RT-01: only a HELD leg carries code/deadlines;
+            // PARTIAL never carries a payment deadline.
+            holdCode: held ? ((r.hold_code as string | null) ?? null) : null,
+            totalPriceVnd: Number(r.total_price_vnd) - Number(r.service_fee_vnd),
+            holdUntil: held ? iso(r.hold_until) : null,
+            payBy: held && r.status !== "PARTIAL" ? iso(r.pay_by) : null,
+            passengerCount: pax.rows.length,
+            departureAt: offer.departureAt ?? null,
+            previousDepartureAt: null,
+            scheduleChanged: scheduleChangedAt !== null,
+            reason: null,
+          };
+        })()];
     // OTA-028: PII is stored encrypted — decrypt on read. A wrong key or
     // tampered ciphertext throws here (fail closed) instead of returning
     // garbage or plaintext to the caller.
@@ -3092,6 +3145,22 @@ export class PgStore implements Store {
            VALUES ($1,$2,$3,$4,$5,$6)`,
           [input.orderId, p.type, enc.firstName, enc.lastName, enc.dateOfBirth,
            p.associatedAdultIndex ?? null],
+        );
+      }
+      // OTA-RT-01: persist the initial PENDING legs (RT: both
+      // directions with pure fare + departure) in the same tx.
+      for (const leg of initialOrderLegs(quote, input.passengers.length)) {
+        await client.query(
+          `INSERT INTO order_pnrs (order_id, direction, status, pnr,
+             passenger_count, departure_at, previous_departure_at,
+             schedule_changed, reason, hold_code, total_price_vnd,
+             hold_until, pay_by)
+           VALUES ($1,$2,$3,$4,$5,$6::timestamptz,$7::timestamptz,$8,$9,$10,$11,$12::timestamptz,$13::timestamptz)
+           ON CONFLICT (order_id, direction) DO NOTHING`,
+          [input.orderId, leg.direction, leg.status, leg.pnr,
+           leg.passengerCount, leg.departureAt, leg.previousDepartureAt,
+           leg.scheduleChanged, leg.reason, leg.holdCode, leg.totalPriceVnd,
+           leg.holdUntil, leg.payBy],
         );
       }
       await client.query(

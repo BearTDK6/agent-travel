@@ -11,8 +11,10 @@
 import { createHash } from "node:crypto";
 import type {
   CabinClass,
+  DirectionPrice,
   FarePackage,
   FlightOffer,
+  OfferLeg,
   OrderStatus,
   PassengerCounts,
   PassengerType,
@@ -78,6 +80,86 @@ export function pricePackage(
 /** Price-change scenario: new total = old + ~8%, rounded to 1,000 VND. */
 export function increasedPrice(totalPriceVnd: number): number {
   return roundToThousand(totalPriceVnd * 1.08);
+}
+
+/** OTA-RT-01: merge per-direction breakdowns by passenger type.
+ *  count is the passenger count (same party every direction);
+ *  unitPriceVnd / totalVnd sum across directions. */
+export function mergePriceBreakdowns(
+  breakdowns: PriceBreakdownLine[][],
+): PriceBreakdownLine[] {
+  const byType = new Map<PassengerType, PriceBreakdownLine>();
+  for (const lines of breakdowns) {
+    for (const line of lines) {
+      const existing = byType.get(line.passengerType);
+      if (existing) {
+        existing.unitPriceVnd += line.unitPriceVnd;
+        existing.totalVnd += line.totalVnd;
+      } else {
+        byType.set(line.passengerType, { ...line });
+      }
+    }
+  }
+  return [...byType.values()];
+}
+
+/** OTA-RT-01: directionPrices of a package, synthesizing the single
+ *  outbound entry for legacy packages that predate the field. */
+export function directionPricesOf(pkg: FarePackage): DirectionPrice[] {
+  if (pkg.directionPrices && pkg.directionPrices.length > 0) {
+    return pkg.directionPrices;
+  }
+  return [{
+    direction: "outbound",
+    totalPriceVnd: pkg.priceBreakdown.reduce((sum, l) => sum + l.totalVnd, 0),
+    priceBreakdown: pkg.priceBreakdown,
+  }];
+}
+
+/** OTA-RT-01 quote price-change: scale every direction's fare lines
+ *  +8% (service fee untouched by the caller), so the invariant
+ *  total = sum(directionPrices) + serviceFeeVnd still holds. */
+export function scaleDirectionPrices(
+  directionPrices: DirectionPrice[],
+  factor = 1.08,
+): DirectionPrice[] {
+  return directionPrices.map((d) => {
+    const priceBreakdown = d.priceBreakdown.map((line) => {
+      const unitPriceVnd = roundToThousand(line.unitPriceVnd * factor);
+      return { ...line, unitPriceVnd, totalVnd: unitPriceVnd * line.count };
+    });
+    return {
+      direction: d.direction,
+      totalPriceVnd: priceBreakdown.reduce((sum, l) => sum + l.totalVnd, 0),
+      priceBreakdown,
+    };
+  });
+}
+
+/** OTA-RT-01: offer legs, synthesizing the outbound leg for legacy
+ *  offers stored before `legs` existed. */
+export function offerLegsOf(offer: FlightOffer): OfferLeg[] {
+  if (offer.legs && offer.legs.length > 0) return offer.legs;
+  return [{
+    direction: "outbound",
+    airlineCode: offer.airlineCode,
+    airlineName: offer.airlineName,
+    flightNumber: offer.flightNumber,
+    origin: offer.origin,
+    destination: offer.destination,
+    departureAt: offer.departureAt,
+    arrivalAt: offer.arrivalAt,
+    durationMinutes: offer.durationMinutes,
+    stops: offer.stops,
+    segments: offer.segments ?? [],
+  }];
+}
+
+/** OTA-RT-01: same offer with `legs` guaranteed (legacy snapshots). */
+export function withOfferLegs(offer: FlightOffer): FlightOffer {
+  return offer.legs && offer.legs.length > 0
+    ? offer
+    : { ...offer, legs: offerLegsOf(offer) };
 }
 
 interface FlightTemplate {
@@ -163,63 +245,116 @@ export function fakeOffers(
   destination: string,
   departureDate: string,
   passengers: PassengerCounts,
+  opts: { tripType?: TripType; returnDate?: string | null } = {},
 ): FlightOffer[] {
   const offset = routeFareOffset(origin, destination);
-  // S0 demo is one-way economy; tripType/direction/cabinClass are fixed
-  // here so the shape is ready for RT/MC and other cabins (OTA-017).
-  const tripType: TripType = "OW";
+  // OTA-RT-01 (#160): RT pairs each outbound template with a return
+  // leg on the SAME template (same airline/flight number/departure
+  // time/duration/base fare), flown destination->origin on
+  // returnDate. Deterministic, and the per-direction fares are equal
+  // so the merged breakdown stays exact. See docs/round-trip.md.
+  const returnDate = opts.returnDate ?? null;
+  const tripType: TripType = opts.tripType ?? (returnDate ? "RT" : "OW");
   const direction: TripDirection = "outbound";
   const cabinClass: CabinClass = "ECONOMY";
-  const offers = TEMPLATES.map((t) => {
-    const departure = new Date(`${departureDate}T${t.departTime}:00+07:00`);
+  const isoVn = (d: Date) =>
+    `${new Date(d.getTime() + 7 * 3600_000).toISOString().slice(0, 19)}+07:00`;
+  const buildLeg = (
+    t: FlightTemplate,
+    legDirection: TripDirection,
+    from: string,
+    to: string,
+    date: string,
+  ): OfferLeg => {
+    const departure = new Date(`${date}T${t.departTime}:00+07:00`);
     const arrival = new Date(departure.getTime() + t.durationMinutes * 60_000);
-    const isoVn = (d: Date) =>
-      `${new Date(d.getTime() + 7 * 3600_000).toISOString().slice(0, 19)}+07:00`;
     const departureAt = isoVn(departure);
     const arrivalAt = isoVn(arrival);
-    // OTA-017: offerId is derived from content (route + date + flight +
-    // time), never from the template position — reordering templates must
-    // not renumber offers. Identity itself is offerKey (content hash).
-    const offerId = `offer-${origin}-${destination}-${departureDate}-${t.flightNumber}-${t.departTime.replace(":", "")}`;
-    const normalized = normalizeOffer({
-      tripType,
-      direction,
-      cabinClass,
+    return {
+      direction: legDirection,
+      airlineCode: t.airlineCode,
+      airlineName: t.airlineName,
+      flightNumber: t.flightNumber,
+      origin: from,
+      destination: to,
+      departureAt,
+      arrivalAt,
+      durationMinutes: t.durationMinutes,
+      stops: 0,
       segments: [{
         leg: 1,
         airlineCode: t.airlineCode,
         flightNumber: t.flightNumber,
-        origin,
-        destination,
+        origin: from,
+        destination: to,
         departureAt,
         arrivalAt,
         durationMinutes: t.durationMinutes,
       }],
+    };
+  };
+  const offers = TEMPLATES.map((t) => {
+    const outbound = buildLeg(t, "outbound", origin, destination, departureDate);
+    const legs: OfferLeg[] = tripType === "RT" && returnDate
+      ? [outbound, buildLeg(t, "return", destination, origin, returnDate)]
+      : [outbound];
+    const { departureAt, arrivalAt } = outbound;
+    // OTA-017: offerId is derived from content (route + date + flight +
+    // time), never from the template position — reordering templates must
+    // not renumber offers. Identity itself is offerKey (content hash).
+    // OTA-RT-01: RT offerIds carry the return date so they never
+    // collide with the OW offer for the same outbound flight.
+    const offerId = tripType === "RT" && returnDate
+      ? `offer-${origin}-${destination}-${departureDate}-rt-${returnDate}-${t.flightNumber}-${t.departTime.replace(":", "")}`
+      : `offer-${origin}-${destination}-${departureDate}-${t.flightNumber}-${t.departTime.replace(":", "")}`;
+    const normalized = normalizeOffer({
+      tripType,
+      direction,
+      cabinClass,
+      segments: outbound.segments,
+      legs,
+      returnDate,
       origin,
       destination,
       departureAt,
       arrivalAt,
       durationMinutes: t.durationMinutes,
     });
-    const farePackages: FarePackage[] = t.packages.map((p) => {
-      const priced = pricePackage(t.adultBaseFareVnd + offset + p.fareDeltaVnd, passengers);
+    const farePackages: FarePackage[] = t.packages.map((pkgDef) => {
+      // OTA-RT-01: price each direction's pure fare separately; the
+      // service fee is charged ONCE per ADT/CHD per order (never per
+      // direction). OW keeps exactly the pre-RT total.
+      const directionPrices: DirectionPrice[] = legs.map((leg) => {
+        const priced = pricePackage(
+          t.adultBaseFareVnd + offset + pkgDef.fareDeltaVnd, passengers,
+        );
+        return {
+          direction: leg.direction,
+          totalPriceVnd: priced.priceBreakdown.reduce((sum, l) => sum + l.totalVnd, 0),
+          priceBreakdown: priced.priceBreakdown,
+        };
+      });
+      const serviceFeeVnd =
+        SERVICE_FEE_PER_PASSENGER_VND * (passengers.adults + passengers.children);
       const pkg: FarePackage = {
-        packageId: `${offerId}-${p.suffix}`,
+        packageId: `${offerId}-${pkgDef.suffix}`,
         packageKey: "", // filled below once offerKey is known
-        name: p.name,
-        fareGroup: p.fareGroup,
-        bookingClass: p.bookingClass,
-        baggageKg: p.baggageKg,
-        cabinBaggageKg: p.cabinBaggageKg,
-        checkedPieces: p.checkedPieces,
-        cabinPieces: p.cabinPieces,
-        totalPriceVnd: priced.totalPriceVnd,
-        serviceFeeVnd: priced.serviceFeeVnd,
-        priceBreakdown: priced.priceBreakdown,
+        name: pkgDef.name,
+        fareGroup: pkgDef.fareGroup,
+        bookingClass: pkgDef.bookingClass,
+        baggageKg: pkgDef.baggageKg,
+        cabinBaggageKg: pkgDef.cabinBaggageKg,
+        checkedPieces: pkgDef.checkedPieces,
+        cabinPieces: pkgDef.cabinPieces,
+        totalPriceVnd:
+          directionPrices.reduce((sum, d) => sum + d.totalPriceVnd, 0) + serviceFeeVnd,
+        serviceFeeVnd,
+        priceBreakdown: mergePriceBreakdowns(directionPrices.map((d) => d.priceBreakdown)),
+        directionPrices,
         conditions: {
-          refundable: p.refundable,
-          changeable: p.changeable,
-          description: p.description,
+          refundable: pkgDef.refundable,
+          changeable: pkgDef.changeable,
+          description: pkgDef.description,
         },
       };
       pkg.packageKey = buildPackageKey(normalized.offerKey, pkg);
@@ -241,6 +376,7 @@ export function fakeOffers(
       durationMinutes: t.durationMinutes,
       stops: normalized.stops,
       segments: normalized.segments,
+      legs,
       farePackages,
     };
     assertNoDuplicatePackageKeys(offer);

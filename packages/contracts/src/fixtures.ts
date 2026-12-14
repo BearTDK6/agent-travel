@@ -322,6 +322,11 @@ export const FIXTURE_SCENARIOS: readonly FixtureScenario[] = deepFreeze([
     note: "Khứ hồi: chiều đi giữ được, chiều về bị từ chối -> PARTIAL, chặn thanh toán.",
   },
   {
+    scenario: "partial-return-unknown", kind: "failure", stage: "hold",
+    expectedOrderStatus: "PARTIAL", expectedErrorCode: null,
+    note: "Khứ hồi: chiều đi giữ được, chiều về chưa rõ kết quả -> PARTIAL, chặn thanh toán.",
+  },
+  {
     scenario: "schedule-changed", kind: "failure", stage: "hold",
     expectedOrderStatus: "HELD", expectedErrorCode: null,
     note: "Giờ bay đổi sau giữ chỗ: HELD + scheduleChanged, chặn thanh toán tới khi khách xác nhận.",

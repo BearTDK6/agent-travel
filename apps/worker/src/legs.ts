@@ -32,6 +32,14 @@ export interface ProviderLeg {
   direction: LegDirection;
   status: LegStatus;
   pnr: string | null;
+  /** OTA-RT-01: per-direction hold code; only a HELD leg carries one. */
+  holdCode: string | null;
+  /** OTA-RT-01: pure fare of this direction (no service fee) when
+   *  known — recorded even for REJECTED/UNKNOWN legs. */
+  totalPriceVnd: number | null;
+  /** OTA-RT-01: booked departure of THIS direction (return leg has
+   *  its own date/time); null when the offer snapshot lacks it. */
+  departureAt: string | null;
   reason: string | null;
   scheduleChanged: boolean;
   departureOffsetMinutes?: number;
@@ -41,8 +49,10 @@ export type AggregateLegStatus = "HELD" | "PARTIAL" | "REJECTED" | "UNKNOWN" | "
 
 /**
  * Aggregate leg statuses into the order-level outcome:
- *   any HELD + any REJECTED -> PARTIAL (checked first: a half-held
- *     trip is partial even if another leg is still unknown)
+ *   any HELD + any REJECTED or UNKNOWN -> PARTIAL (OTA-RT-01: a
+ *     half-held trip is partial even if the other leg is merely
+ *     unknown — payment stays blocked either way; a lone UNKNOWN
+ *     leg is still UNKNOWN)
  *   all HELD -> HELD; all REJECTED -> REJECTED
  *   any UNKNOWN -> UNKNOWN (never guess the missing leg)
  *   otherwise (some PENDING, none conclusive) -> PENDING
@@ -53,7 +63,7 @@ export function aggregateLegStatus(
 ): AggregateLegStatus {
   if (legs.length === 0) return "PENDING";
   const has = (status: LegStatus) => legs.some((l) => l.status === status);
-  if (has("HELD") && has("REJECTED")) return "PARTIAL";
+  if (has("HELD") && (has("REJECTED") || has("UNKNOWN"))) return "PARTIAL";
   if (legs.every((l) => l.status === "HELD")) return "HELD";
   if (legs.every((l) => l.status === "REJECTED")) return "REJECTED";
   if (has("UNKNOWN")) return "UNKNOWN";
