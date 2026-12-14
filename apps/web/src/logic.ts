@@ -3,11 +3,13 @@ import {
   type CabinClass, type SystemConfig,
 } from "@ota/contracts";
 import type {
-  FarePackage, Offer, OrderConfirmationStage, OrderConfirmationSummary,
+  Direction, DirectionPrice, FarePackage, Offer, OfferLeg, Order,
+  OrderConfirmationStage, OrderConfirmationSummary, OrderLeg,
   PassengerCounts, PassengerType,
   PaymentStatusResponse, PaymentStatusSummary, Quote,
+  RetrieveComparison,
   SupportAction, SupportOrder, SupportOrderDetail, SupportQueue,
-  SupportRefundReason,
+  SupportRefundReason, TripType,
 } from "./types.js";
 
 /** OTA-021: the search form never allows more than 9 travellers in total
@@ -25,11 +27,30 @@ export const CABIN_LABELS: Record<CabinClass, string> = Object.fromEntries(
   CABIN_OPTIONS.map((o) => [o.id, o.label]),
 ) as Record<CabinClass, string>;
 
+/** OTA-RT-01 (#160): trip-type options on the search form. */
+export const TRIP_TYPE_OPTIONS: { id: TripType; label: string }[] = [
+  { id: "OW", label: "Một chiều" },
+  { id: "RT", label: "Khứ hồi" },
+];
+export const DIRECTION_LABELS: Record<Direction, string> = {
+  outbound: "Chiều đi",
+  return: "Chiều về",
+};
+export function directionLabel(direction: string): string {
+  return direction === "return" ? DIRECTION_LABELS.return
+    : direction === "outbound" ? DIRECTION_LABELS.outbound
+    : direction;
+}
+
 export interface SearchCriteria {
   origin: string;
   destination: string;
   departureDate: string; // YYYY-MM-DD, may be "" while the user edits
   counts: PassengerCounts;
+  /** OTA-RT-01: absent = one-way (pre-RT callers). */
+  tripType?: TripType;
+  /** OTA-RT-01: YYYY-MM-DD, required for RT, ignored for OW. */
+  returnDate?: string;
 }
 /** OTA-021 (TC-02/TC-03): the search form's own guard, mirroring the API
  *  rules so a bad date or an oversized group is blocked before any
@@ -43,12 +64,203 @@ export function validateSearchCriteria(c: SearchCriteria, today = new Date()): s
   if (Number.isNaN(dep.getTime())) return "Ngày bay chưa đúng định dạng ngày.";
   const startOfToday = new Date(today.getFullYear(), today.getMonth(), today.getDate());
   if (dep < startOfToday) return "Ngày bay không được ở quá khứ.";
+  // OTA-RT-01: a round trip needs a real return date on/after the
+  // departure day (same-day return is allowed; the BE decides whether
+  // a concrete return flight exists). Blocked here so no API call is
+  // made with a missing/backwards return date.
+  if (c.tripType === "RT") {
+    if (!c.returnDate) return "Vui lòng chọn ngày về cho chuyến khứ hồi.";
+    if (!isRealDate(c.returnDate)) return "Ngày về chưa đúng định dạng ngày.";
+    if (c.returnDate < c.departureDate)
+      return "Ngày về không được trước ngày đi. Vui lòng chọn lại ngày về.";
+  }
   const total = totalPassengers(c.counts);
   if (total < 1) return "Vui lòng chọn ít nhất 1 hành khách.";
   if (total > MAX_PASSENGERS) return `Tối đa ${MAX_PASSENGERS} hành khách cho một lần tìm kiếm.`;
   if (c.counts.infants > c.counts.adults) return "Số em bé không được nhiều hơn số người lớn.";
   if (c.counts.adults < 1) return "Cần ít nhất 1 người lớn.";
   return null;
+}
+
+/** OTA-RT-01: when the departure date moves past the chosen return
+ *  date, the return date is pushed forward to the departure day
+ *  instead of leaving an invalid pair on screen (the traveller can
+ *  still pick a later day; validateSearchCriteria remains the guard
+ *  before any API call). An empty/invalid return date is left alone —
+ *  validation reports it, we never invent a date the user cleared. */
+export function adjustReturnDate(departureDate: string, returnDate: string): string {
+  if (!isRealDate(departureDate) || !isRealDate(returnDate)) return returnDate;
+  return returnDate < departureDate ? departureDate : returnDate;
+}
+
+/** OTA-RT-01: the legs to display for an offer, outbound first. RT
+ *  offers carry both legs; OW / pre-RT payloads synthesise the single
+ *  outbound leg from the top-level fields (which the contract defines
+ *  as the outbound leg), so every screen renders legs uniformly. */
+export function offerLegs(offer: Offer): OfferLeg[] {
+  if (offer.legs && offer.legs.length > 0) {
+    return [...offer.legs].sort((a, b) =>
+      (a.direction === "return" ? 1 : 0) - (b.direction === "return" ? 1 : 0));
+  }
+  return [{
+    direction: "outbound",
+    airlineCode: offer.airlineCode, airlineName: offer.airlineName,
+    flightNumber: offer.flightNumber,
+    origin: offer.origin, destination: offer.destination,
+    departureAt: offer.departureAt, arrivalAt: offer.arrivalAt,
+    durationMinutes: offer.durationMinutes, stops: offer.stops,
+  }];
+}
+/** OTA-RT-01: round-trip iff the BE says RT or a return leg is present. */
+export function isRoundTripOffer(offer: Offer): boolean {
+  return offer.tripType === "RT" ||
+    (offer.legs?.some((l) => l.direction === "return") ?? false);
+}
+
+/** OTA-RT-01: per-direction pure fares of a package, outbound first;
+ *  empty when the payload carries none (pre-RT OW packages). */
+export function packageDirectionPrices(pkg: FarePackage): DirectionPrice[] {
+  return [...(pkg.directionPrices ?? [])].sort((a, b) =>
+    (a.direction === "return" ? 1 : 0) - (b.direction === "return" ? 1 : 0));
+}
+export interface PackagePriceSummary {
+  directionPrices: DirectionPrice[];
+  /** BE numbers, displayed as returned — never recomputed to decide. */
+  serviceFeeVnd: number;
+  totalPriceVnd: number;
+  /** Display-only cross-check: direction fares + fee. Shown next to
+   *  the BE total so a mismatch is visible, never used as the price. */
+  displayCheckSumVnd: number | null;
+  displayCheckMatches: boolean | null;
+}
+export function packagePriceSummary(pkg: FarePackage): PackagePriceSummary {
+  const directionPrices = packageDirectionPrices(pkg);
+  const displayCheckSumVnd = directionPrices.length > 0
+    ? directionPrices.reduce((sum, d) => sum + d.totalPriceVnd, 0) + pkg.serviceFeeVnd
+    : null;
+  return {
+    directionPrices,
+    serviceFeeVnd: pkg.serviceFeeVnd,
+    totalPriceVnd: pkg.totalPriceVnd,
+    displayCheckSumVnd,
+    displayCheckMatches: displayCheckSumVnd === null
+      ? null : displayCheckSumVnd === pkg.totalPriceVnd,
+  };
+}
+
+/** OTA-RT-01: one display row per order leg — provider state from
+ *  order.legs joined with the flight facts from offer.legs (same
+ *  direction). Falls back to offer legs alone (quote/review stage,
+ *  or an order whose legs have not been created yet). */
+export interface OrderLegRow {
+  direction: string;
+  label: string;
+  status: string | null;
+  pnr: string | null;
+  holdCode: string | null;
+  /** Pure fare of this direction as the BE recorded it (null = not yet). */
+  totalPriceVnd: number | null;
+  holdUntil: string | null;
+  payBy: string | null;
+  departureAt: string | null;
+  scheduleChanged: boolean;
+  previousDepartureAt: string | null;
+  flight: OfferLeg | null;
+}
+export function orderLegRows(
+  order: Pick<Order, "legs" | "offer">,
+): OrderLegRow[] {
+  const flights = order.offer ? offerLegs(order.offer) : [];
+  const flightOf = (direction: string) =>
+    flights.find((l) => l.direction === direction) ?? null;
+  const legs: OrderLeg[] = order.legs && order.legs.length > 0
+    ? [...order.legs].sort((a, b) =>
+        (a.direction === "return" ? 1 : 0) - (b.direction === "return" ? 1 : 0))
+    : [];
+  if (legs.length === 0) {
+    // No per-leg provider state yet: show the itinerary legs only.
+    return flights.map((flight) => ({
+      direction: flight.direction,
+      label: directionLabel(flight.direction),
+      status: null, pnr: null, holdCode: null, totalPriceVnd: null,
+      holdUntil: null, payBy: null,
+      departureAt: flight.departureAt,
+      scheduleChanged: false, previousDepartureAt: null,
+      flight,
+    }));
+  }
+  return legs.map((leg) => ({
+    direction: leg.direction,
+    label: directionLabel(leg.direction),
+    status: leg.status,
+    pnr: leg.pnr ?? null,
+    holdCode: leg.holdCode ?? null,
+    totalPriceVnd: typeof leg.totalPriceVnd === "number" ? leg.totalPriceVnd : null,
+    holdUntil: leg.holdUntil ?? null,
+    payBy: leg.payBy ?? null,
+    departureAt: leg.departureAt ?? flightOf(leg.direction)?.departureAt ?? null,
+    scheduleChanged: leg.scheduleChanged,
+    previousDepartureAt: leg.previousDepartureAt ?? null,
+    flight: flightOf(leg.direction),
+  }));
+}
+
+/** OTA-RT-01: display view of the Retrieve comparison; null when the
+ *  order has never been retrieved (panel hidden). Amounts are the
+ *  BE/provider numbers as returned. */
+export interface RetrieveComparisonView {
+  orderCode: string;
+  status: string;
+  matched: boolean;
+  /** Vietnamese headline: khớp / chưa khớp với hãng. */
+  label: string;
+  checkedAt: string;
+  retrieveVersion: number;
+  totalPriceVnd: number;
+  serviceFeeVnd: number;
+  bookedTotalPriceVnd: number | null;
+  legs: {
+    direction: string; label: string; status: string;
+    pnr: string | null; holdCode: string | null;
+    totalPriceVnd: number | null; departureAt: string | null;
+    segments: RetrieveComparison["legs"][number]["segments"];
+  }[];
+  passengers: {
+    passengerIndex: number; type: PassengerType;
+    firstName: string; lastName: string;
+    directionLabels: string[];
+  }[];
+}
+export function retrieveComparisonView(
+  rc: RetrieveComparison | null | undefined,
+): RetrieveComparisonView | null {
+  if (!rc) return null;
+  const byDirection = <T extends { direction: string }>(rows: T[]): T[] =>
+    [...rows].sort((a, b) =>
+      (a.direction === "return" ? 1 : 0) - (b.direction === "return" ? 1 : 0));
+  return {
+    orderCode: rc.orderCode,
+    status: rc.status,
+    matched: rc.matched,
+    label: rc.matched
+      ? "Đã đối chiếu với hãng: khớp"
+      : "Đã đối chiếu với hãng: chưa khớp — cần kiểm tra thêm",
+    checkedAt: rc.checkedAt,
+    retrieveVersion: rc.retrieveVersion,
+    totalPriceVnd: rc.totalPriceVnd,
+    serviceFeeVnd: rc.serviceFeeVnd,
+    bookedTotalPriceVnd: rc.bookedTotalPriceVnd,
+    legs: byDirection(rc.legs).map((leg) => ({
+      ...leg, label: directionLabel(leg.direction),
+    })),
+    passengers: [...rc.passengers]
+      .sort((a, b) => a.passengerIndex - b.passengerIndex)
+      .map((x) => ({
+        passengerIndex: x.passengerIndex, type: x.type,
+        firstName: x.firstName, lastName: x.lastName,
+        directionLabels: x.directions.map(directionLabel),
+      })),
+  };
 }
 
 export type TimeBucket = "early" | "morning" | "afternoon" | "evening";
@@ -143,6 +355,8 @@ export interface PackageComparisonRow {
   baggageKg: number; cabinBaggageKg: number;
   refundable: boolean; changeable: boolean;
   fareBeforeFeeVnd: number; serviceFeeVnd: number; totalPriceVnd: number;
+  /** OTA-RT-01: pure fare per direction (empty on pre-RT payloads). */
+  directionPrices: DirectionPrice[];
 }
 export function comparePackages(offer: Offer): PackageComparisonRow[] {
   return offer.farePackages.map((pkg) => ({
@@ -151,6 +365,7 @@ export function comparePackages(offer: Offer): PackageComparisonRow[] {
     refundable: pkg.conditions.refundable, changeable: pkg.conditions.changeable,
     fareBeforeFeeVnd: Math.max(0, pkg.totalPriceVnd - pkg.serviceFeeVnd),
     serviceFeeVnd: pkg.serviceFeeVnd, totalPriceVnd: pkg.totalPriceVnd,
+    directionPrices: packageDirectionPrices(pkg),
   }));
 }
 

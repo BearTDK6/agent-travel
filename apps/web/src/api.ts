@@ -3,7 +3,7 @@ import type {
   Offer, Order, PassengerCounts, PassengerInput, PaymentStatusResponse,
   PaymentTransaction, Quote, Scenario, SearchResult,
   SupportNote, SupportOrder, SupportOrderDetail, SupportRefundReason,
-  SupportRefundResponse, SupportTicketingResponse,
+  SupportRefundResponse, SupportTicketingResponse, TripType,
 } from "./types.js";
 
 export class ApiError extends Error {
@@ -161,7 +161,12 @@ export const api = {
     passengers: PassengerCounts; scenario: Scenario;
     /** OTA-021: cabin + direct-only criteria from the search form. */
     cabinClass?: CabinClass; directOnly?: boolean;
-  }) => request<{ searchId: string; status?: string; offers?: Offer[] }>("/api/v1/flight-searches", {
+    /** OTA-RT-01: trip type; returnDate is sent only for RT. */
+    tripType?: TripType; returnDate?: string;
+  }) => request<{
+    searchId: string; status?: string; offers?: Offer[];
+    tripType?: TripType; returnDate?: string | null;
+  }>("/api/v1/flight-searches", {
     method: "POST", body: JSON.stringify(body),
   }),
   getSearch: (searchId: string) =>
@@ -221,7 +226,13 @@ export const api = {
 /** POST tạo search (202) rồi poll GET tới khi có offers / trạng thái kết thúc. */
 export async function searchFlights(body: Parameters<typeof api.createSearch>[0]): Promise<SearchResult> {
   const created = await api.createSearch(body);
-  if (created.offers) return { searchId: created.searchId, status: created.status ?? "COMPLETED", offers: created.offers };
+  if (created.offers) return {
+    searchId: created.searchId, status: created.status ?? "COMPLETED",
+    offers: created.offers,
+    // OTA-RT-01: keep the echoed trip type/return date either way.
+    tripType: created.tripType ?? body.tripType,
+    returnDate: created.returnDate ?? (body.tripType === "RT" ? body.returnDate ?? null : null),
+  };
   const deadline = Date.now() + 20_000;
   for (;;) {
     const result = await api.getSearch(created.searchId);

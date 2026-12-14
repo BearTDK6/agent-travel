@@ -187,6 +187,14 @@ fieldset { border: 1px solid var(--border); border-radius: var(--radius-md); mar
 }
 .package ul { margin: var(--space-2) 0 0; padding-left: 18px; font-size: var(--text-sm); }
 .breakdown { color: var(--muted); }
+/* OTA-RT-01: trip-type radio group + round-trip leg pair. */
+.trip-type { margin-bottom: var(--space-3); }
+.trip-type-options { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.offer-legs { display: flex; flex-direction: column; gap: var(--space-3); }
+.offer-legs .offer-head + .offer-head { border-top: 1px dashed var(--border); padding-top: var(--space-3); }
+.leg-label { font-weight: 700; color: var(--accent-text); text-transform: uppercase; letter-spacing: .02em; }
+.order-legs ul, .retrieve-comparison ul { margin: var(--space-2) 0; padding-left: 18px; }
+.order-legs li, .retrieve-comparison li { margin-bottom: var(--space-1); }
 .package-price { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; border-top: 1px dashed var(--border); padding-top: var(--space-3); }
 .package-price strong { font-size: 21px; color: var(--accent-text); font-variant-numeric: tabular-nums; }
 .package-price small { color: var(--muted); }

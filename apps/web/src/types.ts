@@ -11,11 +11,39 @@ export interface PriceBreakdownLine {
   passengerType: PassengerType; count: number; unitPriceVnd: number; totalVnd: number;
 }
 export interface FareConditions { refundable: boolean; changeable: boolean; description?: string }
+
+/** OTA-RT-01 (#160): round-trip wire types, mirrored from the agreed
+ *  contract spec (the contracts package in this worktree predates it,
+ *  so nothing is imported from @ota/contracts for these). Prices and
+ *  deadlines are always the BE's numbers — the FE only displays them. */
+export type TripType = "OW" | "RT";
+export type Direction = "outbound" | "return";
+export interface OfferLegSegment {
+  flightNumber?: string; origin: string; destination: string;
+  departureAt: string; arrivalAt: string;
+}
+export interface OfferLeg {
+  direction: Direction; airlineCode: string; airlineName: string;
+  flightNumber: string; origin: string; destination: string;
+  departureAt: string; arrivalAt: string;
+  durationMinutes: number; stops: number;
+  segments?: OfferLegSegment[];
+}
+/** Pure fare (before the service fee) for one direction of a package.
+ *  Package total = sum of the direction fares + serviceFeeVnd, and the
+ *  fee is charged once per passenger per order (BE rule). */
+export interface DirectionPrice {
+  direction: Direction; totalPriceVnd: number;
+  priceBreakdown: PriceBreakdownLine[];
+}
 export interface FarePackage {
   packageId: string; name: string; bookingClass: string;
   baggageKg: number; cabinBaggageKg: number;
   totalPriceVnd: number; serviceFeeVnd: number;
   priceBreakdown: PriceBreakdownLine[]; conditions: FareConditions;
+  /** OTA-RT-01: per-direction pure fares (RT packages; OW may carry a
+   *  single outbound entry or none on older payloads). */
+  directionPrices?: DirectionPrice[];
 }
 export interface Offer {
   offerId: string; airlineCode: string; airlineName: string; flightNumber: string;
@@ -24,12 +52,21 @@ export interface Offer {
   /** OTA-021: cabin of this offer (API always sends it); the search form
    *  filters on it, so the web type keeps it instead of dropping it. */
   cabinClass?: CabinClass;
+  /** OTA-RT-01: "RT" offers carry two legs (outbound + return); the
+   *  top-level fields above always describe the outbound leg. Absent
+   *  on pre-RT payloads, which are one-way by definition. */
+  tripType?: TripType;
+  legs?: OfferLeg[];
   farePackages: FarePackage[];
   /** OTA-034: on quote/order snapshots, the package as priced by the
    *  quote (after a price change this differs from the search package). */
   selectedPackage?: FarePackage;
 }
-export interface SearchResult { searchId: string; status: string; offers: Offer[] }
+export interface SearchResult {
+  searchId: string; status: string; offers: Offer[];
+  /** OTA-RT-01: echoed by the API; returnDate only for RT searches. */
+  tripType?: TripType; returnDate?: string | null;
+}
 export interface Quote {
   quoteId: string; status: "ACTIVE" | "PRICE_CHANGED" | string;
   totalPriceVnd: number; previousTotalPriceVnd?: number; serviceFeeVnd: number;
@@ -42,6 +79,35 @@ export interface PassengerInput {
   associatedAdultIndex?: number | null;
 }
 export interface ContactInput { name: string; email: string; phone: string }
+/** OTA-043 per-direction order state; OTA-RT-01 adds the per-leg hold
+ *  code, pure fare and deadlines (all nullable until the provider
+ *  confirms that leg). */
+export interface OrderLeg {
+  direction: string; status: string; pnr?: string | null;
+  passengerCount: number; departureAt?: string | null;
+  previousDepartureAt?: string | null; scheduleChanged: boolean;
+  holdCode?: string | null; totalPriceVnd?: number | null;
+  holdUntil?: string | null; payBy?: string | null;
+}
+/** OTA-RT-01: provider Retrieve comparison for the order owner —
+ *  null until the order has been retrieved. Carries no contact/PII
+ *  beyond the passenger names already shown on the order screen. */
+export interface RetrieveComparisonLeg {
+  direction: string; status: string;
+  pnr: string | null; holdCode: string | null;
+  totalPriceVnd: number | null; departureAt: string | null;
+  segments: { flightNumber: string; origin: string; destination: string;
+    departureAt: string; arrivalAt: string }[];
+}
+export interface RetrieveComparison {
+  orderCode: string; status: string; matched: boolean;
+  checkedAt: string; retrieveVersion: number;
+  totalPriceVnd: number; serviceFeeVnd: number;
+  bookedTotalPriceVnd: number | null;
+  legs: RetrieveComparisonLeg[];
+  passengers: { passengerIndex: number; type: PassengerType;
+    firstName: string; lastName: string; directions: string[] }[];
+}
 export interface Order {
   orderId: string; orderCode?: string;
   status: "DRAFT" | "PENDING" | "HELD" | "UNKNOWN" | string;
@@ -54,10 +120,11 @@ export interface Order {
   // OTA-032: payment-lock deadline + support hand-off.
   paymentLockExpiresAt?: string | null; supportEscalatedAt?: string | null;
   // OTA-043: per-direction state + payment block (PARTIAL/schedule).
-  legs?: { direction: string; status: string; pnr?: string | null;
-    passengerCount: number; departureAt?: string | null;
-    previousDepartureAt?: string | null; scheduleChanged: boolean }[];
+  // OTA-RT-01: each leg also carries holdCode/totalPriceVnd/holdUntil/payBy.
+  legs?: OrderLeg[];
   paymentBlocked?: boolean; scheduleChanged?: boolean; priceMismatch?: boolean;
+  /** OTA-RT-01: Retrieve comparison; null/absent = never retrieved. */
+  retrieveComparison?: RetrieveComparison | null;
   /** OTA-059: server-derived confirmation summary (optional so older
    *  fixtures still typecheck; the API always sends it). */
   confirmation?: OrderConfirmationSummary;
@@ -123,9 +190,7 @@ export interface LookupOrderView {
   passengers: { type: PassengerType; firstName: string; lastName: string }[];
   contactMasked: string;
   offer: Offer; createdAt: string;
-  legs: { direction: string; status: string; passengerCount: number;
-    departureAt: string | null; previousDepartureAt: string | null;
-    scheduleChanged: boolean }[];
+  legs: OrderLeg[];
   paymentBlocked: boolean; scheduleChanged: boolean; priceMismatch: boolean;
   /** OTA-058: read-only payment summary (null = never opened).
    *  Optional here so older fixtures/payloads still typecheck; the
