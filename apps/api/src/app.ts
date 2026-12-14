@@ -9,12 +9,17 @@
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import express, { type Express, type NextFunction, type Request, type Response } from "express";
 import type {
-  CabinClass, FlightQuote, Order, OrderLookupOrderView, OrderStatus, PassengerCounts,
+  CabinClass, FlightQuote, Order, OrderLeg, OrderLookupOrderView, OrderStatus, PassengerCounts,
+  RetrieveComparison,
   OrderConfirmationStage, OrderConfirmationSummary,
   PaymentRefundReason, PaymentStatusSummary, Scenario,
   SupportAction, SupportOperations, SupportQueue,
 } from "@ota/contracts";
-import { fakeOffers, filterOffersByCriteria, orderPresentation, payloadHash, roundToThousand, searchAirports, searchAirlines, isValidAirportCode } from "./domain.js";
+import {
+  directionPricesOf, fakeOffers, filterOffersByCriteria, mergePriceBreakdowns,
+  offerLegsOf, orderPresentation, payloadHash, scaleDirectionPrices,
+  searchAirports, searchAirlines, isValidAirportCode, withOfferLegs,
+} from "./domain.js";
 import {
   errNotFound,
   errSearchExpired,
@@ -123,7 +128,7 @@ const QUOTE_TTL_MS = 15 * 60_000;
 /** OTA-018: search-cache lifetime. A search older than this is stale:
  *  its offers must not be quoted — the client re-searches instead. */
 const SEARCH_TTL_MS = 30 * 60_000;
-const SCENARIOS: Scenario[] = ["success", "price-change", "lost-response", "lost-response-unresolved", "sold-out", "rejected", "partial-return-failed", "schedule-changed"];
+const SCENARIOS: Scenario[] = ["success", "price-change", "lost-response", "lost-response-unresolved", "sold-out", "rejected", "partial-return-failed", "partial-return-unknown", "schedule-changed"];
 /** OTA-021: cabins the search form may request (contracts CabinClass). */
 const CABIN_CLASSES: CabinClass[] = ["ECONOMY", "PREMIUM_ECONOMY", "BUSINESS", "FIRST"];
 
@@ -290,7 +295,7 @@ function quoteView(q: QuoteRecord): FlightQuote {
     ...(q.previousTotalPriceVnd !== null ? { previousTotalPriceVnd: q.previousTotalPriceVnd } : {}),
     serviceFeeVnd: q.serviceFeeVnd,
     expiresAt: q.expiresAt,
-    offer: q.offer,
+    offer: withOfferLegs(q.offer),
     passengers: q.passengers,
   };
 }
@@ -309,6 +314,67 @@ function orderPaymentBlocked(o: OrderRecord): boolean {
   // OTA-056: a ticketed order must never be paid again (payBy null).
   return o.status === "PARTIAL" || o.status === "TICKETED" ||
     orderScheduleChanged(o) || orderPriceMismatch(o);
+}
+
+/** OTA-RT-01: legs with the RT fields guaranteed (legacy records
+ *  mutated/stored before the fields existed read nulls). */
+function orderLegsView(o: OrderRecord): OrderLeg[] {
+  return o.legs.map((l) => ({
+    ...l,
+    holdCode: l.holdCode ?? null,
+    totalPriceVnd: l.totalPriceVnd ?? null,
+    holdUntil: l.holdUntil ?? null,
+    payBy: l.payBy ?? null,
+  }));
+}
+
+/**
+ * OTA-RT-01 (#160): fake retrieve comparison, built from the stored
+ * order/legs/offer/passengers once a retrieve has been applied.
+ * This is a product-side comparison snapshot, NOT a live provider
+ * read — real round-trip Retrieve UAT stays open in #98.
+ */
+function retrieveComparisonView(o: OrderRecord): RetrieveComparison | null {
+  if (!o.lastRetrievedAt) return null;
+  const legs = orderLegsView(o);
+  const offerLegs = offerLegsOf(o.offer);
+  return {
+    orderCode: o.orderCode,
+    status: o.status,
+    matched:
+      legs.length > 0 &&
+      legs.every((l) => l.status === "HELD") &&
+      o.bookedTotalPriceVnd !== null &&
+      o.bookedTotalPriceVnd === o.totalPriceVnd,
+    checkedAt: o.lastRetrievedAt,
+    retrieveVersion: o.retrieveVersion,
+    totalPriceVnd: o.totalPriceVnd,
+    serviceFeeVnd: o.serviceFeeVnd,
+    bookedTotalPriceVnd: o.bookedTotalPriceVnd,
+    legs: legs.map((leg) => ({
+      direction: leg.direction,
+      status: leg.status,
+      pnr: leg.pnr,
+      holdCode: leg.holdCode,
+      totalPriceVnd: leg.totalPriceVnd,
+      departureAt: leg.departureAt,
+      segments: (offerLegs.find((l) => l.direction === leg.direction)?.segments ?? [])
+        .map((seg) => ({
+          flightNumber: seg.flightNumber,
+          origin: seg.origin,
+          destination: seg.destination,
+          departureAt: seg.departureAt,
+          arrivalAt: seg.arrivalAt,
+        })),
+    })),
+    passengers: o.passengers.map((p, i) => ({
+      passengerIndex: i,
+      type: p.type,
+      firstName: p.firstName,
+      lastName: p.lastName,
+      directions: legs.map((l) => l.direction),
+    })),
+  };
 }
 
 function orderView(o: OrderRecord, confirmation: OrderConfirmationSummary): Order {
@@ -339,14 +405,16 @@ function orderView(o: OrderRecord, confirmation: OrderConfirmationSummary): Orde
     paymentLockExpiresAt: o.paymentLockExpiresAt,
     supportEscalatedAt: o.supportEscalatedAt,
     // OTA-043: per-direction state + payment block.
-    legs: o.legs,
+    legs: orderLegsView(o),
     paymentBlocked,
     scheduleChanged,
     priceMismatch,
     confirmation,
+    // OTA-RT-01: null until a retrieve has been applied.
+    retrieveComparison: retrieveComparisonView(o),
     passengers: o.passengers,
     contact: o.contact,
-    offer: o.offer,
+    offer: withOfferLegs(o.offer),
     scenario: o.scenario,
     createdAt: o.createdAt,
     nextStep,
@@ -466,7 +534,7 @@ function lookupOrderView(
       type: p.type, firstName: p.firstName, lastName: p.lastName,
     })),
     contactMasked: maskContact(o.contact),
-    offer: o.offer,
+    offer: withOfferLegs(o.offer),
     createdAt: o.createdAt,
     // OTA-043: leg state, but no per-leg PNR in the lookup view.
     legs: o.legs.map((l) => ({
@@ -946,6 +1014,31 @@ export function createApp(
       return badRequest(res, "directOnly phải là true/false.");
     }
     const directOnly = body.directOnly === true;
+    // OTA-RT-01 (#160): trip type resolution. Omitted tripType +
+    // returnDate = RT; omitted both = OW; OW+returnDate, RT without
+    // returnDate, any other tripType (incl. "MC"), and a malformed /
+    // past / before-departure returnDate are structural 400s.
+    // returnDate == departureDate (same-day return) is valid.
+    if (body.tripType !== undefined && body.tripType !== "OW" && body.tripType !== "RT") {
+      return badRequest(res, "Loại chuyến phải là OW (một chiều) hoặc RT (khứ hồi).");
+    }
+    if (body.returnDate !== undefined && !validDateString(body.returnDate)) {
+      return badRequest(res, "Ngày về phải có dạng YYYY-MM-DD.");
+    }
+    const returnDate = typeof body.returnDate === "string" ? body.returnDate : null;
+    const tripType: "OW" | "RT" =
+      body.tripType === "OW" || body.tripType === "RT"
+        ? body.tripType
+        : returnDate ? "RT" : "OW";
+    if (tripType === "OW" && returnDate) {
+      return badRequest(res, "Chuyến một chiều không có ngày về.");
+    }
+    if (tripType === "RT" && !returnDate) {
+      return badRequest(res, "Chuyến khứ hồi cần ngày về.");
+    }
+    if (returnDate && (returnDate < todayInVietnam() || returnDate < body.departureDate)) {
+      return badRequest(res, "Ngày về không được ở quá khứ hoặc trước ngày đi.");
+    }
 
     // OTA-067: artificial source latency for mock load measurement
     // (FAKE_PROVIDER_LATENCY_MS, default 0 = off). Lets load runs
@@ -966,12 +1059,12 @@ export function createApp(
     // offers are exactly what the customer asked for, so quotes made from
     // this search can never escape the chosen cabin / direct-only filter.
     const offers = filterOffersByCriteria(
-      fakeOffers(origin, destination, body.departureDate, passengers),
+      fakeOffers(origin, destination, body.departureDate, passengers, { tripType, returnDate }),
       { cabinClass, directOnly },
     );
     await store.createSearch({
       searchId, sessionId, origin, destination,
-      departureDate: body.departureDate, passengers, scenario,
+      departureDate: body.departureDate, tripType, returnDate, passengers, scenario,
       expiresAt,
       providerRef,
       feeVersion: config.version,
@@ -993,7 +1086,7 @@ export function createApp(
       passengers,
       offers,
     }));
-    res.status(202).json({ searchId, status: "COMPLETED", expiresAt });
+    res.status(202).json({ searchId, status: "COMPLETED", tripType, returnDate, expiresAt });
   }));
 
   app.get("/api/v1/flight-searches/:searchId", wrap(async (req, res) => {
@@ -1007,10 +1100,12 @@ export function createApp(
       origin: search.origin,
       destination: search.destination,
       departureDate: search.departureDate,
+      tripType: search.tripType ?? "OW",
+      returnDate: search.returnDate ?? null,
       passengers: search.passengers,
       scenario: search.scenario,
       expiresAt: search.expiresAt,
-      offers: search.offers,
+      offers: search.offers.map(withOfferLegs),
     });
   }));
 
@@ -1048,13 +1143,15 @@ export function createApp(
       const alreadyQuoted = await store.hasQuoteFor(sessionId, search.searchId, offer.offerId, pkg.packageId);
       // Scale fare lines +8% (fee unchanged) so the invariant
       // totalPriceVnd = sum(priceBreakdown) + serviceFeeVnd still holds.
-      const priceBreakdown = pkg.priceBreakdown.map((line) => {
-        const unitPriceVnd = roundToThousand(line.unitPriceVnd * 1.08);
-        return { ...line, unitPriceVnd, totalVnd: unitPriceVnd * line.count };
-      });
+      // OTA-RT-01: scale every direction too — total stays
+      // sum(directionPrices) + serviceFeeVnd, fee charged once.
+      const directionPrices = scaleDirectionPrices(directionPricesOf(pkg));
+      const priceBreakdown = mergePriceBreakdowns(
+        directionPrices.map((d) => d.priceBreakdown),
+      );
       totalPriceVnd =
-        priceBreakdown.reduce((sum, l) => sum + l.totalVnd, 0) + pkg.serviceFeeVnd;
-      selectedPackage = { ...pkg, priceBreakdown, totalPriceVnd };
+        directionPrices.reduce((sum, d) => sum + d.totalPriceVnd, 0) + pkg.serviceFeeVnd;
+      selectedPackage = { ...pkg, priceBreakdown, directionPrices, totalPriceVnd };
       if (!alreadyQuoted) {
         status = "PRICE_CHANGED";
         previousTotalPriceVnd = pkg.totalPriceVnd;

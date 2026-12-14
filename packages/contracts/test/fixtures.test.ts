@@ -97,7 +97,8 @@ describe("OTA-011 provider scenarios", () => {
     expect(new Set(names).size).toBe(names.length);
     expect(names.sort()).toEqual([
       "lost-response", "lost-response-unresolved", "partial-return-failed",
-      "price-change", "rejected", "schedule-changed", "sold-out", "success",
+      "partial-return-unknown", "price-change", "rejected",
+      "schedule-changed", "sold-out", "success",
     ]);
     expect(FIXTURE_SCENARIOS.filter((s) => s.kind === "success")).toHaveLength(1);
     for (const s of FIXTURE_SCENARIOS) {

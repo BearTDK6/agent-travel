@@ -36,11 +36,15 @@ với fake provider):
 | `lost-response` | Mất phản hồi giữ chỗ → `UNKNOWN`, đối soát theo `client_ref` ra HELD, không gửi lại Book |
 | `lost-response-unresolved` | Đối soát chưa kết luận được → giữ `UNKNOWN`/hỗ trợ xử lý, không đoán PNR |
 | `partial-return-failed` | Chiều đi giữ được, chiều về bị từ chối → `PARTIAL` |
+| `partial-return-unknown` | Chiều đi giữ được, chiều về chưa rõ kết quả → `PARTIAL` (OTA-RT-01) |
 | `schedule-changed` | Giờ bay thay đổi sau giữ chỗ, chặn thanh toán tới khi khách xác nhận |
 
 - **Tìm chuyến:** lịch giả cố định 5 chuyến (gồm VN210 hai giờ khác
   nhau, VJ120 hai gói cùng booking class) trong `apps/api/src/domain.ts`;
   giá theo tuyến xác định bằng hash, ADT 100% / CHD 75% / INF 10%.
+  Khứ hồi (OTA-RT-01): chiều về cùng template với chiều đi, bay
+  ngược tuyến vào `returnDate`; phí dịch vụ tính một lần/đơn — xem
+  `docs/round-trip.md`.
 - **Phản hồi chậm:** `FAKE_PROVIDER_LATENCY_MS` (OTA-067, mặc định 0)
   cộng độ trễ giả lập vào đường tìm chuyến của fake provider để đo
   hiệu năng/quota.

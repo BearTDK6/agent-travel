@@ -1,7 +1,9 @@
 # Multi-PNR, partial và đổi lịch bay (OTA-043, #44)
 
-Trạng thái: fake/mock only. Chưa bán khứ hồi thật (round-trip chưa mở
-bán — xem #98), chưa nối adapter hãng thật (OTA-002). Tài liệu này mô
+Trạng thái: fake/mock only. Khứ hồi phía sản phẩm đã mở trên fake
+(OTA-RT-01 #160, xem `docs/round-trip.md`); chưa bán khứ hồi thật
+(UAT Retrieve thật còn mở ở #98), chưa nối adapter hãng thật
+(OTA-002/#3). Tài liệu này mô
 tả mô hình dữ liệu + quy tắc dừng thanh toán để khi nối thật chỉ thay
 seam của provider (`confirmHold` / `retrieveBooking` /
 `lookupByReference` trong `apps/worker/src/hold.ts`).
@@ -22,6 +24,9 @@ hãng: khứ hồi thường là 2 PNR riêng (đi/về), một chiều là 1 le
 | `previous_departure_at` | Giờ khởi hành đã đặt, khi hãng đổi lịch |
 | `schedule_changed` | Hãng đã đổi giờ của leg này |
 | `reason` | Lý do máy đọc được khi leg bị từ chối (vd `RETURN_SOLD_OUT`) |
+| `hold_code` | Mã giữ chỗ riêng của leg (OTA-RT-01; null nếu chưa HELD) |
+| `total_price_vnd` | Tiền vé thuần của chiều, chưa phí dịch vụ (OTA-RT-01) |
+| `hold_until` / `pay_by` | Hạn giữ / hạn thanh toán của leg (OTA-RT-01; PARTIAL: leg HELD giữ `hold_until`, `pay_by` null) |
 
 Đơn tạo trước OTA-043 không có dòng `order_pnrs`: API tự tổng hợp leg
 `outbound` từ trạng thái/PNR/số khách/giờ bay của đơn khi đọc
@@ -33,8 +38,8 @@ che; tra cứu bằng OTP thấy leg **không kèm PNR**.
 
 `aggregateLegStatus(legs)`:
 
-- Có leg `HELD` **và** leg `REJECTED` → đơn `PARTIAL` (kiểm tra đầu
-  tiên, kể cả khi còn leg `UNKNOWN`).
+- Có leg `HELD` **và** leg `REJECTED` hoặc `UNKNOWN` → đơn
+  `PARTIAL` (OTA-RT-01; một leg `UNKNOWN` đơn lẻ vẫn là `UNKNOWN`).
 - Tất cả `HELD` → `HELD`; tất cả `REJECTED` → `REJECTED`.
 - Còn leg `UNKNOWN` → `UNKNOWN` (không đoán leg còn thiếu).
 - Còn lại → `PENDING`.
@@ -76,6 +81,8 @@ Hai scenario mới (chọn khi tìm chuyến, như các scenario demo khác):
 - `partial-return-failed`: chiều đi `HELD` với PNR riêng
   (`pnrFor(clientRef + ":outbound")`), chiều về `REJECTED`
   (`RETURN_SOLD_OUT`) → đơn `PARTIAL`.
+- `partial-return-unknown` (OTA-RT-01): chiều đi `HELD`, chiều về
+  `UNKNOWN` (`RETURN_UNKNOWN`) → đơn `PARTIAL`, khóa thanh toán.
 - `schedule-changed`: giữ chỗ thành công nhưng giờ bay dời **+90 phút**
   → đơn `HELD` + `scheduleChanged`, thanh toán bị chặn.
 

@@ -31,6 +31,9 @@ CREATE TABLE IF NOT EXISTS flight_searches (
   expires_at TIMESTAMPTZ,
   provider_ref TEXT,
   fee_version INTEGER,
+  -- OTA-RT-01 (#160): round-trip search (legacy rows read OW / NULL).
+  trip_type TEXT,
+  return_date TEXT,
   offers JSONB NOT NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -38,6 +41,9 @@ CREATE TABLE IF NOT EXISTS flight_searches (
 ALTER TABLE flight_searches ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;
 ALTER TABLE flight_searches ADD COLUMN IF NOT EXISTS provider_ref TEXT;
 ALTER TABLE flight_searches ADD COLUMN IF NOT EXISTS fee_version INTEGER;
+-- OTA-RT-01 (#160): backfill for databases created before RT search.
+ALTER TABLE flight_searches ADD COLUMN IF NOT EXISTS trip_type TEXT;
+ALTER TABLE flight_searches ADD COLUMN IF NOT EXISTS return_date TEXT;
 CREATE TABLE IF NOT EXISTS quotes (
   quote_id UUID PRIMARY KEY,
   search_id UUID NOT NULL REFERENCES flight_searches(search_id),
@@ -382,9 +388,19 @@ CREATE TABLE IF NOT EXISTS order_pnrs (
   previous_departure_at TIMESTAMPTZ,
   schedule_changed BOOLEAN NOT NULL DEFAULT false,
   reason TEXT,
+  -- OTA-RT-01 (#160): per-direction hold code / pure fare / deadlines.
+  hold_code TEXT,
+  total_price_vnd BIGINT,
+  hold_until TIMESTAMPTZ,
+  pay_by TIMESTAMPTZ,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   PRIMARY KEY (order_id, direction)
 );
+-- OTA-RT-01 (#160): backfill for order_pnrs created before RT legs.
+ALTER TABLE order_pnrs ADD COLUMN IF NOT EXISTS hold_code TEXT;
+ALTER TABLE order_pnrs ADD COLUMN IF NOT EXISTS total_price_vnd BIGINT;
+ALTER TABLE order_pnrs ADD COLUMN IF NOT EXISTS hold_until TIMESTAMPTZ;
+ALTER TABLE order_pnrs ADD COLUMN IF NOT EXISTS pay_by TIMESTAMPTZ;
 -- OTA-043: when the provider last moved a departure on this order.
 -- Non-NULL blocks payment (pay_by / payment lock cleared by worker)
 -- until support resolves the change with the customer.

@@ -205,20 +205,148 @@ export interface ConfirmHoldResult {
 /** OTA-043: how far the fake schedule-change moves the departure. */
 export const SCHEDULE_CHANGE_OFFSET_MINUTES = 90;
 
-function singleLeg(
-  status: ProviderLeg["status"],
-  pnr: string | null,
-  reason: string | null = null,
-  scheduleChanged = false,
+/**
+ * OTA-RT-01 (#160): what the worker needs to know about the order's
+ * trip shape, read from orders.offer JSON (offer.tripType +
+ * offer.legs + selectedPackage.directionPrices). Optional everywhere:
+ * omitted = legacy one-way order, exactly the pre-RT behaviour.
+ */
+export interface HoldTripContext {
+  tripType?: "OW" | "RT";
+  legs?: { direction: "outbound" | "return"; departureAt?: string | null }[];
+  directionPrices?: { direction: "outbound" | "return"; totalPriceVnd: number }[];
+}
+
+/** Parse a HoldTripContext out of a stored offer snapshot (defensive:
+ *  legacy offers have no legs/directionPrices and read as OW). */
+export function tripContextFromOffer(offer: unknown): HoldTripContext {
+  if (!offer || typeof offer !== "object") return {};
+  const o = offer as Record<string, unknown>;
+  const legs = Array.isArray(o.legs)
+    ? o.legs.flatMap((l) => {
+        if (!l || typeof l !== "object") return [];
+        const leg = l as Record<string, unknown>;
+        if (leg.direction !== "outbound" && leg.direction !== "return") return [];
+        return [{
+          direction: leg.direction as "outbound" | "return",
+          departureAt: typeof leg.departureAt === "string" ? leg.departureAt : null,
+        }];
+      })
+    : undefined;
+  const selected = o.selectedPackage && typeof o.selectedPackage === "object"
+    ? (o.selectedPackage as Record<string, unknown>)
+    : null;
+  const directionPrices = selected && Array.isArray(selected.directionPrices)
+    ? selected.directionPrices.flatMap((d) => {
+        if (!d || typeof d !== "object") return [];
+        const dp = d as Record<string, unknown>;
+        if ((dp.direction !== "outbound" && dp.direction !== "return") ||
+            typeof dp.totalPriceVnd !== "number") return [];
+        return [{
+          direction: dp.direction as "outbound" | "return",
+          totalPriceVnd: dp.totalPriceVnd,
+        }];
+      })
+    : undefined;
+  return {
+    tripType: o.tripType === "RT" ? "RT" : "OW",
+    ...(legs && legs.length > 0 ? { legs } : {}),
+    ...(directionPrices && directionPrices.length > 0 ? { directionPrices } : {}),
+  };
+}
+
+type Direction = "outbound" | "return";
+
+function isRoundTrip(trip?: HoldTripContext): boolean {
+  return trip?.tripType === "RT" ||
+    (trip?.legs?.some((l) => l.direction === "return") ?? false);
+}
+
+/** Pure fare of one direction: directionPrices when known, else the
+ *  whole fare on outbound (OW / legacy) and unknown on return. */
+function directionTotalVnd(
+  direction: Direction,
+  orderTotalVnd: number,
+  serviceFeeVnd: number,
+  trip?: HoldTripContext,
+): number | null {
+  const known = trip?.directionPrices?.find((d) => d.direction === direction);
+  if (known) return known.totalPriceVnd;
+  return direction === "outbound" ? orderTotalVnd - serviceFeeVnd : null;
+}
+
+interface LegSpec {
+  direction: Direction;
+  status: ProviderLeg["status"];
+  reason?: string | null;
+  scheduleChanged?: boolean;
+  /** Price-change: scale this leg's pure fare by PRICE_CHANGE_FACTOR. */
+  scaleFare?: boolean;
+}
+
+/**
+ * Build provider legs with deterministic per-direction PNR/hold code.
+ * RT: pnrFor/holdCodeFor(clientRef + ":outbound" | ":return"), the
+ * order-level pnr/hold_code mirror outbound. OW keeps the pre-RT
+ * pnrFor/holdCodeFor(clientRef) — except the partial scenarios, whose
+ * outbound PNR has always been pnrFor(clientRef + ":outbound").
+ * Only HELD legs carry pnr/holdCode; totalPriceVnd is recorded
+ * whenever the direction fare is known.
+ */
+function buildLegs(
+  clientRef: string,
+  specs: LegSpec[],
+  orderTotalVnd: number,
+  serviceFeeVnd: number,
+  trip?: HoldTripContext,
 ): ProviderLeg[] {
-  return [{
-    direction: "outbound",
-    status,
-    pnr,
-    reason,
-    scheduleChanged,
-    ...(scheduleChanged ? { departureOffsetMinutes: SCHEDULE_CHANGE_OFFSET_MINUTES } : {}),
-  }];
+  const rt = isRoundTrip(trip);
+  const partial = specs.length > 1 && specs.some((l) => l.status !== "HELD");
+  return specs.map((spec) => {
+    const held = spec.status === "HELD";
+    const pnrRef = rt || partial ? `${clientRef}:${spec.direction}` : clientRef;
+    const holdRef = rt ? `${clientRef}:${spec.direction}` : clientRef;
+    const fare = directionTotalVnd(spec.direction, orderTotalVnd, serviceFeeVnd, trip);
+    return {
+      direction: spec.direction,
+      status: spec.status,
+      pnr: held ? pnrFor(pnrRef) : null,
+      holdCode: held ? holdCodeFor(holdRef) : null,
+      totalPriceVnd: fare === null
+        ? null
+        : spec.scaleFare
+          ? roundToThousand(fare * PRICE_CHANGE_FACTOR)
+          : fare,
+      departureAt:
+        trip?.legs?.find((l) => l.direction === spec.direction)?.departureAt ?? null,
+      reason: spec.reason ?? null,
+      scheduleChanged: spec.scheduleChanged ?? false,
+      ...(spec.scheduleChanged
+        ? { departureOffsetMinutes: SCHEDULE_CHANGE_OFFSET_MINUTES }
+        : {}),
+    };
+  });
+}
+
+function directionsFor(scenario: string | null, trip?: HoldTripContext): Direction[] {
+  if (scenario === "partial-return-failed" || scenario === "partial-return-unknown" ||
+      isRoundTrip(trip)) {
+    return ["outbound", "return"];
+  }
+  return ["outbound"];
+}
+
+function heldLegs(
+  clientRef: string,
+  orderTotalVnd: number,
+  serviceFeeVnd: number,
+  trip?: HoldTripContext,
+): ProviderLeg[] {
+  return buildLegs(
+    clientRef,
+    directionsFor(null, trip).map((direction) => ({ direction, status: "HELD" as const })),
+    orderTotalVnd, serviceFeeVnd, trip,
+  );
 }
 
 /**
@@ -235,72 +363,106 @@ function singleLeg(
  *   rejected       → rejected (provider refuses the hold)
  *   partial-return-failed → partial (OTA-043: outbound held on its own
  *                    PNR, return refused — payment blocked, support)
+ *   partial-return-unknown → partial (OTA-RT-01: outbound held, return
+ *                    outcome unknown — payment blocked, support)
  *   schedule-changed → held, but the departure moved +90m (OTA-043:
  *                    payment blocked until the customer accepts)
  * Any other scenario behaves like success (defensive default).
+ * OTA-RT-01: with an RT trip context every outcome carries both legs
+ * (success: 2 HELD with distinct PNR/hold code; lost-response: both
+ * UNKNOWN; rejected/sold-out: both REJECTED).
  */
 export function confirmHold(
   clientRef: string,
   scenario: string | null,
   orderTotalVnd: number,
   serviceFeeVnd: number,
+  trip?: HoldTripContext,
 ): ConfirmHoldResult {
-  if (scenario === "sold-out") {
-    return { outcome: "rejected", pnr: null, confirmedTotalVnd: null, priceDeltaVnd: null, reason: "SOLD_OUT", legs: singleLeg("REJECTED", null, "SOLD_OUT") };
-  }
-  if (scenario === "rejected") {
-    return { outcome: "rejected", pnr: null, confirmedTotalVnd: null, priceDeltaVnd: null, reason: "PROVIDER_REJECTED", legs: singleLeg("REJECTED", null, "PROVIDER_REJECTED") };
+  const directions = directionsFor(scenario, trip);
+  const legsFor = (specs: LegSpec[]) =>
+    buildLegs(clientRef, specs, orderTotalVnd, serviceFeeVnd, trip);
+  if (scenario === "sold-out" || scenario === "rejected") {
+    const reason = scenario === "sold-out" ? "SOLD_OUT" : "PROVIDER_REJECTED";
+    return {
+      outcome: "rejected", pnr: null, confirmedTotalVnd: null,
+      priceDeltaVnd: null, reason,
+      legs: legsFor(directions.map((direction) => ({
+        direction, status: "REJECTED" as const, reason,
+      }))),
+    };
   }
   if (scenario === "lost-response" || scenario === "lost-response-unresolved") {
-    return { outcome: "unknown", pnr: null, confirmedTotalVnd: null, priceDeltaVnd: null, reason: null, legs: singleLeg("UNKNOWN", null) };
+    return {
+      outcome: "unknown", pnr: null, confirmedTotalVnd: null,
+      priceDeltaVnd: null, reason: null,
+      legs: legsFor(directions.map((direction) => ({
+        direction, status: "UNKNOWN" as const,
+      }))),
+    };
   }
-  if (scenario === "partial-return-failed") {
-    // OTA-043: multi-PNR — outbound held on its own PNR, return
-    // refused. No confirmed total: the price of a half trip is not a
-    // price the customer may pay.
-    const outboundPnr = pnrFor(`${clientRef}:outbound`);
+  if (scenario === "partial-return-failed" || scenario === "partial-return-unknown") {
+    // OTA-043 / OTA-RT-01: multi-PNR — outbound held on its own PNR,
+    // return refused (or unknown). No confirmed total: the price of a
+    // half trip is not a price the customer may pay.
+    const returnStatus = scenario === "partial-return-failed" ? "REJECTED" : "UNKNOWN";
+    const reason = scenario === "partial-return-failed"
+      ? "RETURN_SOLD_OUT" : "RETURN_UNKNOWN";
+    const legs = legsFor([
+      { direction: "outbound", status: "HELD" },
+      { direction: "return", status: returnStatus, reason },
+    ]);
     return {
       outcome: "partial",
-      pnr: outboundPnr,
+      pnr: legs[0].pnr,
       confirmedTotalVnd: null,
       priceDeltaVnd: null,
-      reason: "RETURN_SOLD_OUT",
-      legs: [
-        { direction: "outbound", status: "HELD", pnr: outboundPnr, reason: null, scheduleChanged: false },
-        { direction: "return", status: "REJECTED", pnr: null, reason: "RETURN_SOLD_OUT", scheduleChanged: false },
-      ],
+      reason,
+      legs,
     };
   }
   if (scenario === "schedule-changed") {
-    const pnr = pnrFor(clientRef);
+    const legs = legsFor(directions.map((direction) => ({
+      direction,
+      status: "HELD" as const,
+      scheduleChanged: direction === "outbound",
+    })));
     return {
       outcome: "held",
-      pnr,
+      pnr: legs[0].pnr,
       confirmedTotalVnd: orderTotalVnd,
       priceDeltaVnd: 0,
       reason: null,
-      legs: singleLeg("HELD", pnr, null, true),
+      legs,
     };
   }
   if (scenario === "price-change") {
+    // OTA-RT-01: scale each direction's pure fare; fee charged once,
+    // unchanged. OW reduces to the pre-RT formula.
+    const legs = legsFor(directions.map((direction) => ({
+      direction, status: "HELD" as const, scaleFare: true,
+    })));
     const confirmedTotalVnd =
-      roundToThousand((orderTotalVnd - serviceFeeVnd) * PRICE_CHANGE_FACTOR) + serviceFeeVnd;
+      legs.reduce((sum, l) => sum + (l.totalPriceVnd ?? 0), 0) + serviceFeeVnd;
     return {
       outcome: "held",
-      pnr: pnrFor(clientRef),
+      pnr: legs[0].pnr,
       confirmedTotalVnd,
       priceDeltaVnd: confirmedTotalVnd - orderTotalVnd,
       reason: null,
-      legs: singleLeg("HELD", pnrFor(clientRef)),
+      legs,
     };
   }
+  const legs = legsFor(directions.map((direction) => ({
+    direction, status: "HELD" as const,
+  })));
   return {
     outcome: "held",
-    pnr: pnrFor(clientRef),
+    pnr: legs[0].pnr,
     confirmedTotalVnd: orderTotalVnd,
     priceDeltaVnd: 0,
     reason: null,
-    legs: singleLeg("HELD", pnrFor(clientRef)),
+    legs,
   };
 }
 
@@ -353,22 +515,37 @@ export function retrieveBooking(
   orderTotalVnd: number,
   serviceFeeVnd: number,
   sourceVersion: number,
+  trip?: HoldTripContext,
 ): RetrieveBookingResult {
   if (scenario === "lost-response-unresolved") {
     // OTA-032: the provider cannot confirm or deny this reference yet.
     // found=false — a retrieve must not guess HELD/REJECTED from it.
-    return { found: false, status: "UNKNOWN", pnr: null, confirmedTotalVnd: null, priceDeltaVnd: null, reason: "REFERENCE_INCONCLUSIVE", sourceVersion, legs: singleLeg("UNKNOWN", null) };
+    return {
+      found: false, status: "UNKNOWN", pnr: null, confirmedTotalVnd: null,
+      priceDeltaVnd: null, reason: "REFERENCE_INCONCLUSIVE", sourceVersion,
+      legs: buildLegs(clientRef,
+        directionsFor(scenario, trip).map((direction) => ({
+          direction, status: "UNKNOWN" as const,
+        })),
+        orderTotalVnd, serviceFeeVnd, trip),
+    };
   }
-  if (scenario === "sold-out") {
-    return { found: true, status: "REJECTED", pnr: null, confirmedTotalVnd: null, priceDeltaVnd: null, reason: "SOLD_OUT", sourceVersion, legs: singleLeg("REJECTED", null, "SOLD_OUT") };
-  }
-  if (scenario === "rejected") {
-    return { found: true, status: "REJECTED", pnr: null, confirmedTotalVnd: null, priceDeltaVnd: null, reason: "PROVIDER_REJECTED", sourceVersion, legs: singleLeg("REJECTED", null, "PROVIDER_REJECTED") };
+  if (scenario === "sold-out" || scenario === "rejected") {
+    const reason = scenario === "sold-out" ? "SOLD_OUT" : "PROVIDER_REJECTED";
+    return {
+      found: true, status: "REJECTED", pnr: null, confirmedTotalVnd: null,
+      priceDeltaVnd: null, reason, sourceVersion,
+      legs: buildLegs(clientRef,
+        directionsFor(scenario, trip).map((direction) => ({
+          direction, status: "REJECTED" as const, reason,
+        })),
+        orderTotalVnd, serviceFeeVnd, trip),
+    };
   }
   // Held at the provider — including lost-response, where confirmHold
   // says "unknown" only because the response never arrived. Retrieve
   // resolves that uncertainty from the provider's own record.
-  const confirm = confirmHold(clientRef, scenario, orderTotalVnd, serviceFeeVnd);
+  const confirm = confirmHold(clientRef, scenario, orderTotalVnd, serviceFeeVnd, trip);
   if (confirm.outcome === "partial") {
     // OTA-043: provider truth is a half-held trip.
     return {
@@ -382,17 +559,20 @@ export function retrieveBooking(
       legs: confirm.legs,
     };
   }
+  const legs = confirm.outcome === "held"
+    ? confirm.legs
+    : heldLegs(clientRef, orderTotalVnd, serviceFeeVnd, trip);
   return {
     found: true,
     status: "HELD",
-    pnr: confirm.pnr ?? pnrFor(clientRef),
+    pnr: legs[0]?.pnr ?? pnrFor(clientRef),
     confirmedTotalVnd: confirm.confirmedTotalVnd ?? orderTotalVnd,
     priceDeltaVnd: confirm.priceDeltaVnd ?? 0,
     reason: null,
     sourceVersion,
-    // lost-response confirm says UNKNOWN leg; the provider record
+    // lost-response confirm says UNKNOWN legs; the provider record
     // found here is HELD, so mirror that, not the lost response.
-    legs: confirm.outcome === "held" ? confirm.legs : singleLeg("HELD", confirm.pnr ?? pnrFor(clientRef)),
+    legs,
   };
 }
 
@@ -429,11 +609,20 @@ export function lookupByReference(
   scenario: string | null,
   orderTotalVnd: number,
   serviceFeeVnd: number,
+  trip?: HoldTripContext,
 ): ReferenceLookupResult {
   if (scenario === "lost-response-unresolved") {
-    return { outcome: "inconclusive", pnr: null, confirmedTotalVnd: null, priceDeltaVnd: null, reason: "REFERENCE_INCONCLUSIVE", legs: singleLeg("UNKNOWN", null) };
+    return {
+      outcome: "inconclusive", pnr: null, confirmedTotalVnd: null,
+      priceDeltaVnd: null, reason: "REFERENCE_INCONCLUSIVE",
+      legs: buildLegs(clientRef,
+        directionsFor(scenario, trip).map((direction) => ({
+          direction, status: "UNKNOWN" as const,
+        })),
+        orderTotalVnd, serviceFeeVnd, trip),
+    };
   }
-  const confirm = confirmHold(clientRef, scenario, orderTotalVnd, serviceFeeVnd);
+  const confirm = confirmHold(clientRef, scenario, orderTotalVnd, serviceFeeVnd, trip);
   if (confirm.outcome === "rejected") {
     return { outcome: "rejected", pnr: null, confirmedTotalVnd: null, priceDeltaVnd: null, reason: confirm.reason, legs: confirm.legs };
   }
@@ -443,13 +632,16 @@ export function lookupByReference(
   // Held on lookup — including "lost-response": the response was lost,
   // not the hold. confirmHold's unknown has no PNR/total, so fall back
   // to the deterministic PNR and the accepted total.
+  const legs = confirm.outcome === "held"
+    ? confirm.legs
+    : heldLegs(clientRef, orderTotalVnd, serviceFeeVnd, trip);
   return {
     outcome: "held",
-    pnr: confirm.pnr ?? pnrFor(clientRef),
+    pnr: legs[0]?.pnr ?? pnrFor(clientRef),
     confirmedTotalVnd: confirm.confirmedTotalVnd ?? orderTotalVnd,
     priceDeltaVnd: confirm.priceDeltaVnd ?? 0,
     reason: null,
-    legs: confirm.outcome === "held" ? confirm.legs : singleLeg("HELD", confirm.pnr ?? pnrFor(clientRef)),
+    legs,
   };
 }
 
@@ -539,7 +731,8 @@ const CLAIM_PENDING_SQL = `
 const SELECT_ORDER_PRICING_SQL = `
   SELECT total_price_vnd, service_fee_vnd,
          (SELECT count(*) FROM order_passengers WHERE order_id = orders.id) AS passenger_count,
-         offer->>'departureAt' AS departure_at
+         offer->>'departureAt' AS departure_at,
+         offer, hold_until, pay_by
   FROM orders
   WHERE id = $1`;
 
@@ -550,6 +743,27 @@ interface OrderPricing {
   passengerCount: number;
   /** OTA-043: booked outbound departure from the offer snapshot. */
   departureAt: string | null;
+  /** OTA-RT-01: trip shape from orders.offer JSON. */
+  trip: HoldTripContext;
+  /** OTA-RT-01: already-recorded order deadlines (COALESCE targets),
+   *  so leg deadlines mirror the order's, never a fresh guess. */
+  holdUntil: Date | null;
+  payBy: Date | null;
+}
+
+function toDateOrNull(v: unknown): Date | null {
+  if (v instanceof Date) return Number.isNaN(v.getTime()) ? null : v;
+  if (typeof v === "string") {
+    const d = new Date(v);
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+  return null;
+}
+
+/** OTA-RT-01: order-level hold code mirrors the outbound leg. */
+function outboundHoldCode(legs: ProviderLeg[], clientRef: string): string {
+  return legs.find((l) => l.direction === "outbound")?.holdCode ??
+    holdCodeFor(clientRef);
 }
 
 async function readOrderPricing(
@@ -561,6 +775,9 @@ async function readOrderPricing(
     service_fee_vnd: unknown;
     passenger_count: unknown;
     departure_at: unknown;
+    offer?: unknown;
+    hold_until?: unknown;
+    pay_by?: unknown;
   }>(SELECT_ORDER_PRICING_SQL, [orderId]);
   if (rows.length === 0) throw new Error(`no order ${orderId}`);
   return {
@@ -568,6 +785,9 @@ async function readOrderPricing(
     serviceFeeVnd: Number(rows[0].service_fee_vnd),
     passengerCount: Number(rows[0].passenger_count ?? 0),
     departureAt: typeof rows[0].departure_at === "string" ? rows[0].departure_at : null,
+    trip: tripContextFromOffer(rows[0].offer),
+    holdUntil: toDateOrNull(rows[0].hold_until),
+    payBy: toDateOrNull(rows[0].pay_by),
   };
 }
 
@@ -580,38 +800,68 @@ async function readOrderPricing(
 const UPSERT_ORDER_PNR_SQL = `
   INSERT INTO order_pnrs
     (order_id, direction, status, pnr, passenger_count, departure_at,
-     previous_departure_at, schedule_changed, reason, updated_at)
-  VALUES ($1, $2, $3, $4, $5, $6::timestamptz, $7::timestamptz, $8, $9, $10::timestamptz)
+     previous_departure_at, schedule_changed, reason, updated_at,
+     hold_code, total_price_vnd, hold_until, pay_by)
+  VALUES ($1, $2, $3, $4, $5, $6::timestamptz, $7::timestamptz, $8, $9,
+          $10::timestamptz, $11, $12, $13::timestamptz, $14::timestamptz)
   ON CONFLICT (order_id, direction) DO UPDATE SET
     status = EXCLUDED.status, pnr = EXCLUDED.pnr,
     passenger_count = EXCLUDED.passenger_count,
     departure_at = EXCLUDED.departure_at,
     previous_departure_at = EXCLUDED.previous_departure_at,
     schedule_changed = EXCLUDED.schedule_changed,
-    reason = EXCLUDED.reason, updated_at = EXCLUDED.updated_at`;
+    reason = EXCLUDED.reason, updated_at = EXCLUDED.updated_at,
+    hold_code = EXCLUDED.hold_code,
+    total_price_vnd = EXCLUDED.total_price_vnd,
+    hold_until = EXCLUDED.hold_until, pay_by = EXCLUDED.pay_by`;
 
 async function upsertLegs(
   client: DbClient,
   orderId: string,
   legs: ProviderLeg[],
-  pricing: Pick<OrderPricing, "passengerCount" | "departureAt">,
+  pricing: Pick<OrderPricing, "passengerCount" | "departureAt"> &
+    Partial<Pick<OrderPricing, "holdUntil" | "payBy">>,
   now: Date,
+  opts: { holdUntil?: Date | null; payBy?: Date | null } = {},
 ): Promise<void> {
-  const booked = pricing.departureAt ? new Date(pricing.departureAt) : null;
-  const bookedValid = booked && !Number.isNaN(booked.getTime()) ? booked : null;
+  const aggregate = aggregateLegStatus(legs);
+  // OTA-RT-01 leg deadlines: HELD legs mirror the order deadline;
+  // PARTIAL keeps holdUntil on the held leg with payBy null (payment
+  // blocked); REJECTED/UNKNOWN legs carry no code/deadline at all.
+  const deadline = opts.holdUntil ?? pricing.holdUntil ??
+    new Date(now.getTime() + HOLD_DURATION_MS);
+  const anyScheduleChanged = legs.some((l) => l.scheduleChanged);
   for (const leg of legs) {
+    // OTA-RT-01: each direction departs at its own booked time (the
+    // return leg no longer inherits the outbound departure).
+    const bookedRaw = leg.departureAt ??
+      (leg.direction === "outbound" ? pricing.departureAt : null);
+    const booked = bookedRaw ? new Date(bookedRaw) : null;
+    const bookedValid = booked && !Number.isNaN(booked.getTime()) ? booked : null;
     const offsetMs = (leg.departureOffsetMinutes ?? 0) * 60_000;
+    const held = leg.status === "HELD";
+    const holdUntil = held && (aggregate === "HELD" || aggregate === "PARTIAL")
+      ? deadline : null;
+    const payBy = !held || aggregate !== "HELD" || anyScheduleChanged
+      ? null
+      : "payBy" in opts
+        ? opts.payBy ?? null
+        : pricing.payBy ?? deadline;
     await client.query(UPSERT_ORDER_PNR_SQL, [
       orderId,
       leg.direction,
       leg.status,
-      leg.pnr,
+      held ? leg.pnr : null,
       pricing.passengerCount,
       bookedValid ? new Date(bookedValid.getTime() + offsetMs) : null,
       leg.scheduleChanged ? bookedValid : null,
       leg.scheduleChanged,
       leg.reason,
       now,
+      held ? leg.holdCode : null,
+      leg.totalPriceVnd,
+      holdUntil,
+      payBy,
     ]);
   }
 }
@@ -666,7 +916,7 @@ async function applyPartialOutcome(
   const { now } = input;
   await client.query(MARK_ORDER_PARTIAL_SQL, [
     now,
-    holdCodeFor(input.clientRef),
+    outboundHoldCode(input.legs, input.clientRef),
     new Date(now.getTime() + HOLD_DURATION_MS),
     input.pnr,
     input.orderId,
@@ -826,6 +1076,7 @@ const SELECT_RETRIEVE_ORDER_SQL = `
          o.retrieve_version, o.schedule_changed_at, o.price_delta_vnd, o.price_mismatch_at,
          (SELECT count(*) FROM order_passengers WHERE order_id = o.id) AS passenger_count,
          o.offer->>'departureAt' AS departure_at,
+         o.offer, o.hold_until, o.pay_by,
          h.id AS command_id, h.client_ref,
          h.status AS command_status, h.updated_at AS command_updated_at
   FROM orders o
@@ -939,6 +1190,10 @@ interface RetrieveOrderRow {
    *  legacy HELD order whose delta was recorded before OTA-044. */
   price_delta_vnd?: number | string | null;
   price_mismatch_at?: Date | string | null;
+  /** OTA-RT-01: offer snapshot (trip shape) + recorded deadlines. */
+  offer?: unknown;
+  hold_until?: Date | string | null;
+  pay_by?: Date | string | null;
 }
 
 /**
@@ -1043,12 +1298,14 @@ async function processRetrieve(client: DbClient, now: Date): Promise<ProcessOutc
     );
     return { ...outcome, scenario: order.scenario };
   }
+  const trip = tripContextFromOffer(order.offer);
   const provider = retrieveBooking(
     order.client_ref,
     order.scenario,
     totalPriceVnd,
     serviceFeeVnd,
     sourceVersion,
+    trip,
   );
   if (!provider.found) {
     // OTA-032: reference inconclusive — never guess HELD/REJECTED.
@@ -1062,6 +1319,9 @@ async function processRetrieve(client: DbClient, now: Date): Promise<ProcessOutc
     serviceFeeVnd,
     passengerCount: Number(order.passenger_count ?? 0),
     departureAt: order.departure_at ?? null,
+    trip,
+    holdUntil: toDateOrNull(order.hold_until),
+    payBy: toDateOrNull(order.pay_by),
   };
   if ((provider.status === "REJECTED" || provider.status === "PARTIAL") && order.status === "HELD") {
     // A hold that exists must never be erased by a late rejection —
@@ -1079,7 +1339,7 @@ async function processRetrieve(client: DbClient, now: Date): Promise<ProcessOutc
     const applied = await client.query(APPLY_RETRIEVED_SQL, [
       order.id,
       "HELD",
-      holdCodeFor(order.client_ref),
+      outboundHoldCode(provider.legs, order.client_ref),
       new Date(now.getTime() + HOLD_DURATION_MS),
       provider.pnr,
       provider.confirmedTotalVnd,
@@ -1119,7 +1379,14 @@ async function processRetrieve(client: DbClient, now: Date): Promise<ProcessOutc
         "Đọc lại từ hãng: hãng đã giữ chỗ.",
       ]);
     }
-    await upsertLegs(client, order.id, provider.legs, legPricing, now);
+    await upsertLegs(client, order.id, provider.legs, legPricing, now, {
+      // OTA-RT-01: no leg payment deadline while payment is blocked.
+      payBy: isPriceMismatch(provider.priceDeltaVnd) ||
+          isPriceMismatch(storedPriceDeltaVnd)
+        ? null
+        : legPricing.payBy ?? legPricing.holdUntil ??
+          new Date(now.getTime() + HOLD_DURATION_MS),
+    });
     if (paymentBlockedFor("HELD", provider.legs) && !order.schedule_changed_at) {
       // OTA-043: departure moved — stop payment, tell the customer.
       await applyScheduleChanged(client, {
@@ -1157,7 +1424,7 @@ async function processRetrieve(client: DbClient, now: Date): Promise<ProcessOutc
     // OTA-043: half-held trip found on re-read — payment blocked.
     const applied = await client.query(APPLY_RETRIEVED_PARTIAL_SQL, [
       order.id,
-      holdCodeFor(order.client_ref),
+      outboundHoldCode(provider.legs, order.client_ref),
       new Date(now.getTime() + HOLD_DURATION_MS),
       provider.pnr,
       now,
@@ -1317,7 +1584,7 @@ export async function processOnce(db: Db, now: Date = new Date()): Promise<Proce
       // OTA-032: look the reference up — never re-send Book. A worker
       // that died after sending lands here too (stale DISPATCHING),
       // with attempts (Book sends) untouched.
-      const lookup = lookupByReference(cmd.client_ref, cmd.scenario, pricing.totalPriceVnd, pricing.serviceFeeVnd);
+      const lookup = lookupByReference(cmd.client_ref, cmd.scenario, pricing.totalPriceVnd, pricing.serviceFeeVnd, pricing.trip);
       if (lookup.outcome === "inconclusive") {
         const reconcileAttempts = (cmd.reconcile_attempts ?? 0) + 1;
         if (reconcileAttempts >= MAX_RECONCILE_ATTEMPTS) {
@@ -1432,7 +1699,7 @@ export async function processOnce(db: Db, now: Date = new Date()): Promise<Proce
       const priceDeltaVnd = lookup.priceDeltaVnd ?? 0;
       await client.query(MARK_ORDER_BOOKED_SQL, [
         now,
-        holdCodeFor(cmd.client_ref),
+        outboundHoldCode(lookup.legs, cmd.client_ref),
         new Date(now.getTime() + HOLD_DURATION_MS),
         pnr,
         confirmedTotalVnd,
@@ -1458,7 +1725,12 @@ export async function processOnce(db: Db, now: Date = new Date()): Promise<Proce
         priceDeltaVnd,
         "Đối soát theo mã tham chiếu: hãng đã giữ chỗ.",
       ]);
-      await upsertLegs(client, cmd.order_id, lookup.legs, pricing, now);
+      await upsertLegs(client, cmd.order_id, lookup.legs, pricing, now, {
+        payBy: isPriceMismatch(priceDeltaVnd)
+          ? null
+          : pricing.payBy ?? pricing.holdUntil ??
+            new Date(now.getTime() + HOLD_DURATION_MS),
+      });
       const lookupScheduleChanged =
         paymentBlockedFor(aggregateLegStatus(lookup.legs), lookup.legs);
       if (lookupScheduleChanged) {
@@ -1533,7 +1805,7 @@ export async function processOnce(db: Db, now: Date = new Date()): Promise<Proce
     // OTA-030: the provider confirmation (fake semantics by
     // scenario), outside any transaction; client_ref is the
     // idempotency key a real adapter sends with Book.
-    const confirm = confirmHold(cmd.client_ref, cmd.scenario, pricing.totalPriceVnd, pricing.serviceFeeVnd);
+    const confirm = confirmHold(cmd.client_ref, cmd.scenario, pricing.totalPriceVnd, pricing.serviceFeeVnd, pricing.trip);
 
     // #125 phase 2: record the outcome in its own transaction. If
     // this fails, the command stays DISPATCHING and the
@@ -1631,7 +1903,7 @@ export async function processOnce(db: Db, now: Date = new Date()): Promise<Proce
     // Held: fake provider confirms the hold (possibly at a changed price).
     await client.query(MARK_ORDER_BOOKED_SQL, [
       now,
-      holdCodeFor(cmd.client_ref),
+      outboundHoldCode(confirm.legs, cmd.client_ref),
       new Date(now.getTime() + HOLD_DURATION_MS),
       confirm.pnr,
       confirm.confirmedTotalVnd,
@@ -1657,7 +1929,12 @@ export async function processOnce(db: Db, now: Date = new Date()): Promise<Proce
       confirm.priceDeltaVnd,
       "Hãng xác nhận giữ chỗ.",
     ]);
-    await upsertLegs(client, cmd.order_id, confirm.legs, pricing, now);
+    await upsertLegs(client, cmd.order_id, confirm.legs, pricing, now, {
+      payBy: isPriceMismatch(confirm.priceDeltaVnd)
+        ? null
+        : pricing.payBy ?? pricing.holdUntil ??
+          new Date(now.getTime() + HOLD_DURATION_MS),
+    });
     const confirmScheduleChanged =
       paymentBlockedFor(aggregateLegStatus(confirm.legs), confirm.legs);
     if (confirmScheduleChanged) {
