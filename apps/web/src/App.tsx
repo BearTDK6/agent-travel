@@ -81,13 +81,15 @@ import {
   paymentStatusLabel, quoteVersionKey, resultsEmptyState, validateGatewayRedirect,
   reviewConsentValid, totalPassengers, visibleOffers,
   validatePassengerForm, validateSearchCriteria,
+  TRIP_TYPE_OPTIONS, adjustReturnDate, directionLabel, isRoundTripOffer,
+  offerLegs, orderLegRows, packagePriceSummary, retrieveComparisonView,
   type FieldErrors, type SortMode, type TimeBucket,
 } from "./logic.js";
 import type {
-  Airport, CabinClass, FarePackage, LookupOrderView, Offer, Order,
+  Airport, CabinClass, FarePackage, LookupOrderView, Offer, OfferLeg, Order,
   OrderConfirmationSummary, PassengerCounts,
   PassengerInput, PassengerType, PaymentStatusResponse, PaymentTransaction, Quote,
-  Scenario, SearchResult,
+  Scenario, SearchResult, TripType,
 } from "./types.js";
 
 type Screen = "search" | "results" | "checkout" | "order" | "lookup" | "support" | "not-found";
@@ -131,6 +133,11 @@ export default function App() {
   const [origin, setOrigin] = useState<Airport>(FALLBACK_AIRPORTS[0]);
   const [destination, setDestination] = useState<Airport>(FALLBACK_AIRPORTS[1]);
   const [departureDate, setDepartureDate] = useState(() => dateInputValue(7));
+  // OTA-RT-01: one-way by default (demo flow unchanged); switching to
+  // khứ hồi reveals the return date, pre-filled 3 days after departure
+  // but clearable — validation then blocks the search with a message.
+  const [tripType, setTripType] = useState<TripType>("OW");
+  const [returnDate, setReturnDate] = useState(() => dateInputValue(10));
   const [counts, setCounts] = useState<PassengerCounts>({ adults: 1, children: 0, infants: 0 });
   // OTA-021: cabin + direct-only criteria from the search form. The fake
   // provider only serves ECONOMY direct flights, so other cabins return
@@ -235,13 +242,18 @@ export default function App() {
     setSearchError(null);
     // OTA-021: one shared guard (logic.ts) — same rules as the API, so a
     // bad date or an oversized group is blocked before any request.
-    const invalid = validateSearchCriteria({ origin: origin.code, destination: destination.code, departureDate, counts });
+    const invalid = validateSearchCriteria({
+      origin: origin.code, destination: destination.code, departureDate, counts,
+      tripType, returnDate,
+    });
     if (invalid) { setSearchError(invalid); return; }
     setSearching(true);
     try {
       const res = await searchFlights({
         origin: origin.code, destination: destination.code, departureDate, passengers: counts, scenario,
-        cabinClass, directOnly,
+        cabinClass, directOnly, tripType,
+        // OTA-RT-01: returnDate goes on the wire only for khứ hồi.
+        ...(tripType === "RT" ? { returnDate } : {}),
       });
       // OTA-070: anonymous funnel step — outcome + coarse bands
       // only, never the route, date, or any id.
@@ -405,6 +417,8 @@ export default function App() {
           <SearchScreen config={config} origin={origin} destination={destination}
             setOrigin={setOrigin} setDestination={setDestination}
             departureDate={departureDate} setDepartureDate={setDepartureDate}
+            tripType={tripType} setTripType={setTripType}
+            returnDate={returnDate} setReturnDate={setReturnDate}
             counts={counts} setCounts={setCounts} scenario={scenario} setScenario={setScenario}
             cabinClass={cabinClass} setCabinClass={setCabinClass}
             directOnly={directOnly} setDirectOnly={setDirectOnly}
@@ -413,6 +427,7 @@ export default function App() {
         {screen === "results" && result && (
           <ResultsScreen config={config} result={result} counts={counts}
             origin={origin} destination={destination} departureDate={departureDate}
+            tripType={tripType} returnDate={returnDate}
             cabinClass={cabinClass} directOnly={directOnly}
             error={searchError} quoteBusy={quoteBusy}
             onBack={() => setScreen("search")} onChoose={choosePackage} />
@@ -462,7 +477,15 @@ export default function App() {
               <div><small>Giá mới (tổng cho {totalPassengers(counts)} khách)</small>
                 <strong>{formatVnd(priceChange.totalPriceVnd)}</strong></div>
             </div>
-            {serviceFeeNote(config.serviceFeeDisplay, priceChange.serviceFeeVnd) && (
+            {/* OTA-RT-01: khứ hồi price change itemises both directions. */}
+            {(priceChange.offer?.selectedPackage ?? selected?.pkg) && (
+              <DirectionPriceList config={config}
+                pkg={(priceChange.offer?.selectedPackage ?? selected?.pkg) as FarePackage}
+                serviceFeeVnd={priceChange.serviceFeeVnd}
+                totalPriceVnd={priceChange.totalPriceVnd} />
+            )}
+            {((priceChange.offer?.selectedPackage ?? selected?.pkg)?.directionPrices?.length ?? 0) < 2 &&
+              serviceFeeNote(config.serviceFeeDisplay, priceChange.serviceFeeVnd) && (
               <p className="muted">{config.serviceFeeDisplay === "separate"
                 ? `Trong đó phí dịch vụ: ${formatVnd(priceChange.serviceFeeVnd)}`
                 : `Tổng đã gồm phí dịch vụ ${formatVnd(priceChange.serviceFeeVnd)}`}</p>
@@ -584,6 +607,8 @@ function SearchScreen(p: {
   config: SystemConfig; origin: Airport; destination: Airport;
   setOrigin: (a: Airport) => void; setDestination: (a: Airport) => void;
   departureDate: string; setDepartureDate: (d: string) => void;
+  tripType: TripType; setTripType: (t: TripType) => void;
+  returnDate: string; setReturnDate: (d: string) => void;
   counts: PassengerCounts; setCounts: (c: PassengerCounts) => void;
   scenario: Scenario; setScenario: (s: Scenario) => void;
   cabinClass: CabinClass; setCabinClass: (c: CabinClass) => void;
@@ -595,18 +620,52 @@ function SearchScreen(p: {
   return (
     <section className="card hero">
       <h1>Tìm vé máy bay nội địa</h1>
-      <p className="muted">Một chiều · giá hiển thị là tổng cho cả nhóm khách · giữ chỗ trước, thanh toán sau (demo).</p>
+      <p className="muted">{p.tripType === "RT" ? "Khứ hồi" : "Một chiều"} · giá hiển thị là tổng cho cả nhóm khách · giữ chỗ trước, thanh toán sau (demo).</p>
+      {/* OTA-RT-01: trip type as a real radio group (keyboard/screen
+          reader friendly); khứ hồi reveals the return-date field. */}
+      <fieldset className="trip-type">
+        <legend>Loại vé</legend>
+        <div className="trip-type-options">
+          {TRIP_TYPE_OPTIONS.map((o) => (
+            <label key={o.id} className={p.tripType === o.id ? "scenario active" : "scenario"}>
+              <input type="radio" name="trip-type" value={o.id}
+                checked={p.tripType === o.id}
+                onChange={() => p.setTripType(o.id)} />
+              <strong>{o.label}</strong>
+            </label>
+          ))}
+        </div>
+      </fieldset>
       <div className="route-grid">
         <AirportPicker label="Điểm đi" value={p.origin} onChange={p.setOrigin} />
         <button type="button" className="swap" aria-label="Đổi chiều đi và đến"
           onClick={() => { p.setOrigin(p.destination); p.setDestination(p.origin); }}>⇄</button>
         <AirportPicker label="Điểm đến" value={p.destination} onChange={p.setDestination} />
         <div className="field">
-          <label htmlFor="dep-date">Ngày bay</label>
+          <label htmlFor="dep-date">{p.tripType === "RT" ? "Ngày đi" : "Ngày bay"}</label>
           <input id="dep-date" type="date" min={dateInputValue(0)} value={p.departureDate}
-            onChange={(e) => p.setDepartureDate(e.target.value)} />
+            onChange={(e) => {
+              p.setDepartureDate(e.target.value);
+              // OTA-RT-01: departure moved past the return date ->
+              // push the return date to the departure day (logic.ts).
+              if (p.tripType === "RT")
+                p.setReturnDate(adjustReturnDate(e.target.value, p.returnDate));
+            }} />
           <small className="muted">{formatDateVi(`${p.departureDate}T00:00:00`)}</small>
         </div>
+        {p.tripType === "RT" && (
+          <div className="field">
+            <label htmlFor="ret-date">Ngày về</label>
+            <input id="ret-date" type="date" min={p.departureDate} value={p.returnDate}
+              aria-describedby="ret-date-hint"
+              onChange={(e) => p.setReturnDate(e.target.value)} />
+            <small className="muted" id="ret-date-hint">
+              {p.returnDate
+                ? formatDateVi(`${p.returnDate}T00:00:00`)
+                : "Vui lòng chọn ngày về (từ ngày đi trở đi)."}
+            </small>
+          </div>
+        )}
         <div className="field">
           <label htmlFor="cabin">Hạng ghế</label>
           <select id="cabin" value={p.cabinClass}
@@ -663,39 +722,88 @@ function SearchScreen(p: {
 
 /* ---------------- Kết quả ---------------- */
 
-function OfferSummary({ offer }: { offer: Offer }) {
-  const offset = dayOffset(offer.departureAt, offer.arrivalAt);
+function LegSummary({ leg, label }: { leg: OfferLeg; label?: string }) {
+  const offset = dayOffset(leg.departureAt, leg.arrivalAt);
   return (
     <div className="offer-head">
       <div className="airline">
-        <strong>{offer.airlineName}</strong>
-        <small>{offer.flightNumber} · {formatDateVi(offer.departureAt)}</small>
+        {label && <small className="leg-label">{label}</small>}
+        <strong>{leg.airlineName}</strong>
+        <small>{leg.flightNumber} · {formatDateVi(leg.departureAt)}</small>
       </div>
       <div className="times">
-        <div><strong>{formatTime(offer.departureAt)}</strong><small>{offer.origin}</small></div>
+        <div><strong>{formatTime(leg.departureAt)}</strong><small>{leg.origin}</small></div>
         <div className="duration">
-          <small>{formatDuration(offer.durationMinutes)}</small>
+          <small>{formatDuration(leg.durationMinutes)}</small>
           <span className="line" aria-hidden="true" />
-          <small>{offer.stops === 0 ? "Bay thẳng" : `${offer.stops} điểm dừng`}</small>
+          <small>{leg.stops === 0 ? "Bay thẳng" : `${leg.stops} điểm dừng`}</small>
         </div>
         <div>
-          <strong>{formatTime(offer.arrivalAt)}{offset > 0 && <sup> +{offset} ngày</sup>}</strong>
-          <small>{offer.destination}</small>
+          <strong>{formatTime(leg.arrivalAt)}{offset > 0 && <sup> +{offset} ngày</sup>}</strong>
+          <small>{leg.destination}</small>
           {/* OTA-022: when arrival falls on a later calendar day, spell the
               arrival date out — "+1 ngày" alone is easy to misread. */}
-          {offset > 0 && <small>Ngày đến: {formatDateVi(offer.arrivalAt)}</small>}
+          {offset > 0 && <small>Ngày đến: {formatDateVi(leg.arrivalAt)}</small>}
         </div>
       </div>
     </div>
   );
 }
 
+/** OTA-RT-01: OW offers render exactly as before (single leg, no
+ *  label); RT offers show the Chiều đi + Chiều về pair. */
+function OfferSummary({ offer }: { offer: Offer }) {
+  const legs = offerLegs(offer);
+  if (!isRoundTripOffer(offer) || legs.length < 2)
+    return <LegSummary leg={legs[0]} />;
+  return (
+    <div className="offer-legs">
+      {legs.map((leg) => (
+        <LegSummary key={leg.direction} leg={leg}
+          label={`${directionLabel(leg.direction)} · ${leg.origin} → ${leg.destination}`} />
+      ))}
+    </div>
+  );
+}
+
+/** OTA-RT-01: pure fare per direction + the service fee (charged once
+ *  per passenger per order, BE rule) under a package/quote total.
+ *  Every number is the BE's; the cross-check line only restates the
+ *  arithmetic for display and flags a mismatch instead of hiding it. */
+function DirectionPriceList(p: {
+  config: SystemConfig; pkg: FarePackage;
+  /** Quote/order fee+total when they supersede the package's. */
+  serviceFeeVnd?: number; totalPriceVnd?: number;
+}) {
+  const summary = packagePriceSummary(p.pkg);
+  if (summary.directionPrices.length < 2) return null;
+  const fee = p.serviceFeeVnd ?? summary.serviceFeeVnd;
+  const total = p.totalPriceVnd ?? summary.totalPriceVnd;
+  return (
+    <ul className="breakdown direction-prices">
+      {summary.directionPrices.map((d) => (
+        <li key={d.direction}>
+          Tiền vé {directionLabel(d.direction).toLowerCase()}: {formatVnd(d.totalPriceVnd)}
+        </li>
+      ))}
+      {serviceFeeNote(p.config.serviceFeeDisplay, fee) && (
+        <li>Phí dịch vụ (tính 1 lần cho cả đơn khứ hồi): {formatVnd(fee)}</li>
+      )}
+      <li>Tổng cả hai chiều: <strong>{formatVnd(total)}</strong>
+        {summary.displayCheckMatches === false && (
+          <> (kiểm tra hiển thị: hai chiều + phí = {formatVnd(summary.displayCheckSumVnd as number)} — lấy tổng máy chủ báo làm chuẩn)</>
+        )}
+      </li>
+    </ul>
+  );
+}
+
 /* OTA-023 (TC-08): side-by-side comparison of one flight's fare packages —
  *  baggage, change/refund, fare before the service fee, fee, total.
  *  Prices come from the offer the API returned; the table never re-prices.
- *  The round-trip pair rule (reverse route, return after outbound arrival)
- *  lives in logic.ts and is covered by TC-08; the demo sells one-way only,
- *  so no return leg is offered here yet. */
+ *  OTA-RT-01: RT packages split the fare per direction in the table;
+ *  the pair itself (reverse route, return after outbound arrival) is
+ *  assembled and priced by the BE. */
 function PackageComparisonTable(p: {
   config: SystemConfig;
   offer: Offer; total: number; quoteBusy: string | null;
@@ -717,10 +825,24 @@ function PackageComparisonTable(p: {
           </tr>
         </thead>
         <tbody>
-          <tr>
-            <th scope="row">Giá vé (trước phí)</th>
-            {rows.map((r) => <td key={r.packageId}>{formatVnd(r.fareBeforeFeeVnd)}</td>)}
-          </tr>
+          {/* OTA-RT-01: RT packages itemise the pure fare per direction;
+              the fee below is charged once for the whole order. */}
+          {rows.some((r) => r.directionPrices.length >= 2) ? (
+            (["outbound", "return"] as const).map((direction) => (
+              <tr key={direction}>
+                <th scope="row">Tiền vé {directionLabel(direction).toLowerCase()} (trước phí)</th>
+                {rows.map((r) => {
+                  const d = r.directionPrices.find((x) => x.direction === direction);
+                  return <td key={r.packageId}>{d ? formatVnd(d.totalPriceVnd) : "—"}</td>;
+                })}
+              </tr>
+            ))
+          ) : (
+            <tr>
+              <th scope="row">Giá vé (trước phí)</th>
+              {rows.map((r) => <td key={r.packageId}>{formatVnd(r.fareBeforeFeeVnd)}</td>)}
+            </tr>
+          )}
           {rows.some((r) => serviceFeeNote(p.config.serviceFeeDisplay, r.serviceFeeVnd)) && (
             <tr>
               <th scope="row">{p.config.serviceFeeDisplay === "separate"
@@ -766,9 +888,13 @@ function PackageComparisonTable(p: {
           </tr>
         </tbody>
       </table>
-      <p className="muted">Bản demo hiện chỉ bán một chiều nên chưa chọn được chiều về.
-        Quy tắc ghép cặp — chiều về bay tuyến ngược và khởi hành sau khi chuyến đi đã đến —
-        đã được kiểm chứng bằng test và sẽ áp dụng khi có tìm chiều về.</p>
+      {isRoundTripOffer(p.offer) ? (
+        <p className="muted">Giá khứ hồi gồm tiền vé hai chiều cộng phí dịch vụ tính
+          1 lần cho cả đơn; tổng hiển thị là số máy chủ báo cho cả nhóm khách.</p>
+      ) : (
+        <p className="muted">Chuyến này là một chiều. Muốn đặt khứ hồi, quay lại màn
+          tìm chuyến và chọn loại vé Khứ hồi kèm ngày về.</p>
+      )}
     </div>
   );
 }
@@ -776,6 +902,7 @@ function PackageComparisonTable(p: {
 function ResultsScreen(p: {
   config: SystemConfig; result: SearchResult; counts: PassengerCounts;
   origin: Airport; destination: Airport; departureDate: string;
+  tripType: TripType; returnDate: string;
   cabinClass: CabinClass; directOnly: boolean;
   error: string | null; quoteBusy: string | null;
   onBack: () => void; onChoose: (o: Offer, pkg: FarePackage) => void;
@@ -838,8 +965,10 @@ function ResultsScreen(p: {
     <section>
       <div className="card summary-bar">
         <div>
-          <strong>{p.origin.city} ({p.origin.code}) → {p.destination.city} ({p.destination.code})</strong>
-          <small>{formatDateVi(`${p.departureDate}T00:00:00`)} · {total} khách
+          <strong>{p.origin.city} ({p.origin.code}) {p.tripType === "RT" ? "⇄" : "→"} {p.destination.city} ({p.destination.code})</strong>
+          <small>{p.tripType === "RT" ? "Khứ hồi · đi " : ""}{formatDateVi(`${p.departureDate}T00:00:00`)}
+            {p.tripType === "RT" && p.returnDate
+              ? ` · về ${formatDateVi(`${p.returnDate}T00:00:00`)}` : ""} · {total} khách
             ({p.counts.adults} người lớn{p.counts.children ? `, ${p.counts.children} trẻ em` : ""}
             {p.counts.infants ? `, ${p.counts.infants} em bé` : ""}) · Hạng {CABIN_LABELS[p.cabinClass]}
             {p.directOnly ? " · Chỉ bay thẳng" : ""}</small>
@@ -955,13 +1084,17 @@ function ResultsScreen(p: {
                           {PASSENGER_LABEL[line.passengerType] ?? line.passengerType} × {line.count}: {formatVnd(line.totalVnd)}
                         </li>
                       ))}
-                      {serviceFeeNote(p.config.serviceFeeDisplay, pkg.serviceFeeVnd) && (
+                      {/* OTA-RT-01: RT fee line lives in DirectionPriceList
+                          (charged once); OW keeps the original line. */}
+                      {(pkg.directionPrices?.length ?? 0) < 2 &&
+                        serviceFeeNote(p.config.serviceFeeDisplay, pkg.serviceFeeVnd) && (
                         <li>{p.config.serviceFeeDisplay === "separate"
                           ? `Trong đó phí dịch vụ: ${formatVnd(pkg.serviceFeeVnd)}`
                           : `Tổng đã gồm phí dịch vụ ${formatVnd(pkg.serviceFeeVnd)}`}</li>
                       )}
                     </ul>
                   )}
+                  <DirectionPriceList config={p.config} pkg={pkg} />
                 </div>
                 <div className="package-price">
                   <strong>{formatVnd(pkg.totalPriceVnd)}</strong>
@@ -1174,7 +1307,11 @@ function CheckoutScreen(p: {
             ))}
           </ul>
         )}
-        {serviceFeeNote(p.config.serviceFeeDisplay, p.quote.serviceFeeVnd) && (
+        {/* OTA-RT-01: per-direction fares; fee/total from the quote. */}
+        <DirectionPriceList config={p.config} pkg={p.pkg}
+          serviceFeeVnd={p.quote.serviceFeeVnd} totalPriceVnd={p.quote.totalPriceVnd} />
+        {(p.pkg.directionPrices?.length ?? 0) < 2 &&
+          serviceFeeNote(p.config.serviceFeeDisplay, p.quote.serviceFeeVnd) && (
           <p className="fee-line">{p.config.serviceFeeDisplay === "separate"
             ? `Trong đó phí dịch vụ: ${formatVnd(p.quote.serviceFeeVnd)}`
             : `Tổng đã gồm phí dịch vụ ${formatVnd(p.quote.serviceFeeVnd)}`}</p>
@@ -1265,10 +1402,16 @@ function CheckoutScreen(p: {
           <p className="muted">Kiểm tra kỹ chuyến bay, hành khách và tổng tiền. Đơn chỉ được tạo
             khi bạn tick đồng ý cho đúng báo giá này; nếu báo giá thay đổi, xác nhận cũ mất hiệu lực.</p>
           <OfferSummary offer={p.offer} />
-          <p>Khởi hành: <strong>{formatDateTimeVi(p.offer.departureAt)}</strong> ({p.offer.origin}) ·
-            Đến: <strong>{formatDateTimeVi(p.offer.arrivalAt)}</strong> ({p.offer.destination}) ·
-            Thời lượng {formatDuration(p.offer.durationMinutes)} ·
-            {p.offer.stops === 0 ? " Bay thẳng" : ` ${p.offer.stops} điểm dừng`}</p>
+          {/* OTA-RT-01: review spells out both legs of a khứ hồi. */}
+          {offerLegs(p.offer).map((leg) => (
+            <p key={leg.direction}>
+              {isRoundTripOffer(p.offer) && <><strong>{directionLabel(leg.direction)}</strong> · </>}
+              Khởi hành: <strong>{formatDateTimeVi(leg.departureAt)}</strong> ({leg.origin}) ·
+              Đến: <strong>{formatDateTimeVi(leg.arrivalAt)}</strong> ({leg.destination}) ·
+              Thời lượng {formatDuration(leg.durationMinutes)} ·
+              {leg.stops === 0 ? " Bay thẳng" : ` ${leg.stops} điểm dừng`}
+            </p>
+          ))}
           <p><strong>Gói {p.pkg.name}</strong> · Hạng {p.pkg.bookingClass} ·
             Xách tay {p.pkg.cabinBaggageKg}kg · Ký gửi {p.pkg.baggageKg > 0 ? `${p.pkg.baggageKg}kg` : "không gồm"} ·
             {p.pkg.conditions.refundable ? " Hoàn vé được" : " Không hoàn vé"} ·
@@ -1292,8 +1435,17 @@ function CheckoutScreen(p: {
                     <td>{r.fareVnd === null ? "—" : formatVnd(r.fareVnd)}</td>
                   </tr>
                 ))}
+                {(p.pkg.directionPrices?.length ?? 0) >= 2 &&
+                  packagePriceSummary(p.pkg).directionPrices.map((d) => (
+                    <tr key={d.direction}>
+                      <th scope="row">Tiền vé {directionLabel(d.direction).toLowerCase()}</th>
+                      <td /><td>{formatVnd(d.totalPriceVnd)}</td>
+                    </tr>
+                  ))}
                 {serviceFeeNote(p.config.serviceFeeDisplay, p.quote.serviceFeeVnd) && (
-                  <tr><th scope="row">{p.config.serviceFeeDisplay === "separate"
+                  <tr><th scope="row">{(p.pkg.directionPrices?.length ?? 0) >= 2
+                    ? "Phí dịch vụ (tính 1 lần cho cả đơn)"
+                    : p.config.serviceFeeDisplay === "separate"
                     ? "Phí dịch vụ" : "Phí dịch vụ (đã gồm trong tổng)"}</th>
                     <td /><td>{formatVnd(p.quote.serviceFeeVnd)}</td></tr>
                 )}
@@ -1811,6 +1963,109 @@ function ConfirmationPanel(p: {
   );
 }
 
+/* OTA-RT-01: per-leg order state — status, PNR, hold code, pure fare
+ *  of the direction and its hold/pay deadlines, joined with the flight
+ *  facts from offer.legs. Rendered for khứ hồi orders (and a one-way
+ *  leg once the BE sends the new per-leg fields); older one-way
+ *  payloads keep the previous layout untouched. Payment stays governed
+ *  by orderTrackingView: PARTIAL / paymentBlocked never shows a
+ *  payment button here or anywhere else. */
+function OrderLegsPanel(p: {
+  legs: Order["legs"]; offer: Offer | null | undefined;
+  paymentBlocked?: boolean;
+}) {
+  const rows = orderLegRows({ legs: p.legs, offer: p.offer });
+  const hasLegDetail = rows.some((r) =>
+    r.holdCode || r.totalPriceVnd !== null || r.holdUntil || r.payBy);
+  if (rows.length < 2 && !hasLegDetail) return null;
+  return (
+    <div className="order-legs">
+      <h3>{rows.length > 1 ? "Từng chiều của đơn khứ hồi" : "Chi tiết chiều bay"}</h3>
+      <ul>
+        {rows.map((r) => (
+          <li key={r.direction}>
+            <strong>{r.label}</strong>
+            {r.flight && (
+              <> · {r.flight.airlineName} {r.flight.flightNumber} · {r.flight.origin} → {r.flight.destination}
+                {" · "}{formatDateTimeVi(r.flight.departureAt)} – {formatTime(r.flight.arrivalAt)}</>
+            )}
+            {r.status && <> · trạng thái: {r.status}</>}
+            {r.pnr && <> · PNR: <strong className="hold-code">{r.pnr}</strong></>}
+            {r.holdCode && <> · mã giữ chỗ: <strong className="hold-code">{r.holdCode}</strong></>}
+            {r.totalPriceVnd !== null && <> · tiền vé chiều này: {formatVnd(r.totalPriceVnd)}</>}
+            {r.holdUntil && <> · hạn giữ: {formatDateTimeVi(r.holdUntil)}</>}
+            {r.payBy && <> · hạn thanh toán: {formatDateTimeVi(r.payBy)}</>}
+            {r.scheduleChanged && r.previousDepartureAt && (
+              <> · giờ bay đã đổi (giờ cũ {formatDateTimeVi(r.previousDepartureAt)})</>
+            )}
+          </li>
+        ))}
+      </ul>
+      {p.paymentBlocked && (
+        <p className="alert warn" role="alert">Thanh toán đang tạm khóa vì đơn chưa
+          được xác nhận đầy đủ cả hai chiều — vui lòng chưa thanh toán và không đặt lại.</p>
+      )}
+    </div>
+  );
+}
+
+/* OTA-RT-01: Retrieve comparison block for the order owner. Shows
+ *  only what the comparison carries (order code, matched or not, per
+ *  leg PNR/hold/fare/segments, per passenger directions, totals) —
+ *  no contact or document data beyond the order screen itself. */
+function RetrieveComparisonPanel(p: { order: Order }) {
+  const view = retrieveComparisonView(p.order.retrieveComparison);
+  if (!view) return null;
+  return (
+    <div className="payment-box retrieve-comparison">
+      <h3>Đối chiếu với hãng (Retrieve)</h3>
+      <p className={view.matched ? "alert" : "alert warn"} role="status">
+        <strong>{view.label}</strong> · mã đơn {view.orderCode} · trạng thái {view.status}
+        {" · "}kiểm tra lúc {formatDateTimeVi(view.checkedAt)} (lần {view.retrieveVersion})
+      </p>
+      <ul>
+        {view.legs.map((leg) => (
+          <li key={leg.direction}>
+            <strong>{leg.label}</strong> · trạng thái: {leg.status}
+            {leg.pnr && <> · PNR: <strong className="hold-code">{leg.pnr}</strong></>}
+            {leg.holdCode && <> · mã giữ chỗ: <strong className="hold-code">{leg.holdCode}</strong></>}
+            {leg.totalPriceVnd !== null && <> · tiền vé chiều này: {formatVnd(leg.totalPriceVnd)}</>}
+            {leg.departureAt && <> · khởi hành {formatDateTimeVi(leg.departureAt)}</>}
+            {leg.segments.length > 0 && (
+              <ul>
+                {leg.segments.map((s, i) => (
+                  <li key={`${s.flightNumber}-${i}`}>
+                    {s.flightNumber} · {s.origin} → {s.destination} · {formatDateTimeVi(s.departureAt)} – {formatDateTimeVi(s.arrivalAt)}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </li>
+        ))}
+      </ul>
+      {view.passengers.length > 0 && (
+        <ul>
+          {view.passengers.map((x) => (
+            <li key={x.passengerIndex}>
+              {x.lastName} {x.firstName} — {PASSENGER_LABEL[x.type] ?? x.type}
+              {x.directionLabels.length > 0 && <> · {x.directionLabels.join(" + ")}</>}
+            </li>
+          ))}
+        </ul>
+      )}
+      <p>Tổng đơn: <strong>{formatVnd(view.totalPriceVnd)}</strong>
+        {" · "}phí dịch vụ: {formatVnd(view.serviceFeeVnd)}
+        {view.bookedTotalPriceVnd !== null && (
+          <> · tổng hãng xác nhận: <strong>{formatVnd(view.bookedTotalPriceVnd)}</strong></>
+        )}</p>
+      {!view.matched && (
+        <p className="muted">Thông tin hãng trả về chưa khớp hoàn toàn với đơn —
+          bộ phận hỗ trợ sẽ kiểm tra; vui lòng chưa thanh toán thêm và không đặt lại.</p>
+      )}
+    </div>
+  );
+}
+
 function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: () => void }) {
   const [order, setOrder] = useState<Order | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -2033,6 +2288,9 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
         )}
       </dl>
       {order.offer && (<><h3>Hành trình</h3><OfferSummary offer={order.offer} /></>)}
+      <OrderLegsPanel legs={order.legs} offer={order.offer}
+        paymentBlocked={order.paymentBlocked} />
+      <RetrieveComparisonPanel order={order} />
       {order.passengers && order.passengers.length > 0 && (
         <>
           <h3>Hành khách</h3>
@@ -2261,19 +2519,11 @@ function LookupScreen(p: { config: SystemConfig; onNewBooking: () => void }) {
           legs={order.legs} passengers={order.passengers} readOnly />
         <h3>Hành trình</h3>
         <OfferSummary offer={order.offer} />
-        {order.legs.length > 1 && (
-          <ul>
-            {order.legs.map((leg) => (
-              <li key={leg.direction}>
-                {leg.direction === "return" ? "Chiều về" : "Chiều đi"}: {leg.status}
-                {" · "}{leg.passengerCount} khách
-                {leg.departureAt ? ` · khởi hành ${formatDateTimeVi(leg.departureAt)}` : ""}
-                {leg.scheduleChanged && leg.previousDepartureAt
-                  ? ` (giờ cũ ${formatDateTimeVi(leg.previousDepartureAt)})` : ""}
-              </li>
-            ))}
-          </ul>
-        )}
+        {/* OTA-RT-01: same per-leg panel as the order screen (read-only
+            here; the lookup view carries whatever leg fields the API
+            sends, masked contact stays masked). */}
+        <OrderLegsPanel legs={order.legs} offer={order.offer}
+          paymentBlocked={order.paymentBlocked} />
         {order.passengers.length > 0 && (
           <>
             <h3>Hành khách</h3>
