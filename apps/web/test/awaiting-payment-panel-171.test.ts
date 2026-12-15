@@ -3,7 +3,8 @@ import { readFileSync } from "node:fs";
 import {
   AWAITING_PAYMENT_QR_IMAGE_ERROR_NOTICE, AWAITING_PAYMENT_QR_NOTICE,
   AWAITING_PAYMENT_QR_REMAINDER_NOTICE, AWAITING_PAYMENT_QR_SCAN_NOTICE,
-  awaitingPaymentPanelView, awaitingPaymentQrCopyFields,
+  awaitingPaymentDeadlinePending, awaitingPaymentPanelView,
+  awaitingPaymentQrCopyFields,
   awaitingPaymentQrCopyNotice,
 } from "../src/logic.js";
 
@@ -225,6 +226,50 @@ describe("awaitingPaymentPanelView (#171)", () => {
     expect(app).toContain("awaitingPaymentQrCopyNotice(field.label, false)");
     expect(app).toContain('aria-live="polite"');
     expect(app).toContain("Sao chép");
+  });
+
+  it("deadline watch: only AWAITING_PAYMENT with a future provider deadline ticks", () => {
+    const awaiting = { status: "AWAITING_PAYMENT" };
+    // Future payBy (preferred) or holdUntil (fallback) -> watch.
+    expect(awaitingPaymentDeadlinePending(
+      { ...awaiting, payBy: "2026-12-16T01:10:00+07:00" }, now)).toBe(true);
+    expect(awaitingPaymentDeadlinePending(
+      { ...awaiting, payBy: null,
+        holdUntil: "2026-12-16T01:10:00+07:00" }, now)).toBe(true);
+    // payBy wins over a later holdUntil: an expired payBy stops the
+    // watch even when holdUntil is still in the future.
+    expect(awaitingPaymentDeadlinePending(
+      { ...awaiting, payBy: "2026-12-16T00:05:00+07:00",
+        holdUntil: "2026-12-16T02:10:00+07:00" }, now)).toBe(false);
+    // At the deadline itself the panel already reads "passed".
+    expect(awaitingPaymentDeadlinePending(
+      { ...awaiting, payBy: "2026-12-16T00:10:00+07:00" }, now)).toBe(false);
+    // Missing/invalid deadline is never invented -> no watch.
+    expect(awaitingPaymentDeadlinePending(awaiting, now)).toBe(false);
+    expect(awaitingPaymentDeadlinePending(
+      { ...awaiting, payBy: "not-a-date" }, now)).toBe(false);
+    // Other statuses never tick for this panel.
+    expect(awaitingPaymentDeadlinePending(
+      { status: "HELD", payBy: "2026-12-16T01:10:00+07:00" }, now),
+    ).toBe(false);
+    // One second before the deadline the panel is still pending;
+    // one second after, the same order reads passed (QR hides).
+    const order = { ...draft, providerPaymentInstructions: instructions,
+      payBy: "2026-12-16T00:10:00+07:00" };
+    expect(awaitingPaymentPanelView(
+      order, new Date(now.getTime() - 1000)).deadlineState).toBe("pending");
+    expect(awaitingPaymentPanelView(
+      order, new Date(now.getTime() + 1000)).deadlineState).toBe("passed");
+  });
+
+  it("App ticks a clock only while the provider deadline is pending", () => {
+    const app = readFileSync(
+      new URL("../src/App.tsx", import.meta.url), "utf8");
+    expect(app).toContain(
+      "awaitingPaymentDeadlinePending(order, new Date(nowMs))");
+    expect(app).toContain(
+      "awaitingPaymentPanelView(order, new Date(nowMs))");
+    expect(app).toContain("if (!deadlinePending) return;");
   });
 
   it("QR notice says no QR is shown here and warns off other sources", () => {

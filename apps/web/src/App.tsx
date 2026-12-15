@@ -79,7 +79,8 @@ import {
   isProviderPaid, serviceFeeNote,
   AWAITING_PAYMENT_QR_IMAGE_ERROR_NOTICE, AWAITING_PAYMENT_QR_NOTICE,
   AWAITING_PAYMENT_QR_REMAINDER_NOTICE, AWAITING_PAYMENT_QR_SCAN_NOTICE,
-  awaitingPaymentPanelView, awaitingPaymentQrCopyFields,
+  awaitingPaymentDeadlinePending, awaitingPaymentPanelView,
+  awaitingPaymentQrCopyFields,
   awaitingPaymentQrCopyNotice, type AwaitingPaymentQrCopyField,
   confirmationDocumentRows, confirmationView,
   isFakeGatewayRedirect, orderPollDelayMs, orderStatusGuidance, orderTrackingView,
@@ -2459,6 +2460,17 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
   // #171: copy-to-clipboard feedback for the provider QR transfer
   // details (bank account / transfer content), announced aria-live.
   const [qrCopyNote, setQrCopyNote] = useState<string | null>(null);
+  // #171: ticking clock for the provider payment deadline — the GET
+  // poll stops after ~5 minutes, but the QR must still hide itself
+  // the moment payBy/holdUntil passes on a page left open.
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const deadlinePending = order !== null &&
+    awaitingPaymentDeadlinePending(order, new Date(nowMs));
+  useEffect(() => {
+    if (!deadlinePending) return;
+    const t = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(t);
+  }, [deadlinePending]);
   async function copyQrField(field: AwaitingPaymentQrCopyField) {
     try {
       if (!navigator.clipboard?.writeText) throw new Error("no clipboard");
@@ -2544,7 +2556,7 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
   );
 
   const tracking = orderTrackingView(order);
-  const awaitingPanel = awaitingPaymentPanelView(order);
+  const awaitingPanel = awaitingPaymentPanelView(order, new Date(nowMs));
   const qrCopyFields = awaitingPaymentQrCopyFields(awaitingPanel);
   const guidance = orderStatusGuidance(order);
   return (

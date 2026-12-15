@@ -830,6 +830,23 @@ export function awaitingPaymentQrCopyNotice(
       "trước khi xác nhận chuyển khoản.";
 }
 
+/** #171: whether the order screen must keep a ticking clock for the
+ *  provider payment deadline. The GET poll stops after ~5 minutes,
+ *  so without a clock a page left open past `payBy`/`holdUntil`
+ *  would keep showing the provider QR as scannable after it expired.
+ *  True only while AWAITING_PAYMENT with a parseable deadline still
+ *  in the future — a missing/invalid deadline is never invented, and
+ *  at the deadline itself the panel already reads "passed". */
+export function awaitingPaymentDeadlinePending(order: {
+  status: string;
+  payBy?: string | null; holdUntil?: string | null;
+}, now: Date = new Date()): boolean {
+  if (order.status !== "AWAITING_PAYMENT") return false;
+  const rawDeadline = order.payBy ?? order.holdUntil ?? null;
+  const deadlineMs = rawDeadline ? Date.parse(rawDeadline) : Number.NaN;
+  return !Number.isNaN(deadlineMs) && deadlineMs > now.getTime();
+}
+
 export function orderTrackingView(order: {
   status: string;
   holdCode?: string | null;
