@@ -34,7 +34,7 @@ function mockClient(providerPaymentStatus: string | null) {
   const client = {
     query: async (text: string, params?: unknown[]) => {
       if (text.includes("SELECT provider_payment_status")) {
-        return { rows: [{ provider_payment_status: providerPaymentStatus }], rowCount: 1 };
+        return { rows: [{ provider_payment_status: providerPaymentStatus, pnr: "ABC123" }], rowCount: 1 };
       }
       if (text.includes("SELECT order_code")) {
         return {
@@ -223,6 +223,9 @@ describe("enqueueDueReminders sweep (#171)", () => {
         }
         if (text.includes("':AWAITING_PAYMENT_QR'")) {
           return { rows: awaitingIds.map((id) => ({ id })), rowCount: awaitingIds.length };
+        }
+        if (text.includes("':PROVIDER_PAID_NOT_HELD'")) {
+          return { rows: [], rowCount: 0 };
         }
         if (text.includes("NOT EXISTS")) {
           return { rows: paidIds.map((id) => ({ id })), rowCount: paidIds.length };

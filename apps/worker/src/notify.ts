@@ -87,6 +87,12 @@ export type NotificationKind =
    *  HELD with a PNR — confirm receipt, never invite a second payment
    *  (ORDER_HELD / HOLD_EXPIRY_REMINDER wording would). */
   | "PROVIDER_PAID_HELD"
+  /** #171: provider already took the money (QR paid) but the hold is
+   *  NOT confirmed yet — AWAITING_PAYMENT, or HELD without a PNR.
+   *  Confirm receipt, never invite a second payment, never claim a
+   *  hold/PNR that does not exist. (REJECTED/PARTIAL/EXPIRED and the
+   *  blocked-payment kinds already carry provider-paid variants.) */
+  | "PROVIDER_PAID_NOT_HELD"
   /** #171: Airdata draft awaiting QR payment — no PNR/hold yet. The
    *  notice only points back to the OTP order lookup where the QR
    *  lives; the QR/bank details themselves never enter the email. */
@@ -425,6 +431,19 @@ export function renderNotification(
           sign,
         ].join("\n"),
       };
+    case "PROVIDER_PAID_NOT_HELD":
+      return {
+        subject: `[${brand.brandName}] Đã ghi nhận thanh toán đơn ${payload.maskedOrderCode} — đang chờ hãng xác nhận giữ chỗ`,
+        body: [
+          `Đơn ${payload.maskedOrderCode}${route}${depart} đã được ghi nhận thanh toán qua kênh của hãng/agency, nhưng hãng chưa xác nhận giữ chỗ/mã đặt chỗ cho đơn này.`,
+          "Vui lòng KHÔNG thanh toán lại và không đặt lại đơn này. Hệ thống đang kiểm tra lại với hãng và bộ phận hỗ trợ sẽ liên hệ nếu cần.",
+          total,
+          "Tra cứu đơn và xác thực OTP để xem trạng thái mới nhất của đơn.",
+          "Nếu cần hủy/hoàn, việc xử lý thực hiện thủ công qua agency theo điều kiện gói cước — không tự động trên trang và không cam kết trước số tiền/thời gian hoàn.",
+          support,
+          sign,
+        ].join("\n"),
+      };
     case "HOLD_EXPIRY_REMINDER":
       return {
         subject: `[${brand.brandName}] Sắp hết hạn giữ chỗ đơn ${payload.maskedOrderCode}`,
@@ -704,13 +723,20 @@ export async function enqueueHeldNotifications(
 ): Promise<void> {
   const { rows } = await client.query<{
     provider_payment_status: string | null;
+    pnr: string | null;
   }>(
-    "SELECT provider_payment_status FROM orders WHERE id = $1",
+    "SELECT provider_payment_status, pnr FROM orders WHERE id = $1",
     [orderId],
   );
   if (rows.length === 0) return;
   if (isProviderPaidStatus(rows[0].provider_payment_status)) {
-    await enqueueNotification(client, orderId, "PROVIDER_PAID_HELD", now);
+    // #171: HELD without a PNR is not a confirmed hold — the
+    // PROVIDER_PAID_HELD wording ("đã giữ chỗ") would claim one.
+    await enqueueNotification(
+      client, orderId,
+      rows[0].pnr ? "PROVIDER_PAID_HELD" : "PROVIDER_PAID_NOT_HELD",
+      now,
+    );
     return;
   }
   if (opts.paymentBlocked || opts.statusChanged === false) return;
@@ -814,7 +840,14 @@ export async function enqueueAwaitingPaymentNotification(
   if (rows.length === 0) return false;
   const row = rows[0];
   if (row.status !== "AWAITING_PAYMENT") return false;
-  if (isProviderPaidStatus(row.provider_payment_status)) return false;
+  if (isProviderPaidStatus(row.provider_payment_status)) {
+    // #171: QR already paid but no confirmed hold yet — never invite
+    // another QR payment, and never stay silent either: confirm
+    // receipt / do-not-pay-again. Price-mismatch / schedule-change
+    // orders keep their own provider-paid variants instead.
+    if (row.price_mismatch_at || row.schedule_changed_at) return false;
+    return enqueueNotification(client, orderId, "PROVIDER_PAID_NOT_HELD", now);
+  }
   if (row.price_mismatch_at || row.schedule_changed_at) return false;
   if (!hasValidProviderQrInstructions(row.provider_payment_instructions)) {
     return false;
@@ -880,6 +913,26 @@ export async function enqueueDueReminders(db: Db, now: Date = new Date()): Promi
     );
     for (const r of paidRows) {
       if (await enqueueNotification(client, r.id, "PROVIDER_PAID_HELD", now)) queued += 1;
+    }
+    // #171: backfill PROVIDER_PAID_NOT_HELD for provider-paid orders
+    // whose hold is not confirmed (AWAITING_PAYMENT, or HELD without
+    // a PNR) with no such row yet — e.g. the paid status landed
+    // before this kind shipped. Blocked-payment orders keep their
+    // own provider-paid variants. NOT EXISTS + dedupe own re-sweeps.
+    const { rows: paidNotHeldRows } = await client.query<{ id: string }>(
+      `SELECT id FROM orders
+       WHERE ${providerPaidSql}
+         AND price_mismatch_at IS NULL AND schedule_changed_at IS NULL
+         AND (status = 'AWAITING_PAYMENT'
+              OR (status = 'HELD' AND (pnr IS NULL OR pnr = '')))
+         AND NOT EXISTS (
+           SELECT 1 FROM notification_outbox n
+           WHERE n.dedupe_key = 'order:' || orders.id::text || ':PROVIDER_PAID_NOT_HELD'
+         )
+       ORDER BY created_at ASC LIMIT 20`,
+    );
+    for (const r of paidNotHeldRows) {
+      if (await enqueueNotification(client, r.id, "PROVIDER_PAID_NOT_HELD", now)) queued += 1;
     }
     // SQL pre-filter mirrors hasValidProviderQrInstructions (https
     // QR URL + positive numeric amount) so orders with no scannable
@@ -958,6 +1011,9 @@ interface NotificationRow {
   /** #171: provider payment deadline (send-time guard — the
    *  awaiting-QR notice is only sent before pay_by ?? hold_until). */
   pay_by: string | Date | null;
+  /** #171: current PNR (send-time guard — PROVIDER_PAID_NOT_HELD is
+   *  only sent while no confirmed hold exists). Never rendered. */
+  pnr: string | null;
 }
 
 const CLAIM_NOTIFICATION_SQL = `
@@ -965,7 +1021,7 @@ const CLAIM_NOTIFICATION_SQL = `
          n.payload, n.attempts, o.status AS order_status, o.hold_until, o.schedule_changed_at, o.price_mismatch_at,
          t.id AS current_ticket_attempt_id, o.provider_payment_status,
          o.provider_payment_instructions, o.created_at AS order_created_at,
-         o.pay_by
+         o.pay_by, o.pnr
   FROM notification_outbox n
   JOIN orders o ON o.id = n.order_id
   LEFT JOIN LATERAL (
@@ -1020,6 +1076,10 @@ export function skipReason(
    *  passes the page hides the QR, so the notice must not invite
    *  payment either. */
   providerPayBy: string | Date | null = null,
+  /** #171 (PROVIDER_PAID_NOT_HELD): the order's current PNR — once a
+   *  confirmed hold exists, PROVIDER_PAID_HELD owns the confirmation
+   *  and this "hold not confirmed yet" notice must not go out. */
+  providerPnr: string | null = null,
 ): string | null {
   switch (kind) {
     case "AWAITING_PAYMENT_QR":
@@ -1047,6 +1107,18 @@ export function skipReason(
         return "awaiting QR notice window passed, QR may be dead";
       }
       return null;
+    case "PROVIDER_PAID_NOT_HELD":
+      if (!isProviderPaidStatus(providerPaymentStatus)) {
+        return "provider payment no longer recorded as paid";
+      }
+      if (scheduleChangedAt) return "schedule changed, payment stopped";
+      if (priceMismatchAt) return "price mismatch after hold, payment stopped";
+      if (orderStatus === "HELD" && providerPnr) {
+        return "hold confirmed with PNR, PROVIDER_PAID_HELD owns it";
+      }
+      return orderStatus === "AWAITING_PAYMENT" || orderStatus === "HELD"
+        ? null
+        : `order is ${orderStatus}, not awaiting payment or held without PNR`;
     case "PROVIDER_PAID_HELD":
       if (orderStatus !== "HELD") return `order is ${orderStatus}, not HELD`;
       return isProviderPaidStatus(providerPaymentStatus)
@@ -1157,7 +1229,8 @@ export async function processNotificationOnce(
         row.provider_payment_status ?? null,
         row.provider_payment_instructions ?? null,
         row.order_created_at ?? null,
-        row.pay_by ?? null);
+        row.pay_by ?? null,
+        row.pnr ?? null);
       if (reason) {
         await client.query(
           `UPDATE notification_outbox
