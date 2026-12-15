@@ -754,6 +754,21 @@ export function awaitingPaymentPanelView(order: {
       : null,
   };
 }
+/** #171: label for the AWAITING_PAYMENT re-check (retrieve) button.
+ *  "Tôi đã quét QR" only makes sense while a validated provider QR is
+ *  actually on the page and its deadline has not passed. Once the
+ *  deadline passed the QR is hidden and the traveller is told NOT to
+ *  pay, and with no QR there was nothing to scan — in both cases the
+ *  button gets a neutral label so it never reads as an invitation to
+ *  scan an expired (or non-existent) QR. The retrieve behaviour
+ *  itself is unchanged. */
+export function awaitingPaymentRecheckLabel(
+  view: Pick<AwaitingPaymentPanelView, "deadlineState" | "qrCodeUrl">,
+): string {
+  return view.qrCodeUrl !== null && view.deadlineState !== "passed"
+    ? "Tôi đã quét QR — kiểm tra lại"
+    : "Kiểm tra lại trạng thái với hãng";
+}
 export const AWAITING_PAYMENT_QR_NOTICE =
   "Mã QR thanh toán chưa được hiển thị trên trang này. Chỉ thanh toán " +
   "bằng mã QR được cấp qua kênh chính thức, đúng số tiền và mã đơn " +

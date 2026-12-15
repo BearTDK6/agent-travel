@@ -4,6 +4,7 @@ import {
   AWAITING_PAYMENT_QR_IMAGE_ERROR_NOTICE, AWAITING_PAYMENT_QR_NOTICE,
   AWAITING_PAYMENT_QR_REMAINDER_NOTICE, AWAITING_PAYMENT_QR_SCAN_NOTICE,
   awaitingPaymentDeadlinePending, awaitingPaymentPanelView,
+  awaitingPaymentRecheckLabel,
   awaitingPaymentQrCopyFields,
   awaitingPaymentQrCopyNotice,
 } from "../src/logic.js";
@@ -270,6 +271,43 @@ describe("awaitingPaymentPanelView (#171)", () => {
     expect(app).toContain(
       "awaitingPaymentPanelView(order, new Date(nowMs))");
     expect(app).toContain("if (!deadlinePending) return;");
+  });
+
+  it("recheck label: scanned-QR wording only while a QR is scannable", () => {
+    const withQr = { ...draft, providerPaymentInstructions: instructions };
+    // QR shown and deadline still pending (or none reported): the
+    // traveller may really have just scanned it.
+    expect(awaitingPaymentRecheckLabel(awaitingPaymentPanelView(
+      { ...withQr, payBy: "2026-12-16T01:10:00+07:00" }, now,
+    ))).toBe("Tôi đã quét QR — kiểm tra lại");
+    expect(awaitingPaymentRecheckLabel(
+      awaitingPaymentPanelView(withQr, now),
+    )).toBe("Tôi đã quét QR — kiểm tra lại");
+    // Deadline passed: QR is hidden and the traveller is told not to
+    // pay — the button must not read as "scan the expired QR".
+    const passed = awaitingPaymentRecheckLabel(awaitingPaymentPanelView(
+      { ...withQr, payBy: "2026-12-15T23:10:00+07:00" }, now));
+    expect(passed).toBe("Kiểm tra lại trạng thái với hãng");
+    expect(passed).not.toContain("quét QR");
+    // No QR at all (none issued or invalid): nothing was scanned.
+    expect(awaitingPaymentRecheckLabel(
+      awaitingPaymentPanelView(draft, now),
+    )).toBe("Kiểm tra lại trạng thái với hãng");
+    expect(awaitingPaymentRecheckLabel(awaitingPaymentPanelView(
+      { ...draft, providerPaymentInstructions:
+        { ...instructions, qrCodeUrl: "http://example.invalid/qr.png" } },
+      now))).toBe("Kiểm tra lại trạng thái với hãng");
+  });
+
+  it("App labels the recheck button via awaitingPaymentRecheckLabel", () => {
+    const app = readFileSync(
+      new URL("../src/App.tsx", import.meta.url), "utf8");
+    expect(app).toContain("awaitingPaymentRecheckLabel(awaitingPanel)");
+    // Busy state and retrieve behaviour stay as they were.
+    expect(app).toContain('"Đang kiểm tra lại…"');
+    expect(app).toContain("onClick={() => void requestRetrieve()}");
+    // The old unconditional scanned-QR label is gone from App.tsx.
+    expect(app).not.toContain("Tôi đã quét QR — kiểm tra lại");
   });
 
   it("QR notice says no QR is shown here and warns off other sources", () => {

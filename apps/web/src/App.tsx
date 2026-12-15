@@ -80,6 +80,7 @@ import {
   AWAITING_PAYMENT_QR_IMAGE_ERROR_NOTICE, AWAITING_PAYMENT_QR_NOTICE,
   AWAITING_PAYMENT_QR_REMAINDER_NOTICE, AWAITING_PAYMENT_QR_SCAN_NOTICE,
   awaitingPaymentDeadlinePending, awaitingPaymentPanelView,
+  awaitingPaymentRecheckLabel,
   awaitingPaymentQrCopyFields,
   awaitingPaymentQrCopyNotice, type AwaitingPaymentQrCopyField,
   confirmationDocumentRows, confirmationView,
@@ -2816,7 +2817,8 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
             <p>
               <button type="button" className="btn primary" disabled={retrieveBusy}
                 onClick={() => void requestRetrieve()}>
-                {retrieveBusy ? "Đang kiểm tra lại…" : "Tôi đã quét QR — kiểm tra lại"}
+                {retrieveBusy ? "Đang kiểm tra lại…"
+                  : awaitingPaymentRecheckLabel(awaitingPanel)}
               </button>
             </p>
             {retrieveNote && <p role="status">{retrieveNote}</p>}
