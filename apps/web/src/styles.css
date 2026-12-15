@@ -252,6 +252,11 @@ fieldset { border: 1px solid var(--border); border-radius: var(--radius-md); mar
 .footer { color: var(--muted); font-size: 13px; padding-top: 8px; padding-bottom: 28px; text-align: center; }
 @media (min-width: 768px) {
   .route-grid { grid-template-columns: 1fr 48px 1fr 1fr; }
+  /* #166: cabin sits in column 1 of row 2, so the direct-only
+   * checkbox must span the remaining columns — otherwise it lands
+   * in the 48px swap column and its label wraps one character
+   * per line (PO screenshot 2026-12-15). */
+  .direct-only { grid-column: 2 / -1; }
   .scenario-grid { grid-template-columns: repeat(3, 1fr); }
   .packages { grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
   .form-grid { grid-template-columns: repeat(3, 1fr); }

@@ -219,3 +219,10 @@ describe("OTA-009 brand colour validation (hexColor via normalizeSystemConfig)",
       expect(config.accentColor).toBe(DEFAULT_SYSTEM_CONFIG.accentColor);
     });
 });
+
+describe("#166 search-screen direct-only label", () => {
+  it("spans past the 48px swap column at >=768px", () => {
+    const media = css.slice(css.indexOf("@media (min-width: 768px)"));
+    expect(media).toMatch(/\.direct-only \{ grid-column: 2 \/ -1; \}/);
+  });
+});
