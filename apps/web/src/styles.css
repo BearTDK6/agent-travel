@@ -1758,3 +1758,60 @@ input[type="date"]::-webkit-datetime-edit { text-align: left; }
   .empty-state .btn { transition: none; }
   .empty-state .btn:active { transform: none; }
 }
+
+/* #170 slice 32: thanh công cụ kết quả mobile app-like. Slice 5/6
+   mới có chip sắp xếp + nút Bộ lọc mở sheet, nhưng nút Bộ lọc vẫn
+   ghost phẳng 44px, chip nhỏ, nút Xem thêm chuyến mờ nhạt cuối
+   danh sách. Nay <=767px: Bộ lọc/Xem thêm là nút lớn tint primary
+   (SystemConfig) có icon trang trí, chip sắp xếp cao/chữ rõ hơn,
+   chip active có bóng. Chỉ CSS mobile; markup, aria-expanded/
+   aria-pressed, handler và desktop >=768px giữ nguyên. */
+@media (max-width: 767px) {
+  .filter-toggle {
+    display: flex; align-items: center; justify-content: center; gap: 10px;
+    min-height: 56px; border-radius: 14px;
+    font-size: 16px; font-weight: 700; color: var(--primary);
+    background: var(--bg);
+    background: color-mix(in srgb, var(--primary) 8%, var(--surface));
+    border: 1.5px solid var(--border);
+    border-color: color-mix(in srgb, var(--primary) 35%, var(--border));
+    box-shadow: var(--shadow-card);
+    touch-action: manipulation; -webkit-tap-highlight-color: transparent;
+    transition: transform .12s ease;
+  }
+  .filter-toggle::before {
+    content: "≡" / ""; font-size: 22px; line-height: 1; font-weight: 700;
+  }
+  .filter-toggle::after {
+    content: "›" / ""; font-size: 22px; line-height: 1; font-weight: 700;
+  }
+  .filter-toggle[aria-expanded="true"] {
+    background: var(--primary); color: var(--surface);
+    border-color: var(--primary);
+  }
+  .filter-toggle:active { transform: scale(.98); }
+  .sort-chip {
+    min-height: 48px; padding: 10px 18px;
+    font-size: 15px; border-width: 1.5px;
+  }
+  .sort-chip.active { box-shadow: var(--shadow-card); }
+  .show-more {
+    display: flex; align-items: center; justify-content: center; gap: 10px;
+    min-height: 56px; border-radius: 14px;
+    font-size: 16px; font-weight: 700; color: var(--primary);
+    background: var(--bg);
+    background: color-mix(in srgb, var(--primary) 8%, var(--surface));
+    border: 1.5px dashed var(--border);
+    border-color: color-mix(in srgb, var(--primary) 38%, var(--border));
+    touch-action: manipulation; -webkit-tap-highlight-color: transparent;
+    transition: transform .12s ease;
+  }
+  .show-more::before {
+    content: "↓" / ""; font-size: 20px; line-height: 1; font-weight: 700;
+  }
+  .show-more:active { transform: scale(.98); }
+}
+@media (max-width: 767px) and (prefers-reduced-motion: reduce) {
+  .filter-toggle, .show-more { transition: none; }
+  .filter-toggle:active, .show-more:active { transform: none; }
+}
