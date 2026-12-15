@@ -2379,3 +2379,40 @@ input[type="date"]::-webkit-datetime-edit { text-align: left; }
 @media (max-width: 767px) and (prefers-reduced-motion: reduce) {
   .modal .modal-actions .btn { transition: none; }
 }
+
+/* #170 slice 45: timeline xác nhận + bước tiếp theo mobile.
+   Slice 13 dựng timeline dọc, slice 24 tăng chữ; nay <=767px
+   timeline thành thẻ inset, bước hiện tại nổi bật tint primary
+   thay gạch chân, chấm/đường nối lớn và căn giữa; .next-step
+   viền trái primary. Chỉ CSS mobile; markup, aria-current,
+   nghiệp vụ và desktop >=768px giữ nguyên. */
+@media (max-width: 767px) {
+  .confirmation-box .confirmation-steps {
+    background: var(--bg); border-radius: 16px;
+    padding: 8px; margin: 10px 0 14px;
+  }
+  .confirmation-box .confirmation-steps li {
+    padding: 10px 12px 10px 40px;
+    font-size: 15px; line-height: 1.55; overflow-wrap: anywhere;
+  }
+  .confirmation-box .confirmation-steps li::before {
+    left: 14px; top: 14px; width: 14px; height: 14px;
+    border: 2px solid currentColor;
+  }
+  .confirmation-box .confirmation-steps li:not(:last-child)::after {
+    left: 20px; top: 32px; bottom: -8px; width: 2px;
+  }
+  .confirmation-box .confirmation-steps .step-current {
+    background: color-mix(in srgb, var(--primary) 10%, var(--surface));
+    border-radius: 12px; color: var(--primary);
+    font-weight: 800; text-decoration: none;
+  }
+  .confirmation-box .confirmation-steps .step-done { font-weight: 700; }
+  .confirmation-box .confirmation-steps .step-attention { font-weight: 800; }
+  .card.order .next-step {
+    border-radius: 16px; border-left: 5px solid var(--primary);
+    padding: 14px 16px; font-size: 15px; line-height: 1.6;
+    overflow-wrap: anywhere;
+  }
+  .card.order .next-step strong { color: var(--primary); font-weight: 800; }
+}
