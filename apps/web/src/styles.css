@@ -2749,3 +2749,26 @@ input[type="date"]::-webkit-datetime-edit { text-align: left; }
     overflow-wrap: anywhere; min-width: 0;
   }
 }
+
+/* #170 slice 54: breakdown giá theo loại khách trong thẻ gói
+   mobile. Trước đây là ul bullet chữ nhỏ muted (slice 15 mới
+   tabular) ngay dưới điều kiện gói vừa polish ở slice 53; nay
+   <=767px mỗi dòng Người lớn/Trẻ em/Em bé và dòng phí dịch vụ
+   là hàng inset bo 14, chữ 15/1.6 tabular, số tiền dài xuống
+   dòng không cắt. Selector loại trừ .direction-prices (slice 23
+   đã polish riêng) và không đụng summary-card (slice 19).
+   Chỉ CSS mobile; nội dung, thứ tự, giá, phí, CTA chọn gói và
+   desktop >=768px giữ nguyên. */
+@media (max-width: 767px) {
+  .package .breakdown:not(.direction-prices) {
+    list-style: none; margin: 12px 0 0; padding: 0;
+    display: grid; gap: 8px;
+  }
+  .package .breakdown:not(.direction-prices) li {
+    background: var(--bg); border: 1px solid var(--border);
+    border-radius: 14px; padding: 10px 14px; margin-bottom: 0;
+    font-size: 15px; line-height: 1.6;
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere; min-width: 0;
+  }
+}

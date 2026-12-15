@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
  *  QA độc lập đo viewport. */
 const app = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8");
 const css = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8");
-const slice = css.slice(css.indexOf("#170 slice 53"));
+const slice = css.slice(css.indexOf("#170 slice 53"), css.indexOf("#170 slice 54"));
 
 describe("#170 slice 53 package conditions mobile", () => {
   it("gắn class cho danh sách điều kiện, giữ nội dung hành lý/hoàn/đổi", () => {
