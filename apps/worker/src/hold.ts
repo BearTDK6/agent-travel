@@ -48,7 +48,7 @@
  * above resolves by client_ref; it can never roll back to PENDING
  * and re-send Book.
  */
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { aggregateLegStatus, paymentBlockedFor, type ProviderLeg } from "./legs.js";
 import { decryptField, enqueueNotification } from "./notify.js";
 import {
@@ -88,6 +88,69 @@ export const RECONCILE_BACKOFF_BASE_MS = 5_000;
 /** OTA-032: delay before reconcile lookup number `attempt` (1-based). */
 export function reconcileBackoffMs(attempt: number): number {
   return RECONCILE_BACKOFF_BASE_MS * 2 ** Math.max(0, attempt - 1);
+}
+
+/** #171: how often the worker re-reads an AWAITING_PAYMENT order from
+ *  the provider on its own. The customer may scan the QR and close the
+ *  page — without this, nobody queues a retrieve and the order can sit
+ *  AWAITING_PAYMENT after the airline already took the money and
+ *  issued a PNR. Bounded: only orders created within 48h, and only
+ *  until 2h past the provider deadline (late payments right after the
+ *  deadline are still caught; older expired orders belong to the
+ *  support discrepancy queue, not an endless provider poll). */
+export const AWAITING_PAYMENT_AUTO_RETRIEVE_INTERVAL_MS = 60_000;
+export const AWAITING_PAYMENT_AUTO_RETRIEVE_MAX_AGE_MS = 48 * 60 * 60 * 1000;
+export const AWAITING_PAYMENT_AUTO_RETRIEVE_DEADLINE_GRACE_MS = 2 * 60 * 60 * 1000;
+
+export interface AwaitingPaymentAutoRetrieveCandidate {
+  status: string;
+  providerBookingCode: string | null;
+  createdAt: Date | string | null;
+  lastRetrievedAt: Date | string | null;
+  payBy: Date | string | null;
+  holdUntil: Date | string | null;
+}
+
+function parseTimeMs(value: Date | string | null): number | null {
+  if (value === null) return null;
+  const ms = value instanceof Date ? value.getTime() : new Date(value).getTime();
+  return Number.isNaN(ms) ? null : ms;
+}
+
+/** #171: is this order due an automatic provider re-read? A missing or
+ *  unparseable provider deadline never invents one — the order is
+ *  still re-read on the interval inside the 48h window. */
+export function awaitingPaymentAutoRetrieveDue(
+  candidate: AwaitingPaymentAutoRetrieveCandidate,
+  now: Date,
+): boolean {
+  if (candidate.status !== "AWAITING_PAYMENT") return false;
+  if (!candidate.providerBookingCode?.trim()) return false;
+  const createdMs = parseTimeMs(candidate.createdAt);
+  if (createdMs === null) return false;
+  if (now.getTime() - createdMs > AWAITING_PAYMENT_AUTO_RETRIEVE_MAX_AGE_MS) {
+    return false;
+  }
+  const deadlineMs = parseTimeMs(candidate.payBy) ?? parseTimeMs(candidate.holdUntil);
+  if (
+    deadlineMs !== null &&
+    now.getTime() - deadlineMs > AWAITING_PAYMENT_AUTO_RETRIEVE_DEADLINE_GRACE_MS
+  ) {
+    return false;
+  }
+  // Never retrieved: the book response itself is the last provider
+  // read, so the interval runs from order creation.
+  const lastMs =
+    candidate.lastRetrievedAt === null
+      ? createdMs
+      : parseTimeMs(candidate.lastRetrievedAt);
+  if (
+    lastMs === null ||
+    now.getTime() - lastMs < AWAITING_PAYMENT_AUTO_RETRIEVE_INTERVAL_MS
+  ) {
+    return false;
+  }
+  return true;
 }
 
 export type HoldScenario = "success" | "lost-response" | (string & {});
@@ -1511,6 +1574,63 @@ const MARK_ORDER_UNKNOWN_SQL = `
   WHERE id = $2 AND status NOT IN ('HELD', 'TICKETED')`;
 
 /** OTA-031 (TC-25): retrieve-request outbox (see docs/retrieve.md). */
+/** #171: candidates for an automatic provider re-read (see
+ *  awaitingPaymentAutoRetrieveDue for the bounds). Oldest sync first;
+ *  the JS predicate is the authority, this only narrows the scan. */
+const AWAITING_PAYMENT_AUTO_RETRIEVE_CANDIDATES_SQL = `
+  SELECT id, session_id, status, provider_booking_code, created_at,
+         last_retrieved_at, pay_by, hold_until
+  FROM orders
+  WHERE status = 'AWAITING_PAYMENT'
+    AND provider_booking_code IS NOT NULL
+  ORDER BY COALESCE(last_retrieved_at, created_at) ASC
+  LIMIT 20`;
+
+const ENQUEUE_AUTO_RETRIEVE_SQL = `
+  INSERT INTO retrieve_requests (id, order_id, session_id, status, note)
+  VALUES ($1, $2, $3, 'PENDING', 'auto:awaiting-payment')
+  ON CONFLICT (order_id) WHERE status = 'PENDING' DO NOTHING`;
+
+/** #171: queue an automatic retrieve for due AWAITING_PAYMENT orders.
+ *  The partial unique index keeps one PENDING request per order, so
+ *  this never duplicates the customer's manual re-check. Runs inside
+ *  processOnce's transaction; the claim below then resolves the
+ *  oldest pending request (manual or automatic) in the same pass. */
+async function enqueueDueAwaitingPaymentRetrieves(
+  client: DbClient,
+  now: Date,
+): Promise<void> {
+  const candidates = await client.query<{
+    id: string;
+    session_id: string;
+    status: string;
+    provider_booking_code: string | null;
+    created_at: Date | string | null;
+    last_retrieved_at: Date | string | null;
+    pay_by: Date | string | null;
+    hold_until: Date | string | null;
+  }>(AWAITING_PAYMENT_AUTO_RETRIEVE_CANDIDATES_SQL);
+  for (const row of candidates.rows) {
+    const due = awaitingPaymentAutoRetrieveDue(
+      {
+        status: row.status,
+        providerBookingCode: row.provider_booking_code,
+        createdAt: row.created_at,
+        lastRetrievedAt: row.last_retrieved_at,
+        payBy: row.pay_by,
+        holdUntil: row.hold_until,
+      },
+      now,
+    );
+    if (!due) continue;
+    await client.query(ENQUEUE_AUTO_RETRIEVE_SQL, [
+      randomUUID(),
+      row.id,
+      row.session_id,
+    ]);
+  }
+}
+
 const CLAIM_RETRIEVE_SQL = `
   SELECT id, order_id, session_id, status, outcome, source_version, note, created_at, updated_at
   FROM retrieve_requests
@@ -2388,6 +2508,10 @@ export async function processOnce(
     // work — the customer (or support) explicitly asked for the current
     // provider state. The reconcile branch above already ran first, so
     // a due UNKNOWN is reconciled by the normal path before retrieve.
+    // #171: a customer who scanned the QR and closed the page never
+    // queues a re-read — queue due AWAITING_PAYMENT orders ourselves
+    // (bounded, see awaitingPaymentAutoRetrieveDue) before claiming.
+    await enqueueDueAwaitingPaymentRetrieves(client, now);
     const retrieved = await processRetrieve(client, now, provider);
     if (retrieved) {
       await client.query("COMMIT");

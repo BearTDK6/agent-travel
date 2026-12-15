@@ -38,6 +38,8 @@ interface FakeCommand {
 
 interface FakeOrder {
   id: string;
+  session_id: string;
+  created_at: Date;
   status: string;
   /** OTA-031: the booking's scenario lives on the order (the real SQL
    *  reads o.scenario, not the hold command's copy). */
@@ -262,6 +264,22 @@ class FakeDb implements Db {
       order.pay_by = order.pay_by ?? lockUntil;
       order.updated_at = now;
       return { rows: [], rowCount: 1 };
+    }
+    // #171: auto-retrieve candidates (AWAITING_PAYMENT + provider code).
+    if (sql.startsWith("SELECT") && sql.includes("provider_booking_code IS NOT NULL")) {
+      const rows = this.orders
+        .filter((o) => o.status === "AWAITING_PAYMENT" && o.provider_booking_code !== null)
+        .map((o) => ({
+          id: o.id,
+          session_id: o.session_id,
+          status: o.status,
+          provider_booking_code: o.provider_booking_code,
+          created_at: o.created_at,
+          last_retrieved_at: o.last_retrieved_at,
+          pay_by: o.pay_by,
+          hold_until: o.hold_until,
+        }));
+      return { rows, rowCount: rows.length };
     }
     // OTA-031: claim the oldest PENDING retrieve request. This branch
     // must come before the hold-commands PENDING branch below: both
@@ -569,6 +587,23 @@ class FakeDb implements Db {
       order.updated_at = now;
       return { rows: [], rowCount: 1 };
     }
+    // #171: auto-retrieve enqueue — one PENDING per order (partial
+    // unique index), so a manual request already queued wins.
+    if (sql.startsWith("INSERT INTO retrieve_requests")) {
+      const [id, orderId, sessionId] = params as [string, string, string];
+      if (this.retrieves.some((r) => r.order_id === orderId && r.status === "PENDING")) {
+        return { rows: [], rowCount: 0 };
+      }
+      const queuedAt = new Date(
+        Math.max(T0.getTime(), ...this.retrieves.map((r) => r.created_at.getTime())) + 1_000,
+      );
+      this.retrieves.push({
+        id, order_id: orderId, session_id: sessionId, status: "PENDING",
+        outcome: null, source_version: null, note: "auto:awaiting-payment",
+        created_at: queuedAt, updated_at: queuedAt,
+      });
+      return { rows: [], rowCount: 1 };
+    }
     // OTA-029: the hold outcome event, in the same transaction as the
     // status change. Unknown SQL still fails loudly (see header comment).
     if (sql.startsWith("INSERT INTO order_events")) {
@@ -655,6 +690,8 @@ function seed(
 ): { cmd: FakeCommand; order: FakeOrder } {
   const order: FakeOrder = {
     id: "order-1",
+    session_id: "session-1",
+    created_at: T0,
     status: "PENDING",
     scenario: null,
     hold_code: null,
