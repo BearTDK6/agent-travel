@@ -273,6 +273,8 @@ describe("OTA-060 operations labels", () => {
     expect(supportDiscrepancyReasonLabel("PAID_NOT_TICKETABLE")).toContain("điều kiện");
     expect(supportDiscrepancyReasonLabel("AWAITING_PAYMENT_EXPIRED"))
       .toContain("quá hạn");
+    expect(supportDiscrepancyReasonLabel("PROVIDER_PAID_NOT_HELD"))
+      .toContain("chưa giữ chỗ");
     expect(supportPaymentStateLabel("SOMETHING_NEW")).toBe("SOMETHING_NEW");
     expect(supportDiscrepancyReasonLabel("SOMETHING_NEW")).toBe("SOMETHING_NEW");
   });

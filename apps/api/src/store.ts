@@ -1044,9 +1044,10 @@ export function deriveSupportOperations(
   // was collected, so the two rails can never double-count. Support
   // must see the case (ticketing watch, manual agency cancel/refund)
   // instead of a misleading "nothing collected".
+  const providerPaidStatus = /^(PAID|SUCCESS|COMPLETED)$/.test(
+    (order.providerPaymentStatus ?? "").trim().toUpperCase());
   const providerPaid = order.status === "HELD" && Boolean(order.pnr) &&
-    /^(PAID|SUCCESS|COMPLETED)$/.test(
-      (order.providerPaymentStatus ?? "").trim().toUpperCase());
+    providerPaidStatus;
   const providerPaidAmountVnd = providerPaid && collected.length === 0
     ? (order.bookedTotalPriceVnd ?? order.totalPriceVnd)
     : 0;
@@ -1158,6 +1159,17 @@ export function deriveSupportOperations(
     if (!Number.isNaN(deadlineMs) && deadlineMs <= Date.parse(nowIso)) {
       reasons.push("AWAITING_PAYMENT_EXPIRED");
     }
+  }
+  // #171: provider took the QR money (PAID-like paymentStatus) but
+  // there is no confirmed hold yet — AWAITING_PAYMENT / UNKNOWN /
+  // REJECTED / PARTIAL / EXPIRED, or HELD without a PNR. Staff must
+  // see it to re-check (retrieve) / handle manually via the agency
+  // and never collect again; without this reason the order sat in
+  // no queue unless the QR deadline had also passed. TICKETED is
+  // the normal end state. No amount is asserted here:
+  // providerPaidAmountVnd stays 0 until HELD + PNR confirms it.
+  if (providerPaidStatus && !providerPaid && order.status !== "TICKETED") {
+    reasons.push("PROVIDER_PAID_NOT_HELD");
   }
   const paidNotTicketed = refundableVnd > 0 && !ticketed;
   // #171: a provider-paid order waits on the provider to ticket, not
@@ -3736,6 +3748,10 @@ export class PgStore implements Store {
           OR (${ticketed} AND ${fullyRefunded})
           OR (o.status = 'AWAITING_PAYMENT'
               AND COALESCE(o.pay_by, o.hold_until) <= ${nowParam})
+          OR (upper(trim(COALESCE(o.provider_payment_status, '')))
+                IN ('PAID', 'SUCCESS', 'COMPLETED')
+              AND NOT ${providerPaidSql}
+              AND o.status <> 'TICKETED')
           OR (${paidNotTicketed} AND NOT ${ticketingEligible}
               AND NOT ${providerPaidSql}
               AND COALESCE(att.ticketing_status, '')

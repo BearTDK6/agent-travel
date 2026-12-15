@@ -63,13 +63,26 @@ describe("#171 provider-paid support operations", () => {
     for (const overrides of [
       { providerPaymentStatus: "PENDING_PAYMENT" },
       { providerPaymentStatus: null },
+    ]) {
+      const ops = deriveSupportOperations(order(overrides), NO_FACTS, NOW);
+      expect(ops.paidAmountVnd).toBe(0);
+      expect(ops.providerPaidAmountVnd).toBe(0);
+      expect(ops.queues).toEqual([]);
+      expect(ops.paymentState).toBe("none");
+    }
+    // Paid at the provider but no confirmed hold: still collects
+    // nothing here (no amount asserted), but staff must see it —
+    // PROVIDER_PAID_NOT_HELD discrepancy (see
+    // provider-paid-not-held-171.test.ts).
+    for (const overrides of [
       { pnr: null },
       { status: "AWAITING_PAYMENT" },
     ]) {
       const ops = deriveSupportOperations(order(overrides), NO_FACTS, NOW);
       expect(ops.paidAmountVnd).toBe(0);
       expect(ops.providerPaidAmountVnd).toBe(0);
-      expect(ops.queues).toEqual([]);
+      expect(ops.discrepancyReasons).toEqual(["PROVIDER_PAID_NOT_HELD"]);
+      expect(ops.queues).toEqual(["discrepancy"]);
       expect(ops.paymentState).toBe("none");
     }
   });

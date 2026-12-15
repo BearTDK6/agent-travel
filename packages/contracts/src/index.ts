@@ -864,7 +864,14 @@ export type SupportDiscrepancyReason =
    *  staff must re-check with the provider (a QR paid just before
    *  the deadline may not be recorded yet) instead of the order
    *  sitting invisible outside every queue. */
-  | "AWAITING_PAYMENT_EXPIRED";
+  | "AWAITING_PAYMENT_EXPIRED"
+  /** #171: provider paymentStatus is PAID-like but the order is not
+   *  HELD with a PNR (and not TICKETED) — the agency/airline took the
+   *  QR money without a confirmed hold, so staff must re-check
+   *  (retrieve) / handle manually via the agency and never collect
+   *  again. No amount is asserted: providerPaidAmountVnd stays 0
+   *  until HELD + PNR confirms what the agency holds. */
+  | "PROVIDER_PAID_NOT_HELD";
 export type SupportPaymentState =
   | "none" | "open" | "expired" | "failed"
   | "paid" | "late-paid" | "partially-refunded" | "refunded";
