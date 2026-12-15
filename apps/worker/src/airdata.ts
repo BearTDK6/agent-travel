@@ -318,10 +318,21 @@ export function parseBookingResponse(body: unknown): ParsedBooking | null {
   // root/body; and Date() parses "123" as the year 123, inventing a
   // deadline millennia off. Only an ISO-date candidate that parses
   // counts, tried booking -> root -> body; none valid stays null.
+  // #171 QA #283: Date() also ROLLS OVER nonexistent calendar dates
+  // ("2027-02-30" -> Mar 2, "2027-04-31" -> May 1), inventing a
+  // deadline later than the provider sent — the Y-M-D part must be
+  // a real calendar date (checked in UTC, independent of any offset
+  // suffix) before the candidate counts.
   let holdUntil: string | null = null;
   for (const raw of [booking.timeHold, root.timeHold, body.timeHold]) {
     const candidate = str(raw).trim();
-    if (!/^\d{4}-\d{2}-\d{2}/.test(candidate)) continue;
+    const datePart = /^(\d{4})-(\d{2})-(\d{2})/.exec(candidate);
+    if (!datePart) continue;
+    const [year, month, day] = datePart.slice(1).map(Number);
+    const calendar = new Date(Date.UTC(year, month - 1, day));
+    if (calendar.getUTCFullYear() !== year ||
+        calendar.getUTCMonth() !== month - 1 ||
+        calendar.getUTCDate() !== day) continue;
     const parsed = new Date(candidate);
     if (!Number.isNaN(parsed.getTime())) {
       holdUntil = parsed.toISOString();

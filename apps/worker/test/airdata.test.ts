@@ -527,6 +527,19 @@ describe("AirdataDevBookProvider (#162)", () => {
     expect(parseBookingResponse({
       bookingCode: "DRAFT-TEST1", timeHold: " 2027-01-01T00:00:00.000Z ",
     })?.holdUntil).toBe("2027-01-01T00:00:00.000Z");
+    // QA #283: Date() rolls nonexistent calendar dates over
+    // (2027-02-30 -> Mar 2) — never invent a later deadline; fall
+    // through to the next candidate, leap day in a leap year is real.
+    expect(parseBookingResponse({
+      booking: { bookingCode: "DRAFT-TEST1", timeHold: "2027-02-30T00:00:00Z" },
+      timeHold: "2027-03-01T00:00:00.000Z",
+    })?.holdUntil).toBe("2027-03-01T00:00:00.000Z");
+    expect(parseBookingResponse({
+      bookingCode: "DRAFT-TEST1", timeHold: "2027-02-29T00:00:00+07:00",
+    })?.holdUntil).toBeNull();
+    expect(parseBookingResponse({
+      bookingCode: "DRAFT-TEST1", timeHold: "2028-02-29T00:00:00.000Z",
+    })?.holdUntil).toBe("2028-02-29T00:00:00.000Z");
   });
 });
 
