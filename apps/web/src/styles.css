@@ -2210,3 +2210,51 @@ input[type="date"]::-webkit-datetime-edit { text-align: left; }
     font-variant-numeric: tabular-nums; overflow-wrap: anywhere;
   }
 }
+
+/* #170 slice 41: thẻ Tra cứu đơn mobile app-like. Slice 11 mới cho
+   ô nhập 56px + OTP chữ lớn; tiêu đề/giới thiệu/nhãn/lỗi/alert/nút
+   vẫn kiểu mặc định. Nay <=767px: thẻ bo 20, h2 màu primary,
+   nhãn 15/700, input bo 14, aria-invalid viền danger 2px, OTP nền
+   inset viền primary, alert bo 14, nút >=56 bo 14. Mã đơn/PNR,
+   email và nội dung alert dài xuống dòng anywhere, không ellipsis.
+   Chỉ CSS mobile; markup, handler OTP, nghiệp vụ và desktop
+   >=768px giữ nguyên. */
+@media (max-width: 767px) {
+  .card.lookup-card { border-radius: 20px; padding: 18px; }
+  .lookup-card h2 {
+    font-size: 23px; line-height: 1.3; color: var(--primary);
+    overflow-wrap: anywhere;
+  }
+  .lookup-card > .muted {
+    font-size: 15px; line-height: 1.6; overflow-wrap: anywhere;
+  }
+  .lookup-card .field { gap: 6px; margin-bottom: 14px; }
+  .lookup-card .field label { font-size: 15px; font-weight: 700; }
+  .lookup-card .field input {
+    border-radius: 14px; padding: 12px 14px; overflow-wrap: anywhere;
+  }
+  .lookup-card .field input[aria-invalid="true"] {
+    border: 2px solid var(--danger);
+  }
+  .lookup-card .field-error { font-size: 15px; line-height: 1.5; }
+  .lookup-card form > p {
+    font-size: 15px; line-height: 1.6;
+    font-variant-numeric: tabular-nums; overflow-wrap: anywhere;
+  }
+  .lookup-card form > p strong { overflow-wrap: anywhere; }
+  /* Specificity thắng slice 11 (.lookup-card #lookup-otp): giữ chữ
+     lớn giãn ký tự, thêm nền inset + viền primary như app OTP. */
+  .lookup-card .field #lookup-otp {
+    background: var(--bg); border: 2px solid var(--primary);
+    border-radius: 14px; color: var(--primary);
+  }
+  .lookup-card .alert {
+    border-radius: 14px; padding: 12px 14px;
+    font-size: 15px; line-height: 1.55; overflow-wrap: anywhere;
+  }
+  .lookup-card .modal-actions { gap: 10px; margin-top: 16px; }
+  .lookup-card .modal-actions .btn {
+    min-height: 56px; border-radius: 14px;
+    font-size: 16px; overflow-wrap: anywhere;
+  }
+}
