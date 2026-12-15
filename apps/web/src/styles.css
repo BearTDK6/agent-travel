@@ -1340,3 +1340,32 @@ input[type="date"]::-webkit-datetime-edit { text-align: left; }
   .payment-box .btn.primary { min-height: 56px; font-size: 17px; }
   .payment-box .alert { font-size: 15px; line-height: 1.55; }
 }
+
+/* #170 slice 22: thẻ form hành khách + liên hệ mobile app-like.
+   Slice 10 mới nâng ô nhập; khối từng hành khách vẫn fieldset mặc
+   định, legend/label/lỗi 14px. Chỉ CSS mobile; nghiệp vụ, autofill,
+   aria, câu chữ và desktop giữ nguyên. Màu legend theo
+   var(--primary) từ SystemConfig, không hard-code brand. */
+@media (max-width: 767px) {
+  .checkout-grid > div > .card { border-radius: 16px; padding: 16px; }
+  .checkout-grid > div > .card > h2 { font-size: 20px; line-height: 1.3; }
+  .checkout-grid > div > .card > p.muted { font-size: 15px; line-height: 1.55; }
+  .passenger-form {
+    border-radius: 16px; padding: 16px; margin-bottom: 14px;
+    background: var(--bg);
+  }
+  .passenger-form legend {
+    padding: 0 8px; font-size: 17px; font-weight: 800;
+    color: var(--primary); overflow-wrap: anywhere;
+  }
+  .checkout-grid .form-grid { gap: 14px; }
+  .checkout-grid .field label { font-size: 15px; }
+  .checkout-grid .field-error { font-size: 15px; line-height: 1.5; }
+  /* Ô lỗi viền dày hơn, không chỉ dựa vào màu chữ lỗi. */
+  .checkout-grid input[aria-invalid="true"],
+  .checkout-grid select[aria-invalid="true"] {
+    border-width: 2px; border-color: var(--danger);
+  }
+  .passenger-form > p.muted { font-size: 15px; line-height: 1.55; margin-bottom: 0; }
+  .passenger-form > p.muted strong { overflow-wrap: anywhere; }
+}
