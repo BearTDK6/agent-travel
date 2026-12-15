@@ -3250,3 +3250,23 @@ input[type="date"]::-webkit-datetime-edit { text-align: left; }
     box-shadow: var(--shadow-card);
   }
 }
+
+/* #170 slice 71: vỏ thẻ tìm vé hero mobile app-like. Thẻ đã
+   bo 20 từ slice 16 nhưng đệm vẫn 16 và dòng mô tả dưới tiêu
+   đề nằm trần chữ 14, lệch hệ thẻ bo 20 đệm 18 + dòng phụ
+   inset bo 14 của các slice gần đây. Nay <=767px đệm 18,
+   dòng mô tả hàng inset nền token chữ 15/1.6 tabular, nội
+   dung dài xuống dòng không cắt. Điều khiển chọn chuyến,
+   aria và desktop >=768px giữ nguyên. Chỉ CSS mobile. */
+@media (max-width: 767px) {
+  .card.hero {
+    padding: 18px;
+  }
+  .card.hero > .muted {
+    background: var(--bg); border: 1px solid var(--border);
+    border-radius: 14px; padding: 12px 14px;
+    font-size: 15px; line-height: 1.6;
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere; min-width: 0;
+  }
+}
