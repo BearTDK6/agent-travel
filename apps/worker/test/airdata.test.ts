@@ -614,6 +614,44 @@ describe("AirdataDevBookProvider (#162)", () => {
     expect(inner?.passengerCount).toBe(1);
     expect(inner?.flightNumbers).toEqual(["111"]);
   });
+
+  it("contentless pax/itineraries never hide real root/body data (#171)", () => {
+    // Non-empty but contentless booking arrays: [null] pax counted
+    // as one passenger, [{segments: []}] yielded no flights — both
+    // hid the real root/body data from mismatch checks.
+    const parsed = parseBookingResponse({
+      paxLists: [{}, {}],
+      itineraries: [{ segments: [{ flightNumber: "VN123" }] }],
+      data: {
+        paxLists: [{}, {}, {}],
+        itineraries: [{ segments: [{ flightNumber: "VN999" }] }],
+        booking: {
+          bookingCode: "DRAFT-TEST1",
+          paxLists: [null, "x"],
+          itineraries: [{ segments: [] }, null],
+        },
+      },
+    });
+    expect(parsed?.passengerCount).toBe(3);
+    expect(parsed?.flightNumbers).toEqual(["999"]);
+    // Garbage entries mixed into a real list do not inflate the
+    // count; segment-less itineraries beside real ones are fine.
+    const mixed = parseBookingResponse({
+      bookingCode: "DRAFT-TEST1",
+      paxLists: [{}, null, {}],
+      itineraries: [{ segments: [] }, { segments: [{ flightNOP: "VN 456" }] }],
+    });
+    expect(mixed?.passengerCount).toBe(2);
+    expect(mixed?.flightNumbers).toEqual(["456"]);
+    // Contentless everywhere stays null/empty, never invented.
+    const none = parseBookingResponse({
+      bookingCode: "DRAFT-TEST1",
+      paxLists: [null],
+      itineraries: [{ segments: [{ flightNumber: " " }] }],
+    });
+    expect(none?.passengerCount).toBeNull();
+    expect(none?.flightNumbers).toEqual([]);
+  });
 });
 
 /** Minimal DB stand-in for the airdata dispatch/retrieve paths. */

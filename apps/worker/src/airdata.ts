@@ -368,22 +368,32 @@ export function parseBookingResponse(body: unknown): ParsedBooking | null {
     amount(bodyPricing.total) ||
     amount(booking.priceHold) || amount(root.priceHold) ||
     amount(body.priceHold) || 0;
-  const firstNonEmptyArray = (...values: unknown[]): unknown[] | null => {
-    for (const v of values) if (Array.isArray(v) && v.length) return v;
-    return null;
-  };
-  const paxLists = firstNonEmptyArray(
-    booking.paxLists, root.paxLists, body.paxLists);
-  const itineraries = firstNonEmptyArray(
-    booking.itineraries, root.itineraries, body.itineraries) ?? [];
-  const flightNumbers: string[] = [];
-  for (const it of itineraries.filter(isRec)) {
-    const segments = Array.isArray(it.segments) ? it.segments : [];
-    for (const s of segments.filter(isRec)) {
-      const digits = firstNonBlank(s.flightNumber, s.flightNOP)
-        .replace(/\D/g, "");
-      if (digits) flightNumbers.push(digits);
+  // #171: a non-empty but contentless array is still no data —
+  // paxLists [null] counted as one passenger and hid the real root
+  // list, itineraries [{segments: []}] yielded no flight numbers
+  // and hid the real root/body schedule, losing passenger and
+  // schedule-change checks after QR payment. Count only record
+  // passengers; take flight numbers from the first source that
+  // actually yields some.
+  let passengerCount: number | null = null;
+  for (const raw of [booking.paxLists, root.paxLists, body.paxLists]) {
+    if (!Array.isArray(raw)) continue;
+    const count = raw.filter(isRec).length;
+    if (count) { passengerCount = count; break; }
+  }
+  let flightNumbers: string[] = [];
+  for (const raw of [booking.itineraries, root.itineraries, body.itineraries]) {
+    if (!Array.isArray(raw)) continue;
+    const found: string[] = [];
+    for (const it of raw.filter(isRec)) {
+      const segments = Array.isArray(it.segments) ? it.segments : [];
+      for (const s of segments.filter(isRec)) {
+        const digits = firstNonBlank(s.flightNumber, s.flightNOP)
+          .replace(/\D/g, "");
+        if (digits) found.push(digits);
+      }
     }
+    if (found.length) { flightNumbers = found; break; }
   }
   let orderId: string | null = null;
   for (const raw of [booking.orderId, root.orderId, body.orderId]) {
@@ -402,7 +412,7 @@ export function parseBookingResponse(body: unknown): ParsedBooking | null {
     pnr,
     holdUntil,
     fareTotalVnd: fareTotal > 0 ? Math.round(fareTotal) : null,
-    passengerCount: paxLists ? paxLists.length : null,
+    passengerCount,
     flightNumbers,
   };
 }
