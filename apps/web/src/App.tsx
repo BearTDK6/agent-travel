@@ -1834,7 +1834,7 @@ function CheckoutScreen(p: {
     <>
     <section className="checkout-grid">
       <div>
-        <div className="card">
+        <div className="card checkout-form-card">
           <h2>Thông tin hành khách</h2>
           <p className="muted">Nhập họ tên đúng như giấy tờ tùy thân (không dấu nếu giấy tờ ghi không dấu).
             Tuổi được kiểm tra tại ngày bay {formatDateVi(`${p.offer.departureAt.slice(0, 10)}T00:00:00`)}.</p>
@@ -1905,7 +1905,7 @@ function CheckoutScreen(p: {
           </label>
           <FieldError id="err-namesConfirmed" message={errors.namesConfirmed} />
         </div>
-        <div className="card">
+        <div className="card checkout-form-card">
           <h2>Thông tin liên hệ</h2>
           <div className="form-grid">
             <div className="field">

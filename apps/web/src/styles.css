@@ -2966,3 +2966,32 @@ input[type="date"]::-webkit-datetime-edit { text-align: left; }
   .review-card > p strong { font-weight: 800; }
   .review-card .compare { margin-top: 16px; }
 }
+
+/* #170 slice 61: thẻ form hành khách + liên hệ mobile app-like.
+   Slice 22 mới đưa hai thẻ checkout tới bo 16/padding 16, h2
+   20px; các thẻ lân cận đã lên hệ bo 20/padding 18, h2 23px
+   primary (slice 58-60) nên form nhập liệu chính trông lạc hệ
+   trên màn hẹp. Nay <=767px hai thẻ cùng hệ đó, đoạn giới
+   thiệu muted hàng inset bo 14 nền --bg chữ 15/1.6 tabular,
+   nội dung dài xuống dòng không cắt. Fieldset hành khách, ô
+   nhập, alert và desktop >=768px giữ nguyên. Chỉ CSS mobile +
+   class định danh; aria, autofill, nghiệp vụ giữ nguyên. Màu
+   theo token. */
+@media (max-width: 767px) {
+  .checkout-grid > div > .checkout-form-card {
+    border-radius: 20px; padding: 18px;
+    box-shadow: var(--shadow-card);
+  }
+  .checkout-form-card + .checkout-form-card { margin-top: 16px; }
+  .checkout-grid > div > .checkout-form-card > h2 {
+    font-size: 23px; line-height: 1.3; margin: 0 0 4px;
+    color: var(--primary); overflow-wrap: anywhere;
+  }
+  .checkout-grid > div > .checkout-form-card > p.muted {
+    background: var(--bg); border: 1px solid var(--border);
+    border-radius: 14px; padding: 12px 14px; margin: 12px 0 0;
+    font-size: 15px; line-height: 1.6;
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere; min-width: 0;
+  }
+}
