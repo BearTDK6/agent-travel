@@ -1400,3 +1400,52 @@ input[type="date"]::-webkit-datetime-edit { text-align: left; }
 @media (max-width: 767px) and (prefers-reduced-motion: reduce) {
   .scenarios .scenario { transition: none; }
 }
+
+/* #170 slice 24: thanh tóm tắt kết quả + hộp xác nhận + chân khứ
+   hồi mobile app-like. Ba khối chưa qua slice nào: summary-bar mới
+   có nút full-width (slice 14), confirmation-box chưa có CSS riêng
+   (thừa hưởng payment-box slice 21 + timeline slice 13), leg-label
+   chữ uppercase trần. Chỉ CSS mobile; nghiệp vụ, aria, câu chữ,
+   demo-mode, khóa thanh toán và desktop giữ nguyên. Màu theo token
+   var(--primary)/var(--accent-text) từ SystemConfig. */
+@media (max-width: 767px) {
+  .summary-bar {
+    border-radius: 16px; padding: 16px; gap: 12px; align-items: flex-start;
+  }
+  .summary-bar > div > strong {
+    display: block; font-size: 18px; font-weight: 800; line-height: 1.35;
+    color: var(--primary); overflow-wrap: anywhere;
+  }
+  .summary-bar small { font-size: 14px; line-height: 1.55; margin-top: 4px; }
+  /* Nút full-width 52px đã có từ slice 14; bo 12 cho khớp thẻ. */
+  .summary-bar .btn { border-radius: 12px; font-size: 16px; }
+  /* Hai chiều khứ hồi cách nhau rõ, nhãn chiều dạng chip pill để
+     quét nhanh đi/về; selector thắng .airline small { display:block }. */
+  .offer-legs { gap: 14px; }
+  .offer-legs .offer-head + .offer-head { padding-top: 14px; }
+  .offer-legs .leg-label {
+    display: inline-block; padding: 3px 10px; margin-bottom: 6px;
+    border: 1px solid var(--border); border-radius: var(--radius-pill);
+    background: var(--bg); color: var(--accent-text);
+    font-size: 13px; font-weight: 800; letter-spacing: .04em;
+    overflow-wrap: anywhere;
+  }
+  /* Hộp xác nhận: viền trái primary phân biệt với hộp thanh toán;
+     chứng từ từng khách dạng thẻ nhỏ, mã dài xuống dòng không cắt. */
+  .confirmation-box { border-left: 4px solid var(--primary); }
+  .confirmation-box .confirmation-steps li { font-size: 15px; line-height: 1.5; }
+  .confirmation-box h4 {
+    margin: 16px 0 8px; font-size: 16px; font-weight: 800;
+    color: var(--primary); overflow-wrap: anywhere;
+  }
+  .confirmation-box ul { list-style: none; padding-left: 0; margin: 0; }
+  .confirmation-box ul li {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 12px; padding: 10px 12px; margin-bottom: 8px;
+    font-size: 15px; line-height: 1.55; overflow-wrap: anywhere;
+  }
+  .confirmation-box ul li strong {
+    font-variant-numeric: tabular-nums; letter-spacing: .02em;
+    overflow-wrap: anywhere;
+  }
+}
