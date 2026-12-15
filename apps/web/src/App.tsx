@@ -2304,7 +2304,7 @@ function ConfirmationPanel(p: {
           directions.map((direction) => (
             <div key={direction}>
               <h4>{direction === "return" ? "Chiều về" : "Chiều đi"} — chứng từ từng khách</h4>
-              <ul>
+              <ul className="ticket-docs">
                 {docRows.filter((r) => r.direction === direction).map((r) => {
                   const passenger = passengers[r.passengerIndex];
                   return (
