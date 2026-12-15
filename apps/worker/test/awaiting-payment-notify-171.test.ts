@@ -5,6 +5,7 @@ import {
   enqueueAwaitingPaymentNotification,
   hasValidProviderQrInstructions,
   enqueueDueReminders,
+  isAwaitingQrNoticeFresh,
   renderNotification,
   skipReason,
 } from "../src/notify.js";
@@ -43,6 +44,7 @@ interface OrderRow {
   price_mismatch_at: Date | null;
   schedule_changed_at: Date | null;
   provider_payment_instructions: unknown;
+  created_at: Date | string | null;
 }
 
 /** Mock client: helper gate row + enqueueNotification order row. */
@@ -54,6 +56,7 @@ function mockClient(row: Partial<OrderRow>) {
     price_mismatch_at: null,
     schedule_changed_at: null,
     provider_payment_instructions: VALID_QR,
+    created_at: new Date(NOW.getTime() - 60 * 60 * 1000),
     ...row,
   };
   const client = {
@@ -147,6 +150,28 @@ describe("enqueueAwaitingPaymentNotification (#171)", () => {
     }
     expect(hasValidProviderQrInstructions(VALID_QR)).toBe(true);
   });
+
+  it("order older than the 48h window: nothing queued, dedupe not burned", async () => {
+    const justInside = new Date(
+      NOW.getTime() - AWAITING_PAYMENT_QR_BACKFILL_MAX_AGE_MS);
+    const justOutside = new Date(justInside.getTime() - 1);
+    const fresh = mockClient({ created_at: justInside });
+    expect(await enqueueAwaitingPaymentNotification(fresh.client, "o-1", NOW))
+      .toBe(true);
+    expect(fresh.kinds).toEqual(["AWAITING_PAYMENT_QR"]);
+
+    for (const created_at of [justOutside, null, "not-a-date"]) {
+      const stale = mockClient({ created_at });
+      expect(
+        await enqueueAwaitingPaymentNotification(stale.client, "o-1", NOW),
+      ).toBe(false);
+      expect(stale.kinds).toEqual([]);
+      expect(isAwaitingQrNoticeFresh(created_at, NOW)).toBe(false);
+    }
+    expect(isAwaitingQrNoticeFresh(justInside, NOW)).toBe(true);
+    // ISO string from pg is accepted the same as a Date.
+    expect(isAwaitingQrNoticeFresh(justInside.toISOString(), NOW)).toBe(true);
+  });
 });
 
 describe("AWAITING_PAYMENT_QR template + send guard (#171)", () => {
@@ -180,9 +205,9 @@ describe("AWAITING_PAYMENT_QR template + send guard (#171)", () => {
   it("only sent while awaiting, unpaid, unblocked, deadline ahead", () => {
     const future = new Date(NOW.getTime() + 60 * 60 * 1000);
     const past = new Date(NOW.getTime() - 60 * 1000);
-    expect(skipReason("AWAITING_PAYMENT_QR", "AWAITING_PAYMENT", null, NOW, null, null, undefined, "PENDING_PAYMENT", VALID_QR))
+    expect(skipReason("AWAITING_PAYMENT_QR", "AWAITING_PAYMENT", null, NOW, null, null, undefined, "PENDING_PAYMENT", VALID_QR, NOW))
       .toBeNull();
-    expect(skipReason("AWAITING_PAYMENT_QR", "AWAITING_PAYMENT", future, NOW, null, null, undefined, null, VALID_QR))
+    expect(skipReason("AWAITING_PAYMENT_QR", "AWAITING_PAYMENT", future, NOW, null, null, undefined, null, VALID_QR, NOW))
       .toBeNull();
     expect(skipReason("AWAITING_PAYMENT_QR", "AWAITING_PAYMENT", null, NOW, null, null, undefined, "PAID"))
       .toMatch(/already paid/);
@@ -196,9 +221,21 @@ describe("AWAITING_PAYMENT_QR template + send guard (#171)", () => {
       .toMatch(/price mismatch/);
     // QR removed/invalid after queueing: never point at a missing QR.
     for (const instructions of [null, {}, { ...VALID_QR, paymentAmountVnd: 0 }]) {
-      expect(skipReason("AWAITING_PAYMENT_QR", "AWAITING_PAYMENT", null, NOW, null, null, undefined, "PENDING_PAYMENT", instructions))
+      expect(skipReason("AWAITING_PAYMENT_QR", "AWAITING_PAYMENT", null, NOW, null, null, undefined, "PENDING_PAYMENT", instructions, NOW))
         .toMatch(/no valid provider QR/);
     }
+    // Order aged past the 48h window while the row waited (or its
+    // age is unknowable): never invite payment on a possibly dead QR.
+    const aged = new Date(
+      NOW.getTime() - AWAITING_PAYMENT_QR_BACKFILL_MAX_AGE_MS - 1);
+    for (const createdAt of [aged, null]) {
+      expect(skipReason("AWAITING_PAYMENT_QR", "AWAITING_PAYMENT", null, NOW, null, null, undefined, "PENDING_PAYMENT", VALID_QR, createdAt))
+        .toMatch(/notice window passed/);
+    }
+    const boundary = new Date(
+      NOW.getTime() - AWAITING_PAYMENT_QR_BACKFILL_MAX_AGE_MS);
+    expect(skipReason("AWAITING_PAYMENT_QR", "AWAITING_PAYMENT", null, NOW, null, null, undefined, "PENDING_PAYMENT", VALID_QR, boundary))
+      .toBeNull();
   });
 });
 
@@ -222,6 +259,7 @@ describe("enqueueDueReminders awaiting-QR backfill (#171)", () => {
               price_mismatch_at: null,
               schedule_changed_at: null,
               provider_payment_instructions: VALID_QR,
+              created_at: new Date(NOW.getTime() - 60 * 60 * 1000),
             }],
             rowCount: 1,
           };

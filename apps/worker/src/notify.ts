@@ -711,6 +711,28 @@ export async function enqueueHeldNotifications(
   await enqueueNotification(client, orderId, "HOLD_EXPIRY_REMINDER", now);
 }
 
+/** #171: the awaiting-QR notice only reaches orders created inside
+ *  this window (mirrors the auto-retrieve bound in hold.ts) — an old
+ *  draft's QR may long be dead, and inviting payment on it would be
+ *  worse than silence; those belong to the support queue. Applies at
+ *  enqueue (dispatch/reconcile/retrieve + sweep backfill) and again
+ *  at send time, so a row queued while the order was fresh is still
+ *  not sent once the order has aged past the window. */
+export const AWAITING_PAYMENT_QR_BACKFILL_MAX_AGE_MS = 48 * 60 * 60 * 1000;
+
+/** #171: is this order still inside the awaiting-QR notice window?
+ *  A missing/unparseable created_at fails closed — without a
+ *  trustworthy age we cannot tell a live QR from a dead one. */
+export function isAwaitingQrNoticeFresh(
+  createdAt: string | Date | null | undefined,
+  now: Date,
+): boolean {
+  if (!createdAt) return false;
+  const createdMs = new Date(createdAt).getTime();
+  if (Number.isNaN(createdMs)) return false;
+  return now.getTime() - createdMs <= AWAITING_PAYMENT_QR_BACKFILL_MAX_AGE_MS;
+}
+
 /**
  * #171: queue the "awaiting QR payment" notice for an order that is
  * (now) AWAITING_PAYMENT, in the same transaction as the state
@@ -725,6 +747,9 @@ export async function enqueueHeldNotifications(
  *    on the lookup page, so queueing it now would send the customer
  *    to a page with no QR and burn the dedupe key — a later
  *    retrieve/sweep that lands a valid QR queues it then instead;
+ *  - order older than the notice window: its QR may long be dead
+ *    (the backfill bound below) — a late retrieve must not invite
+ *    payment on it, and must not burn the dedupe key either;
  *  - otherwise queue once — dedupe_key makes dispatch/reconcile/
  *    retrieve re-applies harmless, so callers need not gate on the
  *    status actually changing (an order that entered
@@ -745,9 +770,10 @@ export async function enqueueAwaitingPaymentNotification(
     price_mismatch_at: string | Date | null;
     schedule_changed_at: string | Date | null;
     provider_payment_instructions: unknown;
+    created_at: string | Date | null;
   }>(
     `SELECT status, provider_payment_status, price_mismatch_at,
-            schedule_changed_at, provider_payment_instructions
+            schedule_changed_at, provider_payment_instructions, created_at
      FROM orders WHERE id = $1`,
     [orderId],
   );
@@ -759,14 +785,9 @@ export async function enqueueAwaitingPaymentNotification(
   if (!hasValidProviderQrInstructions(row.provider_payment_instructions)) {
     return false;
   }
+  if (!isAwaitingQrNoticeFresh(row.created_at, now)) return false;
   return enqueueNotification(client, orderId, "AWAITING_PAYMENT_QR", now);
 }
-
-/** #171: the awaiting-QR backfill only reaches orders created inside
- *  this window (mirrors the auto-retrieve bound in hold.ts) — an old
- *  draft's QR may long be dead, and inviting payment on it would be
- *  worse than silence; those belong to the support queue. */
-export const AWAITING_PAYMENT_QR_BACKFILL_MAX_AGE_MS = 48 * 60 * 60 * 1000;
 
 /**
  * Queue the expiry reminder for HELD orders that entered the reminder
@@ -891,13 +912,16 @@ interface NotificationRow {
   /** #171: current stored QR instructions (send-time guard — the
    *  awaiting-QR notice is only sent while a valid QR is stored). */
   provider_payment_instructions: unknown;
+  /** #171: order creation time (send-time guard — the awaiting-QR
+   *  notice is only sent while the order is inside its window). */
+  order_created_at: string | Date | null;
 }
 
 const CLAIM_NOTIFICATION_SQL = `
   SELECT n.id, n.dedupe_key, n.status, n.order_id, n.kind, n.channel, n.destination_encrypted,
          n.payload, n.attempts, o.status AS order_status, o.hold_until, o.schedule_changed_at, o.price_mismatch_at,
          t.id AS current_ticket_attempt_id, o.provider_payment_status,
-         o.provider_payment_instructions
+         o.provider_payment_instructions, o.created_at AS order_created_at
   FROM notification_outbox n
   JOIN orders o ON o.id = n.order_id
   LEFT JOIN LATERAL (
@@ -942,6 +966,11 @@ export function skipReason(
    *  instructions — the notice points at the QR on the lookup page,
    *  so it only goes out while a valid QR is actually stored. */
   providerPaymentInstructions: unknown = null,
+  /** #171 (AWAITING_PAYMENT_QR): when the order was created — the
+   *  notice only goes out inside the notice window; a row queued
+   *  while the order was fresh must not invite payment on a QR
+   *  that may have died while the row waited. */
+  orderCreatedAt: string | Date | null = null,
 ): string | null {
   switch (kind) {
     case "AWAITING_PAYMENT_QR":
@@ -962,6 +991,11 @@ export function skipReason(
       // no QR to scan, so the notice would only mislead.
       if (!hasValidProviderQrInstructions(providerPaymentInstructions)) {
         return "no valid provider QR stored, nothing to scan";
+      }
+      // Order aged past the notice window while the row waited —
+      // its QR may be dead; the support queue owns it now.
+      if (!isAwaitingQrNoticeFresh(orderCreatedAt, now)) {
+        return "awaiting QR notice window passed, QR may be dead";
       }
       return null;
     case "PROVIDER_PAID_HELD":
@@ -1072,7 +1106,8 @@ export async function processNotificationOnce(
           currentAttemptId: row.current_ticket_attempt_id ?? null,
         },
         row.provider_payment_status ?? null,
-        row.provider_payment_instructions ?? null);
+        row.provider_payment_instructions ?? null,
+        row.order_created_at ?? null);
       if (reason) {
         await client.query(
           `UPDATE notification_outbox
