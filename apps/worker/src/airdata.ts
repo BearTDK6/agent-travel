@@ -313,10 +313,21 @@ export function parseBookingResponse(body: unknown): ParsedBooking | null {
   const pnr = pnrCandidates
     .map((c) => str(c).trim())
     .find((c) => c.length > 0) ?? null;
-  const timeHold = firstNonBlank(booking.timeHold, root.timeHold);
-  const holdUntil = timeHold && !Number.isNaN(new Date(timeHold).getTime())
-    ? new Date(timeHold).toISOString()
-    : null;
+  // #171: a garbage timeHold ("N/A", "not-a-date") is non-blank, so
+  // firstNonBlank let it win and dropped the real deadline in
+  // root/body; and Date() parses "123" as the year 123, inventing a
+  // deadline millennia off. Only an ISO-date candidate that parses
+  // counts, tried booking -> root -> body; none valid stays null.
+  let holdUntil: string | null = null;
+  for (const raw of [booking.timeHold, root.timeHold, body.timeHold]) {
+    const candidate = str(raw).trim();
+    if (!/^\d{4}-\d{2}-\d{2}/.test(candidate)) continue;
+    const parsed = new Date(candidate);
+    if (!Number.isNaN(parsed.getTime())) {
+      holdUntil = parsed.toISOString();
+      break;
+    }
+  }
   // #171 QA #281: an empty nested record/array is no data — it must
   // not block the real root fallback (same class as blank strings).
   const bookingPricing = isRec(booking.pricingInfo) ? booking.pricingInfo : {};

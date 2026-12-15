@@ -501,6 +501,33 @@ describe("AirdataDevBookProvider (#162)", () => {
       ...QR_ORDER_RESPONSE, paymentAmount: "0.4",
     })).toBeNull();
   });
+
+  it("garbage timeHold never hides the real hold deadline (#171)", () => {
+    // Non-blank garbage in booking must fall through to root/body.
+    expect(parseBookingResponse({
+      bookingCode: "DRAFT-TEST1",
+      booking: { bookingCode: "DRAFT-TEST1", timeHold: "N/A" },
+      timeHold: "2027-01-01T00:00:00.000Z",
+    })?.holdUntil).toBe("2027-01-01T00:00:00.000Z");
+    expect(parseBookingResponse({
+      data: {
+        booking: { bookingCode: "DRAFT-TEST1", timeHold: "not-a-date" },
+        timeHold: "2027-02-01T00:00:00.000Z",
+      },
+      timeHold: "2027-03-01T00:00:00.000Z",
+    })?.holdUntil).toBe("2027-02-01T00:00:00.000Z");
+    expect(parseBookingResponse({
+      data: { bookingCode: "DRAFT-TEST1", timeHold: "2027-13-45T00:00:00Z" },
+      timeHold: "2027-03-01T00:00:00.000Z",
+    })?.holdUntil).toBe("2027-03-01T00:00:00.000Z");
+    // "123" parses as the year 123 in Date(): no invented deadline.
+    expect(parseBookingResponse({
+      bookingCode: "DRAFT-TEST1", timeHold: "123",
+    })?.holdUntil).toBeNull();
+    expect(parseBookingResponse({
+      bookingCode: "DRAFT-TEST1", timeHold: " 2027-01-01T00:00:00.000Z ",
+    })?.holdUntil).toBe("2027-01-01T00:00:00.000Z");
+  });
 });
 
 /** Minimal DB stand-in for the airdata dispatch/retrieve paths. */
