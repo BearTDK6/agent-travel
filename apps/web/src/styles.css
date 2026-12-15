@@ -1119,3 +1119,75 @@ input[type="date"]::-webkit-datetime-edit { text-align: left; }
   .package { transition: none; }
   .package:active { transform: none; }
 }
+
+/* #170 slice 16: thẻ tìm vé hero mobile app-like. Segmented control
+   loại vé + control lớn dễ chạm như app đặt vé; màu lấy từ biến
+   SystemConfig (--primary/--accent), không hard-code thương hiệu.
+   Chỉ CSS mobile; desktop và nghiệp vụ giữ nguyên. */
+@media (max-width: 767px) {
+  .hero {
+    border-radius: 20px; padding: 16px;
+    box-shadow: 0 10px 28px rgb(26 36 33 / 10%);
+    background:
+      linear-gradient(90deg, var(--primary), var(--accent)) top / 100% 4px no-repeat,
+      var(--surface);
+  }
+  .hero h1 { font-size: 24px; line-height: 1.25; }
+  .hero > .muted { font-size: 14px; line-height: 1.55; margin: 0 0 var(--space-4); }
+  /* Loại vé: segmented control. Radio ẩn thị giác nhưng vẫn focus
+     được; nhãn chữ giữ nguyên cho screen reader + người dùng. */
+  .hero .trip-type { border: 0; padding: 0; margin: 0 0 var(--space-4); }
+  .hero .trip-type legend {
+    font-size: 14px; font-weight: 600; padding: 0; margin-bottom: var(--space-2);
+  }
+  .hero .trip-type-options {
+    gap: 4px; padding: 4px; border-radius: var(--radius-pill);
+    background: var(--bg); border: 1px solid var(--border);
+  }
+  .hero .trip-type .scenario {
+    position: relative; display: flex; align-items: center; justify-content: center;
+    min-height: 48px; padding: 10px 12px; border: 0;
+    border-radius: var(--radius-pill); text-align: center;
+    transition: transform .12s ease, background .12s ease, color .12s ease;
+  }
+  .hero .trip-type .scenario:active { transform: scale(.98); }
+  .hero .trip-type .scenario.active {
+    background: var(--primary); color: #fff;
+    box-shadow: 0 4px 12px rgb(26 36 33 / 18%);
+  }
+  .hero .trip-type .scenario input {
+    position: absolute; inset: 0; width: 100%; height: 100%;
+    margin: 0; opacity: 0; cursor: pointer;
+  }
+  .hero .trip-type .scenario:focus-within {
+    outline: 3px solid var(--primary); outline-offset: 2px;
+  }
+  /* Điểm đi/đến + ngày: control lớn, chữ 16px chống zoom iOS. */
+  .hero .airport > input, .hero #dep-date, .hero #ret-date {
+    min-height: 56px; font-size: 16px; border-radius: 14px;
+  }
+  .hero .swap {
+    width: 48px; height: 48px; border: 2px solid var(--primary);
+    font-size: 20px; box-shadow: var(--shadow-card);
+    transition: transform .12s ease;
+  }
+  .hero .swap:active { transform: scale(.94); }
+  /* Chỉ bay thẳng: thẻ chạm rõ ràng thay hàng checkbox nhỏ. */
+  .hero .direct-only {
+    min-height: 52px; padding: 10px 14px; gap: 10px;
+    border: 1px solid var(--border); border-radius: 14px;
+    background: var(--surface); font-size: 15px;
+  }
+  .hero .direct-only input {
+    width: 24px; height: 24px; min-height: 24px; flex: none;
+  }
+  /* CTA tìm chuyến chính của màn hình. */
+  .hero .btn.big {
+    min-height: 56px; padding: 14px 18px;
+    border-radius: 14px; font-size: 17px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .hero .trip-type .scenario, .hero .swap { transition: none; }
+  .hero .trip-type .scenario:active, .hero .swap:active { transform: none; }
+}
