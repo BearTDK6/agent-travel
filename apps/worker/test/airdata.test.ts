@@ -652,6 +652,47 @@ describe("AirdataDevBookProvider (#162)", () => {
     expect(none?.passengerCount).toBeNull();
     expect(none?.flightNumbers).toEqual([]);
   });
+
+  it("numeric orderId/flightNumber never hide or lose real data (#171)", () => {
+    // orderId 0 in booking used to win over the real root id, so
+    // retrieve called GET /order/0 and lost the QR instructions;
+    // flightNumber as a JSON number was dropped entirely.
+    const parsed = parseBookingResponse({
+      orderId: 424242,
+      data: {
+        orderId: "777",
+        booking: {
+          bookingCode: "DRAFT-TEST1",
+          orderId: 0,
+          itineraries: [{ segments: [{ flightNumber: 855 }] }],
+        },
+      },
+    });
+    expect(parsed?.orderId).toBe("777");
+    expect(parsed?.flightNumbers).toEqual(["855"]);
+    // Negative/fraction/"0" ids fall through; alphanumeric codes
+    // and positive numeric strings still count.
+    expect(parseBookingResponse({
+      bookingCode: "DRAFT-TEST1", orderId: -3,
+      data: undefined,
+    })?.orderId).toBeNull();
+    expect(parseBookingResponse({
+      orderId: "0",
+      data: { booking: { bookingCode: "DRAFT-TEST1", orderId: 1.5 } },
+    })?.orderId).toBeNull();
+    expect(parseBookingResponse({
+      bookingCode: "DRAFT-TEST1", orderId: " ORD-9 ",
+    })?.orderId).toBe("ORD-9");
+    // Garbage numeric flightNumber falls to flightNOP; 0 is none.
+    const fallback = parseBookingResponse({
+      bookingCode: "DRAFT-TEST1",
+      itineraries: [{ segments: [
+        { flightNumber: 0, flightNOP: "VN 456" },
+        { flightNumber: -1 },
+      ] }],
+    });
+    expect(fallback?.flightNumbers).toEqual(["456"]);
+  });
 });
 
 /** Minimal DB stand-in for the airdata dispatch/retrieve paths. */

@@ -388,18 +388,40 @@ export function parseBookingResponse(body: unknown): ParsedBooking | null {
     for (const it of raw.filter(isRec)) {
       const segments = Array.isArray(it.segments) ? it.segments : [];
       for (const s of segments.filter(isRec)) {
-        const digits = firstNonBlank(s.flightNumber, s.flightNOP)
-          .replace(/\D/g, "");
+        // #171: flightNumber may arrive as a JSON number (855, not
+        // "9G855") — str() dropped it, losing schedule-change
+        // detection or falling through to another source's flights.
+        // A positive integer counts as its digits; anything else
+        // (0/negative/fraction) is no flight number.
+        let digits = "";
+        for (const raw of [s.flightNumber, s.flightNOP]) {
+          digits = typeof raw === "number" &&
+              Number.isSafeInteger(raw) && raw > 0
+            ? String(raw)
+            : str(raw).replace(/\D/g, "");
+          if (digits) break;
+        }
         if (digits) found.push(digits);
       }
     }
     if (found.length) { flightNumbers = found; break; }
   }
+  // #171: a numeric orderId of 0/negative/fraction (or the string
+  // "0") is no id — it used to win over the real root/body id, so
+  // retrieve called GET /order/0 and lost the QR instructions.
+  // Only a positive integer (number or numeric string) or an
+  // alphanumeric code counts; other candidates fall through.
   let orderId: string | null = null;
   for (const raw of [booking.orderId, root.orderId, body.orderId]) {
-    orderId = typeof raw === "number" && Number.isFinite(raw)
-      ? String(raw)
-      : trimmedOrNull(raw, 128);
+    if (typeof raw === "number") {
+      orderId = Number.isSafeInteger(raw) && raw > 0 ? String(raw) : null;
+    } else {
+      const s = trimmedOrNull(raw, 128);
+      orderId = s && !(/^[+-]?\d+(\.\d+)?$/.test(s) &&
+        !(Number.isSafeInteger(Number(s)) && Number(s) > 0))
+        ? s
+        : null;
+    }
     if (orderId) break;
   }
   return {
