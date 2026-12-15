@@ -83,6 +83,10 @@ export type NotificationKind =
   | "SCHEDULE_CHANGED"
   /** OTA-044: confirmed total after hold != accepted — payment stopped. */
   | "PRICE_MISMATCH"
+  /** #171: provider already took the money (QR paid) and the order is
+   *  HELD with a PNR — confirm receipt, never invite a second payment
+   *  (ORDER_HELD / HOLD_EXPIRY_REMINDER wording would). */
+  | "PROVIDER_PAID_HELD"
   /** OTA-057: ticket issued — itinerary link email, queued by the
    *  API in the TICKETED transaction, one row per ticket version. */
   | "TICKET_ISSUED";
@@ -372,6 +376,19 @@ export function renderNotification(
           sign,
         ].join("\n"),
       };
+    case "PROVIDER_PAID_HELD":
+      return {
+        subject: `[${brand.brandName}] Đã ghi nhận thanh toán và giữ chỗ đơn ${payload.maskedOrderCode}`,
+        body: [
+          `Đơn ${payload.maskedOrderCode}${route}${depart} đã được ghi nhận thanh toán qua kênh của hãng/agency và đã giữ chỗ.`,
+          "Vui lòng KHÔNG thanh toán lại cho đơn này.",
+          total,
+          "Mã đặt chỗ đầy đủ chỉ hiển thị khi bạn tra cứu đơn và xác thực OTP.",
+          "Nếu cần hủy/hoàn, việc xử lý thực hiện thủ công qua agency theo điều kiện gói cước — không tự động trên trang và không cam kết trước số tiền/thời gian hoàn.",
+          support,
+          sign,
+        ].join("\n"),
+      };
     case "HOLD_EXPIRY_REMINDER":
       return {
         subject: `[${brand.brandName}] Sắp hết hạn giữ chỗ đơn ${payload.maskedOrderCode}`,
@@ -546,6 +563,56 @@ export async function enqueueNotification(
   return (inserted.rowCount ?? 0) > 0;
 }
 
+/** #171: provider paymentStatus values that mean the airline/agency
+ *  already took the money (mirrors the API/web PAID-like checks). */
+export function isProviderPaidStatus(
+  status: string | null | undefined,
+): boolean {
+  return /^(PAID|SUCCESS|COMPLETED)$/.test(
+    (status ?? "").trim().toUpperCase(),
+  );
+}
+
+/**
+ * #171: queue the customer notice for an order that just became (or
+ * was confirmed) HELD, in the same transaction as the state change.
+ * The stored provider_payment_status decides the wording — it is read
+ * here, after recordProviderPaymentStatus wrote the fresh value in
+ * this transaction, so a stale caller-side copy cannot mislabel:
+ *  - provider already paid (QR): only PROVIDER_PAID_HELD — never
+ *    ORDER_HELD / HOLD_EXPIRY_REMINDER, whose "pay before the
+ *    deadline" wording invites a duplicate payment. Queued even when
+ *    the status did not change this sync (HELD -> HELD with PAID
+ *    appearing) and even when schedule/price flags block payment:
+ *    "we recorded your payment, do not pay again" stays true.
+ *    dedupe_key keeps re-retrieves from re-sending it.
+ *  - not paid: ORDER_HELD + HOLD_EXPIRY_REMINDER as before, only on
+ *    a real transition into HELD (statusChanged) and only while
+ *    payment is not blocked (schedule change / price mismatch queue
+ *    their own notices instead).
+ */
+export async function enqueueHeldNotifications(
+  client: DbClient,
+  orderId: string,
+  now: Date,
+  opts: { paymentBlocked: boolean; statusChanged?: boolean },
+): Promise<void> {
+  const { rows } = await client.query<{
+    provider_payment_status: string | null;
+  }>(
+    "SELECT provider_payment_status FROM orders WHERE id = $1",
+    [orderId],
+  );
+  if (rows.length === 0) return;
+  if (isProviderPaidStatus(rows[0].provider_payment_status)) {
+    await enqueueNotification(client, orderId, "PROVIDER_PAID_HELD", now);
+    return;
+  }
+  if (opts.paymentBlocked || opts.statusChanged === false) return;
+  await enqueueNotification(client, orderId, "ORDER_HELD", now);
+  await enqueueNotification(client, orderId, "HOLD_EXPIRY_REMINDER", now);
+}
+
 /**
  * Queue the expiry reminder for HELD orders that entered the reminder
  * window without one (e.g. held before OTA-041 shipped). Dedupe makes
@@ -607,12 +674,14 @@ interface NotificationRow {
   /** OTA-057: current ticket version (latest TICKETED attempt), or
    *  null when the order has none — TICKET_ISSUED send-time guard. */
   current_ticket_attempt_id: string | null;
+  /** #171: current provider paymentStatus (send-time guard). */
+  provider_payment_status: string | null;
 }
 
 const CLAIM_NOTIFICATION_SQL = `
   SELECT n.id, n.dedupe_key, n.status, n.order_id, n.kind, n.channel, n.destination_encrypted,
          n.payload, n.attempts, o.status AS order_status, o.hold_until, o.schedule_changed_at, o.price_mismatch_at,
-         t.id AS current_ticket_attempt_id
+         t.id AS current_ticket_attempt_id, o.provider_payment_status
   FROM notification_outbox n
   JOIN orders o ON o.id = n.order_id
   LEFT JOIN LATERAL (
@@ -649,9 +718,23 @@ export function skipReason(
     payloadAttemptId: string | null;
     currentAttemptId: string | null;
   },
+  /** #171: provider already took the money — pay-now wording must
+   *  never go out, and the paid confirmation must not go out for an
+   *  order that is no longer provider-paid. */
+  providerPaymentStatus: string | null = null,
 ): string | null {
   switch (kind) {
+    case "PROVIDER_PAID_HELD":
+      if (orderStatus !== "HELD") return `order is ${orderStatus}, not HELD`;
+      return isProviderPaidStatus(providerPaymentStatus)
+        ? null
+        : "provider payment no longer recorded as paid";
     case "ORDER_HELD":
+      // #171: QR paid after this row was queued — PROVIDER_PAID_HELD
+      // confirms receipt instead; never invite a second payment.
+      if (isProviderPaidStatus(providerPaymentStatus)) {
+        return "provider already paid, do not invite payment again";
+      }
       // OTA-043: a schedule-changed hold gets SCHEDULE_CHANGED instead.
       if (scheduleChangedAt) return "schedule changed, payment stopped";
       // OTA-044: a price-mismatch hold gets PRICE_MISMATCH instead.
@@ -666,6 +749,9 @@ export function skipReason(
       if (orderStatus !== "HELD") return `order is ${orderStatus}, not HELD`;
       return priceMismatchAt ? null : "no price mismatch recorded";
     case "HOLD_EXPIRY_REMINDER":
+      if (isProviderPaidStatus(providerPaymentStatus)) {
+        return "provider already paid, do not invite payment again";
+      }
       if (scheduleChangedAt) return "schedule changed, payment stopped";
       if (priceMismatchAt) return "price mismatch after hold, payment stopped";
       if (orderStatus !== "HELD") return `order is ${orderStatus}, not HELD`;
@@ -744,7 +830,8 @@ export async function processNotificationOnce(
         {
           payloadAttemptId: row.payload?.attemptId ?? null,
           currentAttemptId: row.current_ticket_attempt_id ?? null,
-        });
+        },
+        row.provider_payment_status ?? null);
       if (reason) {
         await client.query(
           `UPDATE notification_outbox

@@ -11,8 +11,9 @@ kiện, mẫu email ẩn dữ liệu. Chưa có nhà cung cấp email/SMS thật
 
 | kind | Khi nào xếp hàng | Điều kiện lúc gửi |
 |---|---|---|
-| `ORDER_HELD` | Worker ghi HELD (giữ trực tiếp hoặc đối soát) | Đơn còn `HELD` |
-| `HOLD_EXPIRY_REMINDER` | Cùng lúc HELD, hẹn `hold_until − 30 phút`; sweep bổ sung cho đơn HELD lọt vào cửa sổ nhắc mà chưa có lịch | Đơn còn `HELD` **và** chưa qua `hold_until` |
+| `ORDER_HELD` | Worker ghi HELD (giữ trực tiếp, đối soát hoặc retrieve chuyển trạng thái), provider chưa thu tiền | Đơn còn `HELD` và provider chưa PAID-like |
+| `PROVIDER_PAID_HELD` (#171) | Đơn vào/xác nhận HELD khi provider đã thu tiền qua QR (`provider_payment_status` PAID/SUCCESS/COMPLETED) — thay `ORDER_HELD` + nhắc hạn, nội dung dặn không thanh toán lại, hủy/hoàn thủ công qua agency | Đơn còn `HELD` và còn PAID-like |
+| `HOLD_EXPIRY_REMINDER` | Cùng lúc HELD (provider chưa thu tiền), hẹn `hold_until − 30 phút`; sweep bổ sung cho đơn HELD lọt vào cửa sổ nhắc mà chưa có lịch | Đơn còn `HELD`, chưa qua `hold_until` **và** provider chưa PAID-like |
 | `ORDER_REJECTED` | Hãng từ chối (trực tiếp hoặc qua đối soát) | Đơn còn `REJECTED` |
 | `ORDER_EXPIRED` | Sweep hết hạn khóa thanh toán/hạn giữ | Đơn còn `EXPIRED` |
 | `TICKET_ISSUED` (OTA-057) | API xếp hàng cùng transaction chuyển `TICKETED`, dedupe theo attempt (phiên bản vé) | Đơn còn `TICKETED` đúng phiên bản; link hành trình ký HMAC sinh lúc gửi, không lưu trữ (docs/itinerary-delivery.md) |

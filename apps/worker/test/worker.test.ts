@@ -48,6 +48,8 @@ interface FakeOrder {
   hold_until: Date | null;
   /** #162/#171: Airdata draft booking code. */
   provider_booking_code: string | null;
+  /** #171: provider paymentStatus (PAID-like = QR already paid). */
+  provider_payment_status: string | null;
   total_price_vnd: number;
   service_fee_vnd: number;
   pnr: string | null;
@@ -565,6 +567,22 @@ class FakeDb implements Db {
       order.updated_at = now;
       return { rows: [], rowCount: 1 };
     }
+    // #171: record / read back the provider paymentStatus (the held
+    // notification wording depends on it — enqueueHeldNotifications).
+    if (sql.startsWith("UPDATE orders SET provider_payment_status")) {
+      const [orderId, status] = params as [string, string | null];
+      this.mustOrder(orderId).provider_payment_status = status;
+      return { rows: [], rowCount: 1 };
+    }
+    if (sql.startsWith("SELECT provider_payment_status FROM orders")) {
+      const [orderId] = params as [string];
+      const order = this.orders.find((o) => o.id === orderId);
+      if (!order) return { rows: [], rowCount: 0 };
+      return {
+        rows: [{ provider_payment_status: order.provider_payment_status }],
+        rowCount: 1,
+      };
+    }
     // #171: record the provider booking code on a held order.
     if (sql.startsWith("UPDATE orders SET provider_booking_code")) {
       const [orderId, code] = params as [string, string];
@@ -697,6 +715,7 @@ function seed(
     hold_code: null,
     hold_until: null,
     provider_booking_code: null,
+    provider_payment_status: null,
     total_price_vnd: 1_500_000,
     service_fee_vnd: 50_000,
     pnr: null,

@@ -50,7 +50,9 @@
  */
 import { createHash, randomUUID } from "node:crypto";
 import { aggregateLegStatus, paymentBlockedFor, type ProviderLeg } from "./legs.js";
-import { decryptField, enqueueNotification } from "./notify.js";
+import {
+  decryptField, enqueueHeldNotifications, enqueueNotification,
+} from "./notify.js";
 import {
   AirdataDevBookProvider, type AirdataBookInput,
   type ProviderPaymentInstructions,
@@ -2054,6 +2056,17 @@ async function processRetrieve(client: DbClient, now: Date, provider: HoldProvid
         [now, order.id],
       );
     }
+    // #171: tell the customer — a QR-paid order landing HELD here
+    // (auto-retrieve after the page closed) previously queued no
+    // notice at all; provider-paid gets the do-not-pay-again
+    // confirmation, unpaid a real transition gets held + reminder.
+    await enqueueHeldNotifications(client, order.id, now, {
+      paymentBlocked:
+        paymentBlockedFor("HELD", providerState.legs) ||
+        isPriceMismatch(providerState.priceDeltaVnd) ||
+        isPriceMismatch(storedPriceDeltaVnd),
+      statusChanged,
+    });
     await done(
       "APPLIED",
       sourceVersion,
@@ -2503,11 +2516,11 @@ export async function processOnce(
           scenario: cmd.scenario, priceDeltaVnd,
         });
       }
-      if (!lookupScheduleChanged && !isPriceMismatch(priceDeltaVnd)) {
-        // OTA-041: held notice + expiry reminder, same transaction.
-        await enqueueNotification(client, cmd.order_id, "ORDER_HELD", now);
-        await enqueueNotification(client, cmd.order_id, "HOLD_EXPIRY_REMINDER", now);
-      }
+      // OTA-041/#171: held notice (+ reminder) same transaction;
+      // provider-paid gets the do-not-pay-again confirmation instead.
+      await enqueueHeldNotifications(client, cmd.order_id, now, {
+        paymentBlocked: lookupScheduleChanged || isPriceMismatch(priceDeltaVnd),
+      });
       await client.query("COMMIT");
       return {
         action: "reconciled",
@@ -2767,11 +2780,12 @@ export async function processOnce(
         scenario: cmd.scenario, priceDeltaVnd: confirm.priceDeltaVnd as number,
       });
     }
-    if (!confirmScheduleChanged && !isPriceMismatch(confirm.priceDeltaVnd)) {
-      // OTA-041: held notice + expiry reminder, same transaction.
-      await enqueueNotification(client, cmd.order_id, "ORDER_HELD", now);
-      await enqueueNotification(client, cmd.order_id, "HOLD_EXPIRY_REMINDER", now);
-    }
+    // OTA-041/#171: held notice (+ reminder) same transaction;
+    // provider-paid gets the do-not-pay-again confirmation instead.
+    await enqueueHeldNotifications(client, cmd.order_id, now, {
+      paymentBlocked:
+        confirmScheduleChanged || isPriceMismatch(confirm.priceDeltaVnd),
+    });
     await client.query("COMMIT");
     return {
       action: "held",
