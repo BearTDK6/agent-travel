@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import type { DbClient } from "../src/hold.js";
+import type { Db, DbClient } from "../src/hold.js";
 import {
+  enqueueDueReminders,
   enqueueHeldNotifications,
   isProviderPaidStatus,
   renderNotification,
@@ -206,5 +207,65 @@ describe("paid variants of unpaid-wording templates (#171)", () => {
     });
     expect(unpaid.payloads.length).toBeGreaterThan(0);
     for (const p of unpaid.payloads) expect(p.providerPaid).toBe(false);
+  });
+});
+
+describe("enqueueDueReminders sweep (#171)", () => {
+  /** Mock Db: reminder candidates + paid-backfill candidates by SQL. */
+  function mockDb(reminderIds: string[], paidIds: string[]) {
+    const kinds: string[] = [];
+    const sql: string[] = [];
+    const client = {
+      query: async (text: string, params?: unknown[]) => {
+        sql.push(text);
+        if (text.includes("hold_until >")) {
+          return { rows: reminderIds.map((id) => ({ id })), rowCount: reminderIds.length };
+        }
+        if (text.includes("NOT EXISTS")) {
+          return { rows: paidIds.map((id) => ({ id })), rowCount: paidIds.length };
+        }
+        if (text.includes("SELECT order_code")) {
+          return {
+            rows: [{
+              order_code: "OTA123456",
+              contact: { email: "enc:v1:test" },
+              offer: { origin: "HAN", destination: "SGN", departureAt: payload.departureAt },
+              total_price_vnd: payload.totalPriceVnd,
+              hold_until: new Date(NOW.getTime() + 15 * 60 * 1000),
+              provider_payment_status: "PAID",
+            }],
+            rowCount: 1,
+          };
+        }
+        if (text.includes("INSERT INTO notification_outbox")) {
+          kinds.push(String(params?.[2]));
+          return { rows: [], rowCount: 1 };
+        }
+        return { rows: [], rowCount: 0 };
+      },
+      release: () => undefined,
+    } as unknown as DbClient;
+    const db = { connect: async () => client } as unknown as Db;
+    return { db, kinds, sql };
+  }
+
+  it("reminder sweep excludes provider-paid in SQL; paid HELD backfilled once", async () => {
+    const { db, kinds, sql } = mockDb(["o-unpaid"], ["o-paid"]);
+    const queued = await enqueueDueReminders(db, NOW);
+    expect(queued).toBe(2);
+    expect(kinds).toEqual(["HOLD_EXPIRY_REMINDER", "PROVIDER_PAID_HELD"]);
+    const reminderSql = sql.find((s) => s.includes("hold_until >")) ?? "";
+    expect(reminderSql).toContain("NOT (upper(trim(COALESCE(provider_payment_status, '')))");
+    expect(reminderSql).toContain("'PAID', 'SUCCESS', 'COMPLETED'");
+    const backfillSql = sql.find((s) => s.includes("NOT EXISTS")) ?? "";
+    expect(backfillSql).toContain("status = 'HELD'");
+    expect(backfillSql).toContain("':PROVIDER_PAID_HELD'");
+    expect(backfillSql).toContain("LIMIT 20");
+  });
+
+  it("no candidates: queues nothing (dedupe/NOT EXISTS own re-sweeps)", async () => {
+    const { db, kinds } = mockDb([], []);
+    expect(await enqueueDueReminders(db, NOW)).toBe(0);
+    expect(kinds).toEqual([]);
   });
 });

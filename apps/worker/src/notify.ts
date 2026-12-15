@@ -663,14 +663,28 @@ export async function enqueueHeldNotifications(
  * Queue the expiry reminder for HELD orders that entered the reminder
  * window without one (e.g. held before OTA-041 shipped). Dedupe makes
  * repeated sweeps harmless. Runs in its own transaction.
+ *
+ * #171: provider-paid orders (QR already collected) are excluded from
+ * the reminder sweep in SQL, before the LIMIT — the reminder's
+ * "pay now" wording must never even be queued for them (the send-time
+ * guard would only skip it later, wasting the sweep). The same sweep
+ * backfills PROVIDER_PAID_HELD for HELD provider-paid orders that
+ * have no such row yet (e.g. held before that kind shipped, or the
+ * paid status landed without a retrieve sync): the customer still
+ * gets the "payment recorded, do not pay again" confirmation, and
+ * the dedupe_key / NOT EXISTS pair keeps re-sweeps from re-sending.
  */
 export async function enqueueDueReminders(db: Db, now: Date = new Date()): Promise<number> {
   const client = await db.connect();
   try {
     await client.query("BEGIN");
+    // SQL mirror of isProviderPaidStatus (keep the two in step).
+    const providerPaidSql =
+      "upper(trim(COALESCE(provider_payment_status, ''))) IN ('PAID', 'SUCCESS', 'COMPLETED')";
     const { rows } = await client.query<{ id: string }>(
       `SELECT id FROM orders
        WHERE status = 'HELD' AND schedule_changed_at IS NULL AND price_mismatch_at IS NULL AND hold_until IS NOT NULL
+         AND NOT (${providerPaidSql})
          AND hold_until > $1::timestamptz
          AND hold_until <= $2::timestamptz
        ORDER BY hold_until ASC LIMIT 20`,
@@ -679,6 +693,18 @@ export async function enqueueDueReminders(db: Db, now: Date = new Date()): Promi
     let queued = 0;
     for (const r of rows) {
       if (await enqueueNotification(client, r.id, "HOLD_EXPIRY_REMINDER", now)) queued += 1;
+    }
+    const { rows: paidRows } = await client.query<{ id: string }>(
+      `SELECT id FROM orders
+       WHERE status = 'HELD' AND ${providerPaidSql}
+         AND NOT EXISTS (
+           SELECT 1 FROM notification_outbox n
+           WHERE n.dedupe_key = 'order:' || orders.id::text || ':PROVIDER_PAID_HELD'
+         )
+       ORDER BY created_at ASC LIMIT 20`,
+    );
+    for (const r of paidRows) {
+      if (await enqueueNotification(client, r.id, "PROVIDER_PAID_HELD", now)) queued += 1;
     }
     await client.query("COMMIT");
     return queued;
