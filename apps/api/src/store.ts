@@ -973,6 +973,7 @@ function checkTicketingEligibility(input: {
 export function deriveSupportOperations(
   order: Pick<OrderRecord,
     "status" | "pnr" | "holdUntil" | "payBy" | "totalPriceVnd" |
+    "bookedTotalPriceVnd" | "providerPaymentStatus" |
     "scheduleChangedAt" | "priceMismatchAt" | "legs" | "passengers">,
   facts: SupportOperationsFacts,
   nowIso: string,
@@ -983,7 +984,22 @@ export function deriveSupportOperations(
   const collected = facts.transactions.filter(
     (t) => t.status === "PAID" || t.status === "LATE_PAID" || t.status === "REFUNDED",
   );
-  const paidAmountVnd = collected.reduce((sum, t) => sum + t.amountVnd, 0);
+  // #171: Airdata QR — the provider collected the money itself, so
+  // there is no gateway transaction of ours. HELD + PNR + a PAID-like
+  // provider paymentStatus is the recorded fact (same test as the
+  // customer confirmation in app.ts); the amount the agency holds is
+  // the provider-confirmed total. Counted only when no gateway money
+  // was collected, so the two rails can never double-count. Support
+  // must see the case (ticketing watch, manual agency cancel/refund)
+  // instead of a misleading "nothing collected".
+  const providerPaid = order.status === "HELD" && Boolean(order.pnr) &&
+    /^(PAID|SUCCESS|COMPLETED)$/.test(
+      (order.providerPaymentStatus ?? "").trim().toUpperCase());
+  const providerPaidAmountVnd = providerPaid && collected.length === 0
+    ? (order.bookedTotalPriceVnd ?? order.totalPriceVnd)
+    : 0;
+  const paidAmountVnd = collected.reduce((sum, t) => sum + t.amountVnd, 0) +
+    providerPaidAmountVnd;
   const refundedTotalVnd = facts.transactions.reduce(
     (sum, t) => sum + t.refundedTotalVnd, 0,
   );
@@ -1000,7 +1016,8 @@ export function deriveSupportOperations(
     fullyRefunded ? "refunded"
     : refundedTotalVnd > 0 ? "partially-refunded"
     : latePaidOpen ? "late-paid"
-    : collected.some((t) => t.status === "PAID") ? "paid"
+    : collected.some((t) => t.status === "PAID") ||
+        providerPaidAmountVnd > 0 ? "paid"
     : latestTx === undefined ? "none"
     : latestTx.status === "OPEN"
       // Read-time derivation like OTA-058: an OPEN row past its
@@ -1077,7 +1094,10 @@ export function deriveSupportOperations(
   }
   if (ticketed && fullyRefunded) reasons.push("REFUNDED_AFTER_TICKETING");
   const paidNotTicketed = refundableVnd > 0 && !ticketed;
-  if (paidNotTicketed && ticketingTransactionId === null &&
+  // #171: a provider-paid order waits on the provider to ticket, not
+  // on our ticketing eligibility — normal paid-not-ticketed queue
+  // work, not a PAID_NOT_TICKETABLE discrepancy.
+  if (paidNotTicketed && !providerPaid && ticketingTransactionId === null &&
       ticketingState !== "issuing" && ticketingState !== "unknown" &&
       reasons.length === 0) {
     reasons.push("PAID_NOT_TICKETABLE");
@@ -3527,6 +3547,12 @@ export class PgStore implements Store {
     // OTA-060: queue classification in SQL, BEFORE the LIMIT, mirroring
     // deriveSupportOperations exactly (keep the two in step). The
     // lateral aggregates only run their joins for queue searches.
+    // #171: provider-collected money (Airdata QR) — SQL mirror of the
+    // providerPaid test in deriveSupportOperations.
+    const providerPaidSql = `(o.status = 'HELD'
+      AND o.pnr IS NOT NULL AND o.pnr <> ''
+      AND upper(trim(COALESCE(o.provider_payment_status, '')))
+        IN ('PAID', 'SUCCESS', 'COMPLETED'))`;
     let queueJoins = "";
     if (criteria.queue !== undefined) {
       queueJoins = `
@@ -3550,6 +3576,12 @@ export class PgStore implements Store {
          SELECT
            COALESCE(SUM(t.amount_vnd) FILTER (
              WHERE t.status IN ('PAID', 'LATE_PAID', 'REFUNDED')), 0)
+           + CASE WHEN ${providerPaidSql} AND NOT EXISTS (
+               SELECT 1 FROM payment_transactions gt
+               WHERE gt.order_id = o.id
+                 AND gt.status IN ('PAID', 'LATE_PAID', 'REFUNDED'))
+             THEN COALESCE(o.booked_total_price_vnd, o.total_price_vnd)
+             ELSE 0 END
              AS paid_amount,
            COALESCE((SELECT SUM(r.amount_vnd) FROM payment_refunds r
                      WHERE r.order_id = o.id), 0) AS refunded_total,
@@ -3633,6 +3665,7 @@ export class PgStore implements Store {
           OR pay.open_collected_count > 1
           OR (${ticketed} AND ${fullyRefunded})
           OR (${paidNotTicketed} AND NOT ${ticketingEligible}
+              AND NOT ${providerPaidSql}
               AND COALESCE(att.ticketing_status, '')
                   NOT IN ('ISSUING', 'UNKNOWN'))
         )`);

@@ -1,0 +1,90 @@
+/**
+ * #171: an Airdata QR order the provider already collected on
+ * (HELD + PNR + provider paymentStatus PAID, no gateway transaction
+ * of ours) must be visible to support as paid-not-ticketed with the
+ * amount the agency holds — that queue is where staff watch ticketing
+ * and run the manual agency cancel/refund. Fake values only.
+ */
+import { describe, expect, it } from "vitest";
+import {
+  deriveSupportOperations,
+  type SupportOperationsFacts,
+} from "../src/store.js";
+
+const NOW = "2026-12-16T00:30:00.000Z";
+const NO_FACTS: SupportOperationsFacts = { transactions: [], ticketing: null };
+
+function order(overrides: Record<string, unknown> = {}) {
+  return {
+    status: "HELD" as const,
+    pnr: "FAKEPNR1",
+    holdUntil: "2026-12-20T00:00:00.000Z",
+    payBy: null,
+    totalPriceVnd: 1_900_000,
+    bookedTotalPriceVnd: 1_940_362,
+    providerPaymentStatus: "PAID",
+    scheduleChangedAt: null,
+    priceMismatchAt: null,
+    legs: [],
+    passengers: [],
+    ...overrides,
+  } as Parameters<typeof deriveSupportOperations>[0];
+}
+
+describe("#171 provider-paid support operations", () => {
+  it("provider PAID with no gateway transaction is paid-not-ticketed", () => {
+    const ops = deriveSupportOperations(order(), NO_FACTS, NOW);
+    expect(ops.paymentState).toBe("paid");
+    expect(ops.paidAmountVnd).toBe(1_940_362);
+    expect(ops.refundableVnd).toBe(1_940_362);
+    expect(ops.refundedTotalVnd).toBe(0);
+    expect(ops.queues).toEqual(["paid-not-ticketed"]);
+    // Provider tickets, not us: no PAID_NOT_TICKETABLE discrepancy,
+    // and no fake record-refund candidate without a transaction.
+    expect(ops.discrepancyReasons).toEqual([]);
+    expect(ops.refundTransactionId).toBeNull();
+    expect(ops.ticketingTransactionId).toBeNull();
+  });
+
+  it("falls back to the order total without a booked total", () => {
+    const ops = deriveSupportOperations(
+      order({ bookedTotalPriceVnd: null, providerPaymentStatus: " success " }),
+      NO_FACTS, NOW,
+    );
+    expect(ops.paidAmountVnd).toBe(1_900_000);
+    expect(ops.queues).toEqual(["paid-not-ticketed"]);
+  });
+
+  it("PENDING_PAYMENT or a missing PNR collects nothing", () => {
+    for (const overrides of [
+      { providerPaymentStatus: "PENDING_PAYMENT" },
+      { providerPaymentStatus: null },
+      { pnr: null },
+      { status: "AWAITING_PAYMENT" },
+    ]) {
+      const ops = deriveSupportOperations(order(overrides), NO_FACTS, NOW);
+      expect(ops.paidAmountVnd).toBe(0);
+      expect(ops.queues).toEqual([]);
+      expect(ops.paymentState).toBe("none");
+    }
+  });
+
+  it("gateway money already collected is never double-counted", () => {
+    const facts: SupportOperationsFacts = {
+      transactions: [{
+        paymentTransactionId: "fake-tx-171",
+        status: "PAID",
+        amountVnd: 1_900_000,
+        currency: "VND",
+        refundedTotalVnd: 0,
+        resultAt: NOW,
+        expiresAt: NOW,
+        createdAt: NOW,
+      }],
+      ticketing: null,
+    };
+    const ops = deriveSupportOperations(order(), facts, NOW);
+    expect(ops.paidAmountVnd).toBe(1_900_000);
+    expect(ops.refundTransactionId).toBe("fake-tx-171");
+  });
+});
