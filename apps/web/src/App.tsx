@@ -2895,7 +2895,7 @@ function LookupScreen(p: { config: SystemConfig; onNewBooking: () => void }) {
   }
 
   return (
-    <section className="card">
+    <section className="card lookup-card">
       <h2>Tra cứu đơn hàng</h2>
       <p className="muted">Đổi thiết bị hoặc mất phiên đặt vé? Nhập mã đơn (hoặc mã đặt chỗ
         PNR) cùng email/số điện thoại đã dùng khi đặt, chúng tôi sẽ gửi mã OTP để xác minh.</p>
@@ -2906,6 +2906,7 @@ function LookupScreen(p: { config: SystemConfig; onNewBooking: () => void }) {
           <div className="field">
             <label htmlFor="lookup-code">Mã đơn hoặc mã đặt chỗ (PNR)</label>
             <input id="lookup-code" value={code} autoComplete="off"
+              autoCapitalize="characters" enterKeyHint="next" spellCheck={false}
               aria-invalid={!!fieldErrors.code}
               aria-describedby={fieldErrors.code ? "lookup-code-error" : undefined}
               onChange={(e) => setCode(e.target.value.toUpperCase())} />
@@ -2916,6 +2917,7 @@ function LookupScreen(p: { config: SystemConfig; onNewBooking: () => void }) {
           <div className="field">
             <label htmlFor="lookup-contact">Email hoặc số điện thoại liên hệ</label>
             <input id="lookup-contact" value={contact} autoComplete="email"
+              autoCapitalize="none" spellCheck={false} enterKeyHint="done"
               aria-invalid={!!fieldErrors.contact}
               aria-describedby={fieldErrors.contact ? "lookup-contact-error" : undefined}
               onChange={(e) => setContact(e.target.value)} />
@@ -2942,6 +2944,7 @@ function LookupScreen(p: { config: SystemConfig; onNewBooking: () => void }) {
           <div className="field">
             <label htmlFor="lookup-otp">Mã OTP 6 số</label>
             <input id="lookup-otp" value={otp} inputMode="numeric" autoComplete="one-time-code"
+              pattern="[0-9]*" enterKeyHint="done"
               onChange={(e) => setOtp(normalizeLookupOtpInput(e.target.value))} />
           </div>
           <div className="modal-actions">

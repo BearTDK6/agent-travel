@@ -906,3 +906,16 @@ input[type="date"]::-webkit-datetime-edit { text-align: left; }
   .btn { transition: none; }
   .btn:active:not(:disabled) { transform: none; }
 }
+
+/* #170 slice 11: màn Tra cứu đơn mobile app-like. Ô nhập lớn dễ chạm,
+   chữ 16px chống zoom iOS; OTP chữ lớn căn giữa giãn ký tự như app. */
+.lookup-card .field { margin-bottom: var(--space-3); }
+#lookup-code { text-transform: uppercase; letter-spacing: .04em; }
+@media (max-width: 767px) {
+  .lookup-card .field input { min-height: 56px; font-size: 16px; }
+  .lookup-card #lookup-otp {
+    min-height: 64px; font-size: 28px; font-weight: 700;
+    letter-spacing: .35em; text-align: center; font-variant-numeric: tabular-nums;
+  }
+  .lookup-card .modal-actions .btn { min-height: 52px; }
+}
