@@ -1,0 +1,133 @@
+import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
+import {
+  PROVIDER_PAID_NOT_HELD_NOTICE,
+  awaitingPaymentDeadlineUrgentNotice,
+  awaitingPaymentPanelView,
+  awaitingPaymentQrCopyFields,
+  awaitingPaymentRecheckLabel,
+  isProviderPaid,
+  isProviderPaidNotHeld,
+  isProviderPaidStatus,
+  orderStatusGuidance,
+} from "../src/logic.js";
+
+/** #171: provider recorded the QR payment but the hold is not
+ * confirmed (not HELD+PNR, not TICKETED). The customer page must
+ * never invite a second payment: no QR/bank/copy fields, no scan
+ * wording, guidance says payment recorded + do not pay/re-book. */
+
+const now = new Date("2026-12-16T00:10:00+07:00");
+const instructions = {
+  qrCodeUrl: "https://example.invalid/qr.png",
+  bankCode: "FAKEBANK",
+  bankAccountNo: "000111222333",
+  bankAccountName: "FAKE ACCOUNT NAME",
+  paymentCode: "FAKEPAYCODE1",
+  paymentAmountVnd: 1_890_362,
+};
+const awaitingPaid = {
+  orderCode: "MUSE-TEST-001", orderId: "ord_test_1",
+  providerBookingCode: "DRAFT-TEST",
+  providerPaymentInstructions: instructions,
+  providerPaymentStatus: "PAID",
+  bookedTotalPriceVnd: 1_940_362, totalPriceVnd: 1_900_000,
+  payBy: "2026-12-16T00:20:00+07:00",
+};
+
+describe("isProviderPaidNotHeld (#171)", () => {
+  it("PAID-like without HELD+PNR is paid-not-held", () => {
+    for (const status of ["AWAITING_PAYMENT", "UNKNOWN", "EXPIRED",
+      "REJECTED", "PARTIAL", "SUPPORT_REVIEW"]) {
+      expect(isProviderPaidNotHeld(
+        { status, providerPaymentStatus: "PAID" })).toBe(true);
+    }
+    expect(isProviderPaidNotHeld(
+      { status: "HELD", pnr: null, providerPaymentStatus: " success " }),
+    ).toBe(true);
+    expect(isProviderPaidNotHeld(
+      { status: "HELD", pnr: "", providerPaymentStatus: "COMPLETED" }),
+    ).toBe(true);
+  });
+
+  it("HELD+PNR paid and TICKETED are not paid-not-held", () => {
+    const held = { status: "HELD", pnr: "ABC123", providerPaymentStatus: "PAID" };
+    expect(isProviderPaid(held)).toBe(true);
+    expect(isProviderPaidNotHeld(held)).toBe(false);
+    expect(isProviderPaidNotHeld(
+      { status: "TICKETED", pnr: "ABC123", providerPaymentStatus: "PAID" }),
+    ).toBe(false);
+  });
+
+  it("unpaid / unknown provider statuses are not paid", () => {
+    for (const s of [null, undefined, "", "PENDING", "UNPAID", "FAILED"]) {
+      expect(isProviderPaidStatus(s)).toBe(false);
+      expect(isProviderPaidNotHeld(
+        { status: "AWAITING_PAYMENT", providerPaymentStatus: s })).toBe(false);
+    }
+  });
+});
+
+describe("awaitingPaymentPanelView provider-paid (#171)", () => {
+  it("suppresses QR, bank details, copy fields and remainder", () => {
+    const v = awaitingPaymentPanelView(awaitingPaid, now);
+    expect(v.providerPaid).toBe(true);
+    expect(v.qrCodeUrl).toBeNull();
+    expect(v.bankCode).toBeNull();
+    expect(v.bankAccountNo).toBeNull();
+    expect(v.bankAccountName).toBeNull();
+    expect(v.paymentCode).toBeNull();
+    expect(v.qrAmountVnd).toBeNull();
+    expect(v.amountOutsideQrVnd).toBeNull();
+    expect(awaitingPaymentQrCopyFields(v)).toEqual([]);
+    // Order facts the customer still needs stay visible.
+    expect(v.amountVnd).toBe(1_940_362);
+    expect(v.orderCode).toBe("MUSE-TEST-001");
+  });
+
+  it("no urgent-pay notice and neutral re-check label when paid", () => {
+    const v = awaitingPaymentPanelView(awaitingPaid, now);
+    expect(awaitingPaymentDeadlineUrgentNotice(v, now)).toBeNull();
+    expect(awaitingPaymentRecheckLabel(v))
+      .toBe("Kiểm tra lại trạng thái với hãng");
+  });
+
+  it("unpaid awaiting order still shows the validated QR", () => {
+    const v = awaitingPaymentPanelView(
+      { ...awaitingPaid, providerPaymentStatus: "PENDING" }, now);
+    expect(v.providerPaid).toBe(false);
+    expect(v.qrCodeUrl).toBe("https://example.invalid/qr.png");
+    expect(v.qrAmountVnd).toBe(1_890_362);
+  });
+});
+
+describe("orderStatusGuidance provider-paid-not-held (#171)", () => {
+  it("outranks stale awaiting wording and API nextStep", () => {
+    const g = orderStatusGuidance({
+      status: "AWAITING_PAYMENT", providerPaymentStatus: "PAID",
+      nextStep: "Vui lòng quét mã QR để thanh toán.",
+    });
+    expect(g.label).toContain("Đã ghi nhận thanh toán");
+    expect(g.nextStep).toBe(PROVIDER_PAID_NOT_HELD_NOTICE);
+    expect(g.nextStep).toContain("KHÔNG thanh toán lại");
+    expect(g.nextStep).not.toContain("quét mã QR để thanh toán");
+    expect(g.doNotRebook).toBe(true);
+    expect(g.mayPay).toBe(false);
+  });
+
+  it("notice promises no refund amount/timeline, manual agency only", () => {
+    expect(PROVIDER_PAID_NOT_HELD_NOTICE).toContain("thủ công qua agency");
+    expect(PROVIDER_PAID_NOT_HELD_NOTICE)
+      .toContain("không cam kết trước số tiền/thời gian hoàn");
+  });
+});
+
+describe("App awaiting banner provider-paid (#171)", () => {
+  it("renders paid heading/notice and hides deadline row when paid", () => {
+    const app = readFileSync(
+      new URL("../src/App.tsx", import.meta.url), "utf8");
+    expect(app).toContain("awaitingPanel.providerPaid");
+    expect(app).toContain("PROVIDER_PAID_NOT_HELD_NOTICE");
+    expect(app).toContain("!awaitingPanel.providerPaid && (");
+  });
+});

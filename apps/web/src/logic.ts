@@ -639,6 +639,14 @@ export interface OrderTrackingView {
   missingConfirmation: string[];
 }
 
+/** #171: provider paymentStatus values that mean the airline/agency
+ * already took the money (mirrors the API/worker PAID-like checks). */
+export function isProviderPaidStatus(
+  status: string | null | undefined,
+): boolean {
+  return /^(PAID|SUCCESS|COMPLETED)$/.test(
+    (status ?? "").trim().toUpperCase());
+}
 /** #171: provider (Airdata QR) already took the money — HELD with
  * a PNR and a PAID-like provider paymentStatus. */
 export function isProviderPaid(order: {
@@ -646,9 +654,27 @@ export function isProviderPaid(order: {
   providerPaymentStatus?: string | null;
 }): boolean {
   return order.status === "HELD" && Boolean(order.pnr) &&
-    /^(PAID|SUCCESS|COMPLETED)$/.test(
-      (order.providerPaymentStatus ?? "").trim().toUpperCase());
+    isProviderPaidStatus(order.providerPaymentStatus);
 }
+/** #171: provider already took the money but the hold is NOT
+ * confirmed (not HELD+PNR, not TICKETED) — mirrors the API support
+ * discrepancy PROVIDER_PAID_NOT_HELD. The customer page must never
+ * invite a second QR payment in this state: no QR, no bank details,
+ * no "pay before the deadline" wording. */
+export function isProviderPaidNotHeld(order: {
+  status: string; pnr?: string | null;
+  providerPaymentStatus?: string | null;
+}): boolean {
+  return isProviderPaidStatus(order.providerPaymentStatus) &&
+    !isProviderPaid(order) && order.status !== "TICKETED";
+}
+export const PROVIDER_PAID_NOT_HELD_NOTICE =
+  "Hãng/agency đã ghi nhận thanh toán cho đơn này, nhưng chưa xác " +
+  "nhận giữ chỗ/mã đặt chỗ. Vui lòng KHÔNG thanh toán lại và không " +
+  "đặt lại — hệ thống đang kiểm tra lại với hãng và bộ phận hỗ trợ " +
+  "sẽ liên hệ nếu cần. Nếu cần hủy/hoàn, việc xử lý thực hiện thủ " +
+  "công qua agency theo điều kiện gói cước, không cam kết trước số " +
+  "tiền/thời gian hoàn.";
 export const PROVIDER_PAID_NOT_TICKETED_NOTICE =
   "Đã ghi nhận thanh toán — vui lòng không thanh toán lại và không " +
   "đặt lại. Vé chưa được xuất; chứng từ sẽ gửi qua kênh liên hệ đã đăng ký.";
@@ -697,14 +723,20 @@ export interface AwaitingPaymentPanelView {
    *  it). Null when equal, QR higher, total unknown or no valid QR —
    *  the page never invents a remainder. */
   amountOutsideQrVnd: number | null;
+  /** #171: provider already recorded the payment (PAID-like) while
+   * the order is still AWAITING_PAYMENT — every QR/bank field above
+   * is forced null so the page cannot invite a second payment. */
+  providerPaid: boolean;
 }
 export function awaitingPaymentPanelView(order: {
   orderCode?: string | null; orderId?: string | null;
   providerBookingCode?: string | null;
   providerPaymentInstructions?: ProviderPaymentInstructions | null;
+  providerPaymentStatus?: string | null;
   bookedTotalPriceVnd?: number | null; totalPriceVnd?: number | null;
   payBy?: string | null; holdUntil?: string | null;
 }, now: Date = new Date()): AwaitingPaymentPanelView {
+  const providerPaid = isProviderPaidStatus(order.providerPaymentStatus);
   const amount = typeof order.bookedTotalPriceVnd === "number"
     ? order.bookedTotalPriceVnd
     : typeof order.totalPriceVnd === "number" ? order.totalPriceVnd : null;
@@ -716,7 +748,9 @@ export function awaitingPaymentPanelView(order: {
   // a positive amount may pass; anything else shows no QR.
   const instructions = order.providerPaymentInstructions ?? null;
   let qrCodeUrl: string | null = null;
-  if (instructions && typeof instructions.qrCodeUrl === "string" &&
+  // #171: payment already recorded — suppress the QR entirely, even
+  // a still-valid one, so nothing on the page invites paying again.
+  if (!providerPaid && instructions && typeof instructions.qrCodeUrl === "string" &&
       typeof instructions.paymentAmountVnd === "number" &&
       Number.isFinite(instructions.paymentAmountVnd) &&
       instructions.paymentAmountVnd > 0) {
@@ -752,6 +786,7 @@ export function awaitingPaymentPanelView(order: {
         amount - qrAmountVnd > 0
       ? amount - qrAmountVnd
       : null,
+    providerPaid,
   };
 }
 /** #171: label for the AWAITING_PAYMENT re-check (retrieve) button.
@@ -1639,6 +1674,17 @@ export function orderStatusGuidance(order: {
     },
   };
   const base = fallback[tracking.category];
+  // #171: provider-paid but hold unconfirmed outranks every stale
+  // "chưa thanh toán / chờ thanh toán" wording and any API nextStep —
+  // the customer must never be told to pay (again) or re-book.
+  if (isProviderPaidNotHeld(order)) {
+    return {
+      label: "Đã ghi nhận thanh toán — đang chờ hãng xác nhận giữ chỗ",
+      nextStep: PROVIDER_PAID_NOT_HELD_NOTICE,
+      doNotRebook: true,
+      mayPay: false,
+    };
+  }
   // #171: provider-paid HELD outranks any stale "chưa thu tiền"
   // nextStep — the customer must never be told to pay again.
   if (tracking.category === "held" && isProviderPaid(order)) {

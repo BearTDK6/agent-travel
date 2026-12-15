@@ -75,8 +75,9 @@ import {
   maskLookupContactInput, nextShownCount, normalizeLookupOtpInput, passengerReviewRows, secondsUntil,
   validateLookupRequest,
   CHECKOUT_HOLD_NOTICE, HELD_NOT_PAID_NOT_TICKETED_NOTICE,
-  PROVIDER_PAID_CANCEL_REFUND_NOTICE, PROVIDER_PAID_NOT_TICKETED_NOTICE,
-  isProviderPaid, serviceFeeNote,
+  PROVIDER_PAID_CANCEL_REFUND_NOTICE, PROVIDER_PAID_NOT_HELD_NOTICE,
+  PROVIDER_PAID_NOT_TICKETED_NOTICE,
+  isProviderPaid, isProviderPaidNotHeld, serviceFeeNote,
   AWAITING_PAYMENT_QR_IMAGE_ERROR_NOTICE, AWAITING_PAYMENT_QR_NOTICE,
   AWAITING_PAYMENT_QR_REMAINDER_NOTICE, AWAITING_PAYMENT_QR_SCAN_NOTICE,
   awaitingPaymentDeadlinePending, awaitingPaymentDeadlineRemainingLabel,
@@ -2636,7 +2637,9 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
                 {order.paymentBlocked && !order.scheduleChanged && !order.priceMismatch
                   ? " trước khi thanh toán" : ""}.</p>
             )}
-            <p><strong>Vui lòng không đặt lại và chưa thanh toán</strong> — đơn chưa có vé,
+            <p><strong>{isProviderPaidNotHeld(order)
+              ? "Đã ghi nhận thanh toán — vui lòng không thanh toán lại và không đặt lại"
+              : "Vui lòng không đặt lại và chưa thanh toán"}</strong> — đơn chưa có vé,
               hệ thống đang đối soát
               {polling ? "…" : ", bạn có thể bấm “Tải lại trạng thái” để kiểm tra lại."}</p>
             {order.holdCode && <p>Mã giữ chỗ: <strong className="hold-code">{order.holdCode}</strong></p>}
@@ -2707,13 +2710,23 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
         )}
         {tracking.category === "awaiting-payment" && (
           <div className="status-banner info">
-            <h2>Đang chờ thanh toán — chưa có mã đặt chỗ</h2>
-            <p><strong>Vui lòng không đặt lại.</strong> Hãng đã nhận yêu cầu đặt vé
-              nhưng chưa cấp mã đặt chỗ (PNR) và chưa giữ chỗ; vé chỉ được xử lý
-              sau bước thanh toán.</p>
+            <h2>{awaitingPanel.providerPaid
+              ? "Đã ghi nhận thanh toán — đang chờ hãng xác nhận giữ chỗ"
+              : "Đang chờ thanh toán — chưa có mã đặt chỗ"}</h2>
+            {awaitingPanel.providerPaid ? (
+              <p><strong>{PROVIDER_PAID_NOT_HELD_NOTICE}</strong>{" "}
+                Cần hỗ trợ, liên hệ {p.config.supportChannelLabel}
+                {p.config.supportPhone ? ` · ${p.config.supportPhone}` : ""}
+                {p.config.supportEmail ? ` · ${p.config.supportEmail}` : ""}
+                {" "}kèm mã đơn.</p>
+            ) : (
+              <p><strong>Vui lòng không đặt lại.</strong> Hãng đã nhận yêu cầu đặt vé
+                nhưng chưa cấp mã đặt chỗ (PNR) và chưa giữ chỗ; vé chỉ được xử lý
+                sau bước thanh toán.</p>
+            )}
             <dl className="order-facts">
               {awaitingPanel.amountVnd !== null && (
-                <div><dt>{awaitingPanel.qrCodeUrl
+                <div><dt>{awaitingPanel.providerPaid || awaitingPanel.qrCodeUrl
                   ? "Tổng tiền đơn hàng" : "Số tiền cần thanh toán"}</dt>
                   <dd>{formatVnd(awaitingPanel.amountVnd)}</dd></div>
               )}
@@ -2724,6 +2737,7 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
                 <div><dt>Mã đơn phía hãng</dt>
                   <dd className="hold-code">{awaitingPanel.providerBookingCode}</dd></div>
               )}
+              {!awaitingPanel.providerPaid && (
               <div><dt>Hạn thanh toán</dt><dd>
                 {awaitingPanel.deadlineState === "none"
                   ? "Hãng chưa cấp hạn — trang không tự đặt hạn"
@@ -2734,6 +2748,7 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
                   return remaining ? <> · {remaining}</> : null;
                 })()}
               </dd></div>
+              )}
             </dl>
             {(() => {
               const urgent = awaitingPaymentDeadlineUrgentNotice(
@@ -2824,7 +2839,8 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
                 )}
               </div>
             )}
-            {awaitingPanel.deadlineState === "passed" ? (
+            {awaitingPanel.providerPaid ? null
+            : awaitingPanel.deadlineState === "passed" ? (
               <p role="alert"><strong>Hạn thanh toán đã qua — vui lòng không
                 thanh toán nữa.</strong> Liên hệ {p.config.supportChannelLabel}
                 {p.config.supportPhone ? ` · ${p.config.supportPhone}` : ""}
