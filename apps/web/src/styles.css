@@ -531,3 +531,35 @@ input[type="date"]::-webkit-datetime-edit { text-align: left; }
   .steps { gap: 4px; font-size: 12px; margin: 12px 0 10px; }
   .steps li { flex-direction: column; gap: 3px; padding: 6px 2px; border-radius: 12px; }
 }
+
+/* #170 slice 2: bottom nav app shell mobile (Tìm vé / Tra cứu /
+   Hỗ trợ). Chỉ hiện <=640px; header bỏ hai nút Tra cứu/Hỗ trợ ở
+   mobile vì đã có bottom nav. App.tsx ẩn nav ở checkout + khi modal
+   đổi giá mở để không che CTA. */
+.bottom-nav { display: none; }
+@media (max-width: 640px) {
+  .header-action { display: none; }
+  .app { padding-bottom: calc(61px + env(safe-area-inset-bottom)); }
+  .bottom-nav {
+    position: fixed; left: 0; right: 0; bottom: 0; z-index: 15;
+    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+    background: var(--surface); border-top: 1px solid var(--border);
+    padding: 4px max(8px, env(safe-area-inset-left)) calc(4px + env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-right));
+    box-shadow: 0 -4px 16px rgb(26 36 33 / 8%);
+  }
+  .bottom-nav button {
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+    min-height: 52px; min-width: 0; padding: 4px 2px;
+    background: none; border: 0; border-radius: var(--radius-md);
+    color: var(--muted); font-size: 12px; font-weight: 600; cursor: pointer;
+    touch-action: manipulation; -webkit-tap-highlight-color: transparent;
+    transition: transform .12s ease, color .12s ease;
+  }
+  .bottom-nav button:active { transform: scale(.97); }
+  .bottom-nav button.active { color: var(--primary); }
+  .bottom-nav svg {
+    width: 22px; height: 22px; flex: none;
+    fill: none; stroke: currentColor; stroke-width: 2;
+    stroke-linecap: round; stroke-linejoin: round;
+  }
+}

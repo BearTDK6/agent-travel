@@ -391,8 +391,8 @@ export default function App() {
           ) : (
             <span className="support-label">{config.supportChannelLabel}</span>
           )}
-          <button type="button" className="btn ghost" onClick={goLookup}>Tra cứu đơn</button>
-          <button type="button" className="btn ghost" onClick={goSupport}>Hỗ trợ nội bộ</button>
+          <button type="button" className="btn ghost header-action" onClick={goLookup}>Tra cứu đơn</button>
+          <button type="button" className="btn ghost header-action" onClick={goSupport}>Hỗ trợ nội bộ</button>
         </div>
       </header>
       <main className="container" id="noi-dung" ref={mainRef} tabIndex={-1}>
@@ -487,6 +487,42 @@ export default function App() {
         )}
         {buildId && <> · Bản dựng {buildId}</>}
       </footer>
+      {/* #170 slice 2: bottom nav app shell (mobile only, CSS ẩn
+          >640px). Ẩn ở checkout để không che CTA / rủ rời luồng
+          giữa chừng, và khi modal đổi giá mở. Handler dùng lại
+          resetToSearch/goLookup/goSupport, không đổi nghiệp vụ. */}
+      {screen !== "checkout" && !priceChange && (
+        <nav className="bottom-nav" aria-label="Điều hướng chính">
+          <button type="button" onClick={resetToSearch}
+            className={screen === "lookup" || screen === "support" || screen === "not-found" ? "" : "active"}
+            aria-current={screen === "lookup" || screen === "support" || screen === "not-found" ? undefined : "page"}>
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+              <path d="M22 2 11 13" /><path d="M22 2 15 22l-4-9-9-4Z" />
+            </svg>
+            <span>Tìm vé</span>
+          </button>
+          <button type="button" onClick={goLookup}
+            className={screen === "lookup" ? "active" : ""}
+            aria-current={screen === "lookup" ? "page" : undefined}>
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+              <path d="M3 9V7a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v2a3 3 0 0 0 0 6v2a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-2a3 3 0 0 0 0-6Z" />
+              <path d="M13 5v2M13 11v2M13 17v2" />
+            </svg>
+            <span>Tra cứu</span>
+          </button>
+          <button type="button" onClick={goSupport}
+            className={screen === "support" ? "active" : ""}
+            aria-current={screen === "support" ? "page" : undefined}>
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+              <path d="M4 13a8 8 0 0 1 16 0" />
+              <rect x="2" y="13" width="4" height="7" rx="2" />
+              <rect x="18" y="13" width="4" height="7" rx="2" />
+              <path d="M20 20a4 4 0 0 1-4 2h-3" />
+            </svg>
+            <span>Hỗ trợ</span>
+          </button>
+        </nav>
+      )}
       {priceChange && (
         <div className="modal-backdrop" role="presentation">
           <div className="modal" role="alertdialog" aria-modal="true" aria-labelledby="pc-title" aria-describedby="pc-desc" ref={modalRef}>
