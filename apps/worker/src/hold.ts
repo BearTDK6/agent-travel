@@ -594,6 +594,8 @@ export interface ReferenceLookupResult {
    */
   outcome: "held" | "rejected" | "inconclusive" | "partial" | "awaiting-payment";
   providerBookingCode?: string | null;
+  /** #171: provider hold deadline (Airdata timeHold) when known. */
+  holdUntil?: string | null;
   pnr: string | null;
   confirmedTotalVnd: number | null;
   priceDeltaVnd: number | null;
@@ -825,6 +827,7 @@ export function airdataHoldProvider(
         outcome: held ? "held" : "awaiting-payment",
         pnr: result.pnr,
         providerBookingCode: result.bookingCode,
+        holdUntil: result.holdUntil,
         confirmedTotalVnd: result.bookedTotalVnd,
         priceDeltaVnd: result.priceDeltaVnd,
         reason: null,
@@ -2191,7 +2194,11 @@ export async function processOnce(
       await client.query(MARK_ORDER_BOOKED_SQL, [
         now,
         outboundHoldCode(lookup.legs, cmd.client_ref),
-        new Date(now.getTime() + HOLD_DURATION_MS),
+        // #171: prefer the provider deadline (Airdata timeHold);
+        // the fixed window is only the fake-provider fallback.
+        lookup.holdUntil
+          ? new Date(lookup.holdUntil)
+          : new Date(now.getTime() + HOLD_DURATION_MS),
         pnr,
         confirmedTotalVnd,
         priceDeltaVnd,
@@ -2219,7 +2226,8 @@ export async function processOnce(
       await upsertLegs(client, cmd.order_id, lookup.legs, pricing, now, {
         payBy: isPriceMismatch(priceDeltaVnd)
           ? null
-          : pricing.payBy ?? pricing.holdUntil ??
+          : (lookup.holdUntil ? new Date(lookup.holdUntil) : null) ??
+            pricing.payBy ?? pricing.holdUntil ??
             new Date(now.getTime() + HOLD_DURATION_MS),
       });
       const lookupScheduleChanged =

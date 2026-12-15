@@ -294,7 +294,11 @@ export class AirdataDevBookProvider {
     if (!parsed) {
       return { kind: "unknown", reason: "BOOK_RESPONSE_UNPARSEABLE" };
     }
-    const held = Boolean(parsed.pnr && parsed.holdUntil);
+    // #171: partner (2026-12-15) — after payment hold/issue gives a
+    // PNR at once, timeHold defaults per airline. A PNR alone means
+    // held; a missing/unparseable timeHold stays holdUntil=null
+    // (never invented) instead of dropping the PNR as awaiting.
+    const held = Boolean(parsed.pnr);
     return {
       kind: held ? "held" : "awaiting-payment",
       bookingCode: parsed.bookingCode,
@@ -350,7 +354,11 @@ export class AirdataDevBookProvider {
         sourceVersion,
       };
     }
-    const held = Boolean(parsed.pnr && parsed.holdUntil);
+    // #171: partner (2026-12-15) — after payment hold/issue gives a
+    // PNR at once, timeHold defaults per airline. A PNR alone means
+    // held; a missing/unparseable timeHold stays holdUntil=null
+    // (never invented) instead of dropping the PNR as awaiting.
+    const held = Boolean(parsed.pnr);
     return {
       found: true,
       kind: held ? "held" : "awaiting-payment",

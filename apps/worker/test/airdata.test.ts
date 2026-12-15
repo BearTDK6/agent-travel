@@ -184,6 +184,51 @@ describe("AirdataDevBookProvider (#162)", () => {
     expect(mismatch).toMatchObject({ found: false, kind: "inconclusive" });
   });
 
+  it("retrieve after payment (#171): PNR + timeHold -> held with provider deadline", async () => {
+    const paid = {
+      ...DRAFT_RESPONSE,
+      bookingCode: "BK-TEST1",
+      status: "HELD",
+      paymentStatus: "PAID",
+      timeHold: "2026-12-16T10:00:00.000Z",
+      supplierPNRs: ["TESTPNR"],
+    };
+    const provider = new AirdataDevBookProvider(CONFIG, (async () => ({
+      ok: true, status: 200, json: async () => paid,
+    })) as unknown as typeof fetch);
+    const result = await provider.retrieve("BK-TEST1", {
+      orderTotalVnd: INPUT.orderTotalVnd,
+      serviceFeeVnd: INPUT.serviceFeeVnd,
+      expectedPassengerCount: 1,
+      expectedFlightNumbers: ["855", "824"],
+    });
+    expect(result).toMatchObject({
+      found: true, kind: "held", pnr: "TESTPNR",
+      holdUntil: "2026-12-16T10:00:00.000Z",
+      bookedTotalVnd: 1940362 + 50000, priceDeltaVnd: 0,
+    });
+  });
+
+  it("retrieve PNR without usable timeHold (#171): still held, deadline never invented", async () => {
+    for (const timeHold of [null, "not-a-date"]) {
+      const paid = {
+        ...DRAFT_RESPONSE,
+        status: "HELD", paymentStatus: "PAID",
+        timeHold, recordLocatorBookingCode: "TESTPNR",
+      };
+      const provider = new AirdataDevBookProvider(CONFIG, (async () => ({
+        ok: true, status: 200, json: async () => paid,
+      })) as unknown as typeof fetch);
+      const result = await provider.retrieve("DRAFT-TEST1", {
+        orderTotalVnd: INPUT.orderTotalVnd,
+        serviceFeeVnd: INPUT.serviceFeeVnd,
+      });
+      expect(result).toMatchObject({
+        found: true, kind: "held", pnr: "TESTPNR", holdUntil: null,
+      });
+    }
+  });
+
   it("parseBookingResponse tolerates nested booking shape", () => {
     const parsed = parseBookingResponse({ booking: DRAFT_RESPONSE });
     expect(parsed?.bookingCode).toBe("DRAFT-TEST1");
