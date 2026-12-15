@@ -574,7 +574,7 @@ class FakeDb implements Db {
       this.mustOrder(orderId).provider_payment_status = status;
       return { rows: [], rowCount: 1 };
     }
-    if (sql.startsWith("SELECT provider_payment_status, pnr FROM orders")) {
+    if (sql.startsWith("SELECT provider_payment_status, pnr, price_mismatch_at")) {
       const [orderId] = params as [string];
       const order = this.orders.find((o) => o.id === orderId);
       if (!order) return { rows: [], rowCount: 0 };
@@ -582,6 +582,8 @@ class FakeDb implements Db {
         rows: [{
           provider_payment_status: order.provider_payment_status,
           pnr: order.pnr,
+          price_mismatch_at: order.price_mismatch_at,
+          schedule_changed_at: order.schedule_changed_at,
         }],
         rowCount: 1,
       };

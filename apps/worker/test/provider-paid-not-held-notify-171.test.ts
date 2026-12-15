@@ -52,6 +52,8 @@ function mockClient(gate: Record<string, unknown>) {
           rows: [{
             provider_payment_status: gate.provider_payment_status ?? "PAID",
             pnr: gate.pnr ?? null,
+            price_mismatch_at: gate.price_mismatch_at ?? null,
+            schedule_changed_at: gate.schedule_changed_at ?? null,
           }],
           rowCount: 1,
         };
@@ -114,6 +116,37 @@ describe("PROVIDER_PAID_NOT_HELD enqueue (#171)", () => {
     const withPnr = mockClient({ pnr: "ABC123" });
     await enqueueHeldNotifications(withPnr.client, "o-1", NOW, {
       paymentBlocked: false,
+    });
+    expect(withPnr.kinds).toEqual(["PROVIDER_PAID_HELD"]);
+
+    // Whitespace-only PNR is no PNR.
+    const blankPnr = mockClient({ pnr: "   " });
+    await enqueueHeldNotifications(blankPnr.client, "o-1", NOW, {
+      paymentBlocked: false,
+    });
+    expect(blankPnr.kinds).toEqual(["PROVIDER_PAID_NOT_HELD"]);
+  });
+
+  it("HELD without PNR + provider-paid + blocked: own paid variants own it", async () => {
+    const fresh = mockClient({});
+    await enqueueHeldNotifications(fresh.client, "o-1", NOW, {
+      paymentBlocked: true,
+    });
+    expect(fresh.kinds).toEqual([]);
+    for (const gate of [
+      { price_mismatch_at: NOW },
+      { schedule_changed_at: NOW },
+    ]) {
+      const stored = mockClient(gate);
+      await enqueueHeldNotifications(stored.client, "o-1", NOW, {
+        paymentBlocked: false,
+      });
+      expect(stored.kinds).toEqual([]);
+    }
+    // With a PNR the held confirmation still goes out when blocked.
+    const withPnr = mockClient({ pnr: "ABC123" });
+    await enqueueHeldNotifications(withPnr.client, "o-1", NOW, {
+      paymentBlocked: true,
     });
     expect(withPnr.kinds).toEqual(["PROVIDER_PAID_HELD"]);
   });
@@ -201,7 +234,7 @@ describe("enqueueDueReminders provider-paid-not-held backfill (#171)", () => {
     const backfillSql = sql.find((s) => s.includes("':PROVIDER_PAID_NOT_HELD'")) ?? "";
     expect(backfillSql).toContain("'PAID', 'SUCCESS', 'COMPLETED'");
     expect(backfillSql).toContain("status = 'AWAITING_PAYMENT'");
-    expect(backfillSql).toContain("pnr IS NULL OR pnr = ''");
+    expect(backfillSql).toContain("pnr IS NULL OR btrim(pnr) = ''");
     expect(backfillSql).toContain("price_mismatch_at IS NULL");
     expect(backfillSql).toContain("schedule_changed_at IS NULL");
     expect(backfillSql).toContain("LIMIT 20");

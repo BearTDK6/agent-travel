@@ -136,6 +136,14 @@ describe("PROVIDER_PAID_HELD template + send guard (#171)", () => {
       .toMatch(/no longer recorded as paid/);
     expect(skipReason("PROVIDER_PAID_HELD", "EXPIRED", null, NOW, null, null, undefined, "PAID"))
       .toMatch(/EXPIRED/);
+    // HELD without a PNR: not-held notice owns it, never claim a hold.
+    const guard = (pnr: string | null) => skipReason(
+      "PROVIDER_PAID_HELD", "HELD", null, NOW, null, null, undefined,
+      "PAID", null, null, null, pnr,
+    );
+    expect(guard("ABC123")).toBeNull();
+    expect(guard(null)).toMatch(/PROVIDER_PAID_NOT_HELD owns/);
+    expect(guard("   ")).toMatch(/PROVIDER_PAID_NOT_HELD owns/);
   });
 
   it("pay-now notices are suppressed once the provider has the money", () => {
@@ -265,6 +273,7 @@ describe("enqueueDueReminders sweep (#171)", () => {
     expect(reminderSql).toContain("'PAID', 'SUCCESS', 'COMPLETED'");
     const backfillSql = sql.find((s) => s.includes("':PROVIDER_PAID_HELD'")) ?? "";
     expect(backfillSql).toContain("status = 'HELD'");
+    expect(backfillSql).toContain("btrim(pnr) <> ''");
     expect(backfillSql).toContain("':PROVIDER_PAID_HELD'");
     expect(backfillSql).toContain("LIMIT 20");
   });

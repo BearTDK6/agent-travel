@@ -724,19 +724,29 @@ export async function enqueueHeldNotifications(
   const { rows } = await client.query<{
     provider_payment_status: string | null;
     pnr: string | null;
+    price_mismatch_at: string | Date | null;
+    schedule_changed_at: string | Date | null;
   }>(
-    "SELECT provider_payment_status, pnr FROM orders WHERE id = $1",
+    `SELECT provider_payment_status, pnr, price_mismatch_at,
+            schedule_changed_at FROM orders WHERE id = $1`,
     [orderId],
   );
   if (rows.length === 0) return;
   if (isProviderPaidStatus(rows[0].provider_payment_status)) {
     // #171: HELD without a PNR is not a confirmed hold — the
     // PROVIDER_PAID_HELD wording ("đã giữ chỗ") would claim one.
-    await enqueueNotification(
-      client, orderId,
-      rows[0].pnr ? "PROVIDER_PAID_HELD" : "PROVIDER_PAID_NOT_HELD",
-      now,
-    );
+    if (rows[0].pnr?.trim()) {
+      await enqueueNotification(client, orderId, "PROVIDER_PAID_HELD", now);
+    } else if (
+      !opts.paymentBlocked &&
+      !rows[0].price_mismatch_at &&
+      !rows[0].schedule_changed_at
+    ) {
+      // Blocked-payment orders keep their own provider-paid variants;
+      // queueing here would only burn the dedupe key on a row the
+      // send guard skips.
+      await enqueueNotification(client, orderId, "PROVIDER_PAID_NOT_HELD", now);
+    }
     return;
   }
   if (opts.paymentBlocked || opts.statusChanged === false) return;
@@ -905,6 +915,7 @@ export async function enqueueDueReminders(db: Db, now: Date = new Date()): Promi
     const { rows: paidRows } = await client.query<{ id: string }>(
       `SELECT id FROM orders
        WHERE status = 'HELD' AND ${providerPaidSql}
+         AND pnr IS NOT NULL AND btrim(pnr) <> ''
          AND NOT EXISTS (
            SELECT 1 FROM notification_outbox n
            WHERE n.dedupe_key = 'order:' || orders.id::text || ':PROVIDER_PAID_HELD'
@@ -924,7 +935,7 @@ export async function enqueueDueReminders(db: Db, now: Date = new Date()): Promi
        WHERE ${providerPaidSql}
          AND price_mismatch_at IS NULL AND schedule_changed_at IS NULL
          AND (status = 'AWAITING_PAYMENT'
-              OR (status = 'HELD' AND (pnr IS NULL OR pnr = '')))
+              OR (status = 'HELD' AND (pnr IS NULL OR btrim(pnr) = '')))
          AND NOT EXISTS (
            SELECT 1 FROM notification_outbox n
            WHERE n.dedupe_key = 'order:' || orders.id::text || ':PROVIDER_PAID_NOT_HELD'
@@ -1079,7 +1090,7 @@ export function skipReason(
   /** #171 (PROVIDER_PAID_NOT_HELD): the order's current PNR — once a
    *  confirmed hold exists, PROVIDER_PAID_HELD owns the confirmation
    *  and this "hold not confirmed yet" notice must not go out. */
-  providerPnr: string | null = null,
+  providerPnr: string | null | undefined = undefined,
 ): string | null {
   switch (kind) {
     case "AWAITING_PAYMENT_QR":
@@ -1113,7 +1124,7 @@ export function skipReason(
       }
       if (scheduleChangedAt) return "schedule changed, payment stopped";
       if (priceMismatchAt) return "price mismatch after hold, payment stopped";
-      if (orderStatus === "HELD" && providerPnr) {
+      if (orderStatus === "HELD" && providerPnr?.trim()) {
         return "hold confirmed with PNR, PROVIDER_PAID_HELD owns it";
       }
       return orderStatus === "AWAITING_PAYMENT" || orderStatus === "HELD"
@@ -1121,9 +1132,17 @@ export function skipReason(
         : `order is ${orderStatus}, not awaiting payment or held without PNR`;
     case "PROVIDER_PAID_HELD":
       if (orderStatus !== "HELD") return `order is ${orderStatus}, not HELD`;
-      return isProviderPaidStatus(providerPaymentStatus)
-        ? null
-        : "provider payment no longer recorded as paid";
+      if (!isProviderPaidStatus(providerPaymentStatus)) {
+        return "provider payment no longer recorded as paid";
+      }
+      // Rows queued before the PNR gate shipped must not claim a
+      // confirmed hold that does not exist; PROVIDER_PAID_NOT_HELD
+      // owns HELD-without-PNR. (Production always passes o.pnr;
+      // undefined only from legacy direct calls.)
+      if (providerPnr !== undefined && !providerPnr?.trim()) {
+        return "hold not confirmed with PNR, PROVIDER_PAID_NOT_HELD owns it";
+      }
+      return null;
     case "ORDER_HELD":
       // #171: QR paid after this row was queued — PROVIDER_PAID_HELD
       // confirms receipt instead; never invite a second payment.
