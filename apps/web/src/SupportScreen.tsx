@@ -332,7 +332,7 @@ export default function SupportScreen(p: { onExit: () => void }) {
       {error && <p className="alert error" role="alert">{error}</p>}
 
       <div className="support-grid">
-        <div className="card">
+        <div className="card support-list-card">
           <h3>Danh sách ca{cases ? ` (${cases.length})` : ""}</h3>
           {cases === null && <p className="muted">Đang tải danh sách ca…</p>}
           {cases !== null && cases.length === 0 && (
@@ -403,7 +403,7 @@ export default function SupportScreen(p: { onExit: () => void }) {
           </ul>
         </div>
 
-        <div className="card">
+        <div className="card support-detail-card">
           {!detail && (
             <>
               <h3>Chi tiết ca</h3>
