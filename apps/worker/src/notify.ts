@@ -87,6 +87,10 @@ export type NotificationKind =
    *  HELD with a PNR — confirm receipt, never invite a second payment
    *  (ORDER_HELD / HOLD_EXPIRY_REMINDER wording would). */
   | "PROVIDER_PAID_HELD"
+  /** #171: Airdata draft awaiting QR payment — no PNR/hold yet. The
+   *  notice only points back to the OTP order lookup where the QR
+   *  lives; the QR/bank details themselves never enter the email. */
+  | "AWAITING_PAYMENT_QR"
   /** OTA-057: ticket issued — itinerary link email, queued by the
    *  API in the TICKETED transaction, one row per ticket version. */
   | "TICKET_ISSUED";
@@ -393,6 +397,21 @@ export function renderNotification(
           sign,
         ].join("\n"),
       };
+    case "AWAITING_PAYMENT_QR":
+      return {
+        subject: `[${brand.brandName}] Đơn ${payload.maskedOrderCode} đang chờ thanh toán QR`,
+        body: [
+          `Đơn ${payload.maskedOrderCode}${route}${depart} đang chờ thanh toán qua mã QR của hãng/agency. Đơn chưa được giữ chỗ và chưa có mã đặt chỗ cho tới khi hãng xác nhận thanh toán.`,
+          "Tra cứu đơn và xác thực OTP để xem mã QR trên trang đơn. Chỉ quét mã QR hiển thị tại đó, kiểm tra đúng số tiền và nội dung chuyển khoản trước khi chuyển — không chuyển khoản theo thông tin từ nguồn khác.",
+          `Tổng tiền của đơn: ${formatVnd(payload.totalPriceVnd)}. Số tiền trên mã QR có thể khác tổng tiền của đơn — chuyển đúng số tiền hiển thị trên mã QR, không tự cộng thêm.`,
+          ...(payload.holdUntil
+            ? [`Hạn thanh toán theo hãng: ${formatWhen(payload.holdUntil)}.`]
+            : []),
+          "Nếu bạn đã quét mã QR / đã thanh toán rồi, vui lòng KHÔNG thanh toán lại — hệ thống sẽ kiểm tra lại với hãng và xác nhận khi hãng ghi nhận.",
+          support,
+          sign,
+        ].join("\n"),
+      };
     case "PROVIDER_PAID_HELD":
       return {
         subject: `[${brand.brandName}] Đã ghi nhận thanh toán và giữ chỗ đơn ${payload.maskedOrderCode}`,
@@ -660,6 +679,54 @@ export async function enqueueHeldNotifications(
 }
 
 /**
+ * #171: queue the "awaiting QR payment" notice for an order that is
+ * (now) AWAITING_PAYMENT, in the same transaction as the state
+ * change. Without it a customer who closes the page has no trace
+ * back to the OTP lookup where the QR lives. The stored row decides:
+ *  - provider already paid (PAID-like): never invite another QR
+ *    payment — the paid confirmation / support flow owns it;
+ *  - payment blocked (price mismatch / schedule change, stored flag
+ *    or the caller's fresh delta): those notices say do-not-pay, so
+ *    this pay-via-QR notice must not be queued alongside;
+ *  - otherwise queue once — dedupe_key makes dispatch/reconcile/
+ *    retrieve re-applies harmless, so callers need not gate on the
+ *    status actually changing (an order that entered
+ *    AWAITING_PAYMENT before this kind shipped still gets its one
+ *    notice on the next sync or the sweep backfill below).
+ */
+export async function enqueueAwaitingPaymentNotification(
+  client: DbClient,
+  orderId: string,
+  now: Date,
+  opts: { paymentBlocked?: boolean } = {},
+): Promise<void> {
+  if (opts.paymentBlocked) return;
+  const { rows } = await client.query<{
+    status: string;
+    provider_payment_status: string | null;
+    price_mismatch_at: string | Date | null;
+    schedule_changed_at: string | Date | null;
+  }>(
+    `SELECT status, provider_payment_status, price_mismatch_at,
+            schedule_changed_at
+     FROM orders WHERE id = $1`,
+    [orderId],
+  );
+  if (rows.length === 0) return;
+  const row = rows[0];
+  if (row.status !== "AWAITING_PAYMENT") return;
+  if (isProviderPaidStatus(row.provider_payment_status)) return;
+  if (row.price_mismatch_at || row.schedule_changed_at) return;
+  await enqueueNotification(client, orderId, "AWAITING_PAYMENT_QR", now);
+}
+
+/** #171: the awaiting-QR backfill only reaches orders created inside
+ *  this window (mirrors the auto-retrieve bound in hold.ts) — an old
+ *  draft's QR may long be dead, and inviting payment on it would be
+ *  worse than silence; those belong to the support queue. */
+export const AWAITING_PAYMENT_QR_BACKFILL_MAX_AGE_MS = 48 * 60 * 60 * 1000;
+
+/**
  * Queue the expiry reminder for HELD orders that entered the reminder
  * window without one (e.g. held before OTA-041 shipped). Dedupe makes
  * repeated sweeps harmless. Runs in its own transaction.
@@ -673,6 +740,12 @@ export async function enqueueHeldNotifications(
  * paid status landed without a retrieve sync): the customer still
  * gets the "payment recorded, do not pay again" confirmation, and
  * the dedupe_key / NOT EXISTS pair keeps re-sweeps from re-sending.
+ * The same sweep backfills AWAITING_PAYMENT_QR for recent
+ * AWAITING_PAYMENT orders with no such row (entered the state before
+ * that kind shipped, or an enqueue was missed): provider-paid and
+ * payment-blocked (price mismatch / schedule change) orders are
+ * excluded in SQL before the LIMIT, and only orders created inside
+ * AWAITING_PAYMENT_QR_BACKFILL_MAX_AGE_MS are reached.
  */
 export async function enqueueDueReminders(db: Db, now: Date = new Date()): Promise<number> {
   const client = await db.connect();
@@ -705,6 +778,22 @@ export async function enqueueDueReminders(db: Db, now: Date = new Date()): Promi
     );
     for (const r of paidRows) {
       if (await enqueueNotification(client, r.id, "PROVIDER_PAID_HELD", now)) queued += 1;
+    }
+    const { rows: awaitingRows } = await client.query<{ id: string }>(
+      `SELECT id FROM orders
+       WHERE status = 'AWAITING_PAYMENT'
+         AND NOT (${providerPaidSql})
+         AND price_mismatch_at IS NULL AND schedule_changed_at IS NULL
+         AND created_at >= $1::timestamptz
+         AND NOT EXISTS (
+           SELECT 1 FROM notification_outbox n
+           WHERE n.dedupe_key = 'order:' || orders.id::text || ':AWAITING_PAYMENT_QR'
+         )
+       ORDER BY created_at ASC LIMIT 20`,
+      [new Date(now.getTime() - AWAITING_PAYMENT_QR_BACKFILL_MAX_AGE_MS)],
+    );
+    for (const r of awaitingRows) {
+      if (await enqueueNotification(client, r.id, "AWAITING_PAYMENT_QR", now)) queued += 1;
     }
     await client.query("COMMIT");
     return queued;
@@ -796,6 +885,21 @@ export function skipReason(
   providerPaymentStatus: string | null = null,
 ): string | null {
   switch (kind) {
+    case "AWAITING_PAYMENT_QR":
+      // #171: QR paid after queueing — never invite another payment;
+      // the paid confirmation / support flow owns the order now.
+      if (isProviderPaidStatus(providerPaymentStatus)) {
+        return "provider already paid, do not invite payment again";
+      }
+      if (scheduleChangedAt) return "schedule changed, payment stopped";
+      if (priceMismatchAt) return "price mismatch after hold, payment stopped";
+      if (orderStatus !== "AWAITING_PAYMENT") {
+        return `order is ${orderStatus}, not AWAITING_PAYMENT`;
+      }
+      if (holdUntil && holdUntil.getTime() <= now.getTime()) {
+        return "provider payment deadline passed";
+      }
+      return null;
     case "PROVIDER_PAID_HELD":
       if (orderStatus !== "HELD") return `order is ${orderStatus}, not HELD`;
       return isProviderPaidStatus(providerPaymentStatus)

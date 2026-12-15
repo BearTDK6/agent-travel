@@ -212,7 +212,7 @@ describe("paid variants of unpaid-wording templates (#171)", () => {
 
 describe("enqueueDueReminders sweep (#171)", () => {
   /** Mock Db: reminder candidates + paid-backfill candidates by SQL. */
-  function mockDb(reminderIds: string[], paidIds: string[]) {
+  function mockDb(reminderIds: string[], paidIds: string[], awaitingIds: string[] = []) {
     const kinds: string[] = [];
     const sql: string[] = [];
     const client = {
@@ -220,6 +220,9 @@ describe("enqueueDueReminders sweep (#171)", () => {
         sql.push(text);
         if (text.includes("hold_until >")) {
           return { rows: reminderIds.map((id) => ({ id })), rowCount: reminderIds.length };
+        }
+        if (text.includes("':AWAITING_PAYMENT_QR'")) {
+          return { rows: awaitingIds.map((id) => ({ id })), rowCount: awaitingIds.length };
         }
         if (text.includes("NOT EXISTS")) {
           return { rows: paidIds.map((id) => ({ id })), rowCount: paidIds.length };
@@ -257,7 +260,7 @@ describe("enqueueDueReminders sweep (#171)", () => {
     const reminderSql = sql.find((s) => s.includes("hold_until >")) ?? "";
     expect(reminderSql).toContain("NOT (upper(trim(COALESCE(provider_payment_status, '')))");
     expect(reminderSql).toContain("'PAID', 'SUCCESS', 'COMPLETED'");
-    const backfillSql = sql.find((s) => s.includes("NOT EXISTS")) ?? "";
+    const backfillSql = sql.find((s) => s.includes("':PROVIDER_PAID_HELD'")) ?? "";
     expect(backfillSql).toContain("status = 'HELD'");
     expect(backfillSql).toContain("':PROVIDER_PAID_HELD'");
     expect(backfillSql).toContain("LIMIT 20");

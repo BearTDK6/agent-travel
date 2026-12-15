@@ -51,7 +51,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { aggregateLegStatus, paymentBlockedFor, type ProviderLeg } from "./legs.js";
 import {
-  decryptField, enqueueHeldNotifications, enqueueNotification,
+  decryptField, enqueueAwaitingPaymentNotification,
+  enqueueHeldNotifications, enqueueNotification,
 } from "./notify.js";
 import {
   AirdataDevBookProvider, type AirdataBookInput,
@@ -1377,6 +1378,12 @@ async function applyAwaitingPayment(
       scenario: input.scenario, priceDeltaVnd: input.priceDeltaVnd as number,
     });
   }
+  // #171: tell the customer the QR is waiting (dispatch + reconcile
+  // both land here) — dedupe keeps re-applies to one notice, and a
+  // price mismatch / provider-paid order is never invited to pay.
+  await enqueueAwaitingPaymentNotification(client, input.orderId, input.now, {
+    paymentBlocked: isPriceMismatch(input.priceDeltaVnd),
+  });
 }
 
 /**
@@ -2179,6 +2186,14 @@ async function processRetrieve(client: DbClient, now: Date, provider: HoldProvid
         priceDeltaVnd: providerState.priceDeltaVnd as number,
       });
     }
+    // #171: same awaiting-QR notice as the dispatch/reconcile path —
+    // queued even when the status did not change (dedupe owns
+    // re-sends), never when provider-paid or payment-blocked.
+    await enqueueAwaitingPaymentNotification(client, order.id, now, {
+      paymentBlocked:
+        isPriceMismatch(providerState.priceDeltaVnd) ||
+        isPriceMismatch(storedPriceDeltaVnd),
+    });
     await done(
       "APPLIED",
       sourceVersion,
