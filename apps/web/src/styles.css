@@ -1595,3 +1595,48 @@ input[type="date"]::-webkit-datetime-edit { text-align: left; }
     transform: none;
   }
 }
+
+/* #170 slice 28: bottom nav mobile app-like. Slice 2 đã có thanh 3
+   mục nhưng active chỉ đổi màu chữ, icon/nhãn còn nhỏ, nền đặc.
+   Chỉ CSS <=640px (đúng breakpoint slice 2); markup, handler,
+   aria-current, ẩn ở checkout/modal và desktop >640px giữ nguyên.
+   Màu active theo var(--primary) từ SystemConfig. */
+@media (max-width: 640px) {
+  .app { padding-bottom: calc(76px + env(safe-area-inset-bottom)); }
+  .bottom-nav {
+    gap: 6px;
+    border-radius: 18px 18px 0 0;
+    background: rgb(255 255 255 / 92%);
+    -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px);
+    padding: 6px max(10px, env(safe-area-inset-left))
+      calc(6px + env(safe-area-inset-bottom))
+      max(10px, env(safe-area-inset-right));
+    box-shadow: 0 -8px 24px rgb(26 36 33 / 12%);
+  }
+  .bottom-nav button {
+    min-height: 56px; gap: 3px; padding: 6px 4px;
+    border-radius: 16px; font-size: 13px; line-height: 1.2;
+    transition: transform .12s ease, color .12s ease,
+      background .12s ease;
+  }
+  .bottom-nav button span { max-width: 100%; white-space: nowrap; }
+  .bottom-nav svg { width: 24px; height: 24px; }
+  .bottom-nav button.active {
+    background: var(--bg); font-weight: 800;
+  }
+  .bottom-nav button.active svg { stroke-width: 2.4; }
+  .bottom-nav button:focus-visible {
+    outline: 3px solid var(--primary); outline-offset: -3px;
+  }
+}
+@supports (color: color-mix(in srgb, black 12%, white)) {
+  @media (max-width: 640px) {
+    .bottom-nav button.active {
+      background: color-mix(in srgb, var(--primary) 12%, var(--surface));
+    }
+  }
+}
+@media (max-width: 640px) and (prefers-reduced-motion: reduce) {
+  .bottom-nav button { transition: none; }
+  .bottom-nav button:active { transform: none; }
+}
