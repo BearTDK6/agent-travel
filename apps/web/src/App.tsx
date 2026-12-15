@@ -574,6 +574,12 @@ function AirportPicker(props: { label: string; value: Airport; onChange: (a: Air
   const inputId = `airport-${uid}`;
   const listId = `airport-list-${uid}`;
   const timer = useRef<number | undefined>(undefined);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const sheetSearchRef = useRef<HTMLInputElement>(null);
+  // #170 slice 7: returning focus to the field after the mobile sheet
+  // closes must not reopen it via onFocus.
+  const suppressFocusOpen = useRef(false);
 
   function load(text: string) {
     void api.airports(text).then((list) => { if (list.length) setOptions(list); }).catch(() => {
@@ -587,54 +593,121 @@ function AirportPicker(props: { label: string; value: Airport; onChange: (a: Air
     window.clearTimeout(timer.current);
     timer.current = window.setTimeout(() => load(text), 250);
   }
+  function close(returnFocus: boolean) {
+    setOpen(false); setActiveIdx(-1);
+    if (returnFocus) {
+      suppressFocusOpen.current = true;
+      inputRef.current?.focus({ preventScroll: true });
+    }
+  }
+  function pick(a: Airport) {
+    props.onChange(a);
+    close(document.activeElement === sheetSearchRef.current);
+  }
+  // #170 slice 7: on mobile the open list is a bottom-sheet — lock the
+  // background scroll and move focus to the sheet search field so typing
+  // keeps filtering while the sheet covers the page field. Desktop keeps
+  // the plain dropdown and focus stays in the field.
+  useEffect(() => {
+    if (!open || !window.matchMedia("(max-width: 767px)").matches) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    sheetSearchRef.current?.focus({ preventScroll: true });
+    return () => { document.body.style.overflow = prevOverflow; };
+  }, [open ]);
+  function onKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      if (!open) { setOpen(true); load(query); return; }
+      if (options.length === 0) return;
+      const delta = e.key === "ArrowDown" ? 1 : -1;
+      setActiveIdx((i) => (i + delta + options.length) % options.length);
+    } else if (e.key === "Enter" && open && activeIdx >= 0 && options[activeIdx]) {
+      e.preventDefault();
+      pick(options[activeIdx]);
+    } else if (e.key === "Escape" && open) {
+      e.preventDefault(); close(true);
+    }
+  }
+  function onBlurWithin(e: React.FocusEvent) {
+    // Focus moving inside the picker (field <-> sheet search/backdrop/
+    // close) keeps it open; leaving the picker closes after a beat so a
+    // tap on an option still registers.
+    if (e.relatedTarget instanceof Node && rootRef.current?.contains(e.relatedTarget)) return;
+    window.setTimeout(() => {
+      if (!rootRef.current?.contains(document.activeElement)) close(false);
+    }, 150);
+  }
 
   return (
-    <div className="field airport">
+    <div className="field airport" ref={rootRef}>
       <label htmlFor={inputId}>{props.label}</label>
       <input
-        id={inputId}
+        id={inputId} ref={inputRef}
         role="combobox" aria-expanded={open && options.length > 0}
         aria-controls={listId} aria-autocomplete="list"
         aria-activedescendant={open && activeIdx >= 0 && options[activeIdx]
           ? `${listId}-${options[activeIdx].code}` : undefined}
         value={open ? query : `${props.value.city} (${props.value.code})`}
         placeholder="Nhập thành phố hoặc mã sân bay"
-        onFocus={() => { setQuery(""); setOpen(true); setActiveIdx(-1); load(""); }}
-        onBlur={() => window.setTimeout(() => { setOpen(false); setActiveIdx(-1); }, 150)}
-        onChange={(e) => onInput(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-            e.preventDefault();
-            if (!open) { setOpen(true); load(query); return; }
-            if (options.length === 0) return;
-            const delta = e.key === "ArrowDown" ? 1 : -1;
-            setActiveIdx((i) => (i + delta + options.length) % options.length);
-          } else if (e.key === "Enter" && open && activeIdx >= 0 && options[activeIdx]) {
-            e.preventDefault();
-            props.onChange(options[activeIdx]); setOpen(false); setActiveIdx(-1);
-          } else if (e.key === "Escape" && open) {
-            e.preventDefault(); setOpen(false); setActiveIdx(-1);
-          }
+        onFocus={() => {
+          if (suppressFocusOpen.current) { suppressFocusOpen.current = false; return; }
+          setQuery(""); setOpen(true); setActiveIdx(-1); load("");
         }}
+        onBlur={onBlurWithin}
+        onClick={() => {
+          // #170 slice 7: after Esc/backdrop/close the field keeps focus,
+          // so a tap fires no focus event — reopen on click instead.
+          if (!open) { setQuery(""); setOpen(true); setActiveIdx(-1); load(""); }
+        }}
+        onChange={(e) => onInput(e.target.value)}
+        onKeyDown={onKeyDown}
         autoComplete="off"
       />
       <small className="muted">{props.value.name} · {props.value.code}</small>
-      {open && options.length > 0 && (
-        <ul className="dropdown" role="listbox" id={listId} aria-label={props.label}>
-          {options.map((a, i) => (
-            <li key={a.code} role="option" id={`${listId}-${a.code}`}
-              aria-selected={i === activeIdx}>
-              <button type="button" tabIndex={-1}
-                className={i === activeIdx ? "dropdown-active" : undefined}
-                onMouseDown={(e) => e.preventDefault()}
-                onMouseEnter={() => setActiveIdx(i)}
-                onClick={() => { props.onChange(a); setOpen(false); setActiveIdx(-1); }}>
-                <strong>{a.city}</strong> <span className="code">{a.code}</span>
-                <small>{a.name}</small>
-              </button>
-            </li>
-          ))}
-        </ul>
+      {open && (
+        <>
+          <button type="button" className="airport-backdrop" tabIndex={-1}
+            aria-label={`Đóng chọn ${props.label.toLowerCase()}`}
+            onClick={() => close(true)} />
+          <div className="airport-sheet">
+            <div className="airport-sheet-head">
+              <strong>{props.label}</strong>
+              <button type="button" className="airport-sheet-close"
+                aria-label={`Đóng chọn ${props.label.toLowerCase()}`}
+                onClick={() => close(true)}>✕</button>
+            </div>
+            <input
+              className="airport-sheet-search" ref={sheetSearchRef}
+              type="search" value={query}
+              aria-label={`Tìm sân bay cho ${props.label.toLowerCase()}`}
+              placeholder="Nhập thành phố hoặc mã sân bay"
+              onChange={(e) => onInput(e.target.value)}
+              onKeyDown={onKeyDown}
+              onBlur={onBlurWithin}
+              autoComplete="off"
+            />
+            {options.length > 0 ? (
+              <ul className="dropdown" role="listbox" id={listId} aria-label={props.label}>
+                {options.map((a, i) => (
+                  <li key={a.code} role="option" id={`${listId}-${a.code}`}
+                    aria-selected={i === activeIdx}>
+                    <button type="button" tabIndex={-1}
+                      className={i === activeIdx ? "dropdown-active" : undefined}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onMouseEnter={() => setActiveIdx(i)}
+                      onClick={() => pick(a)}>
+                      <strong>{a.city}</strong> <span className="code">{a.code}</span>
+                      <small>{a.name}</small>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="muted airport-sheet-empty">Không tìm thấy sân bay phù hợp.</p>
+            )}
+          </div>
+        </>
       )}
     </div>
   );
