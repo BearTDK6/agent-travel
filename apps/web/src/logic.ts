@@ -638,6 +638,20 @@ export interface OrderTrackingView {
   missingConfirmation: string[];
 }
 
+/** #171: provider (Airdata QR) already took the money — HELD with
+ * a PNR and a PAID-like provider paymentStatus. */
+export function isProviderPaid(order: {
+  status: string; pnr?: string | null;
+  providerPaymentStatus?: string | null;
+}): boolean {
+  return order.status === "HELD" && Boolean(order.pnr) &&
+    /^(PAID|SUCCESS|COMPLETED)$/.test(
+      (order.providerPaymentStatus ?? "").trim().toUpperCase());
+}
+export const PROVIDER_PAID_NOT_TICKETED_NOTICE =
+  "Đã ghi nhận thanh toán — vui lòng không thanh toán lại và không " +
+  "đặt lại. Vé chưa được xuất; chứng từ sẽ gửi qua kênh liên hệ đã đăng ký.";
+
 export function orderTrackingView(order: {
   status: string;
   holdCode?: string | null;
@@ -648,6 +662,8 @@ export function orderTrackingView(order: {
   scheduleChanged?: boolean;
   /** OTA-044: post-hold price mismatch — payment stopped, support owns it. */
   priceMismatch?: boolean;
+  /** #171: provider paymentStatus (Airdata QR). */
+  providerPaymentStatus?: string | null;
 }): OrderTrackingView {
   const base = { showPayment: false, shouldPoll: false, doNotRebook: false, missingConfirmation: [] as string[] };
   switch (order.status) {
@@ -670,6 +686,11 @@ export function orderTrackingView(order: {
       if (typeof order.bookedTotalPriceVnd !== "number") missing.push("tổng tiền hãng xác nhận");
       if (missing.length > 0) {
         return { ...base, category: "partial", shouldPoll: true, doNotRebook: true, missingConfirmation: missing };
+      }
+      // #171: provider already paid via QR — no second payment UI,
+      // keep polling for ticketing, never re-book.
+      if (isProviderPaid(order)) {
+        return { ...base, category: "held", shouldPoll: true, doNotRebook: true };
       }
       return { ...base, category: "held", showPayment: true };
     }
@@ -1198,6 +1219,7 @@ export function orderStatusGuidance(order: {
   paymentBlocked?: boolean;
   scheduleChanged?: boolean;
   priceMismatch?: boolean;
+  providerPaymentStatus?: string | null;
   nextStep?: string | null;
   /** OTA-046 lookup view has no holdCode field; the caller states
    *  whether provider confirmation is complete (PNR + booked total)
@@ -1247,6 +1269,16 @@ export function orderStatusGuidance(order: {
     },
   };
   const base = fallback[tracking.category];
+  // #171: provider-paid HELD outranks any stale "chưa thu tiền"
+  // nextStep — the customer must never be told to pay again.
+  if (tracking.category === "held" && isProviderPaid(order)) {
+    return {
+      label: "Đã ghi nhận thanh toán — đang chờ xuất vé",
+      nextStep: PROVIDER_PAID_NOT_TICKETED_NOTICE,
+      doNotRebook: true,
+      mayPay: false,
+    };
+  }
   const apiNextStep = order.nextStep?.trim();
   return {
     label: base.label,

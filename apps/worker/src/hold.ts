@@ -212,6 +212,8 @@ export interface ConfirmHoldResult {
   outcome: "held" | "rejected" | "unknown" | "partial" | "awaiting-payment";
   /** #162: provider draft booking code (awaiting-payment). */
   providerBookingCode?: string | null;
+  /** #171: provider paymentStatus (Airdata QR); fake omits it. */
+  providerPaymentStatus?: string | null;
   /** #162: provider hold deadline when actually held by Airdata. */
   holdUntil?: string | null;
   /** Provider booking reference (PNR). Only for held outcomes. */
@@ -498,6 +500,8 @@ export interface RetrieveBookingResult {
    *  with found=false (OTA-032: reference not conclusive yet). */
   status: "HELD" | "REJECTED" | "UNKNOWN" | "PARTIAL" | "AWAITING_PAYMENT";
   providerBookingCode?: string | null;
+  /** #171: provider paymentStatus (Airdata QR); fake omits it. */
+  providerPaymentStatus?: string | null;
   holdUntil?: string | null;
   /** Provider booking reference (PNR). Only for held outcomes. */
   pnr: string | null;
@@ -611,6 +615,8 @@ export interface ReferenceLookupResult {
    */
   outcome: "held" | "rejected" | "inconclusive" | "partial" | "awaiting-payment";
   providerBookingCode?: string | null;
+  /** #171: provider paymentStatus (Airdata QR); fake omits it. */
+  providerPaymentStatus?: string | null;
   /** #171: provider hold deadline (Airdata timeHold) when known. */
   holdUntil?: string | null;
   pnr: string | null;
@@ -802,6 +808,7 @@ export function airdataHoldProvider(
         outcome: held ? "held" : "awaiting-payment",
         pnr: result.pnr,
         providerBookingCode: result.bookingCode,
+        providerPaymentStatus: result.paymentStatus,
         holdUntil: result.holdUntil,
         confirmedTotalVnd: result.bookedTotalVnd,
         priceDeltaVnd: result.priceDeltaVnd,
@@ -844,6 +851,7 @@ export function airdataHoldProvider(
         outcome: held ? "held" : "awaiting-payment",
         pnr: result.pnr,
         providerBookingCode: result.bookingCode,
+        providerPaymentStatus: result.paymentStatus,
         holdUntil: result.holdUntil,
         confirmedTotalVnd: result.bookedTotalVnd,
         priceDeltaVnd: result.priceDeltaVnd,
@@ -893,6 +901,7 @@ export function airdataHoldProvider(
         status: held ? "HELD" : "AWAITING_PAYMENT",
         pnr: result.pnr,
         providerBookingCode: result.bookingCode,
+        providerPaymentStatus: result.paymentStatus,
         holdUntil: result.holdUntil,
         confirmedTotalVnd: result.bookedTotalVnd,
         priceDeltaVnd: result.priceDeltaVnd,
@@ -1201,6 +1210,20 @@ async function loadBookingInput(
   };
 }
 
+/** #171: record the provider paymentStatus in the same transaction
+ * as the state it came with. Undefined (fake) writes nothing; a
+ * known status overwrites (PENDING_PAYMENT -> PAID after QR). */
+async function recordProviderPaymentStatus(
+  client: DbClient, orderId: string,
+  status: string | null | undefined,
+): Promise<void> {
+  if (status === undefined) return;
+  await client.query(
+    "UPDATE orders SET provider_payment_status = $2 WHERE id = $1",
+    [orderId, status],
+  );
+}
+
 /** #162: Airdata draft order awaiting payment. No PNR, no hold code,
  *  no deadlines, payment lock released — the order is explicitly NOT
  *  held and NOT payable through our flow. Caller commits. */
@@ -1223,6 +1246,7 @@ async function applyAwaitingPayment(
     now: Date; orderId: string; commandId: string;
     scenario: string | null; legs: ProviderLeg[];
     providerBookingCode: string | null;
+    providerPaymentStatus?: string | null;
     bookedTotalVnd: number | null; priceDeltaVnd: number | null;
     pricing: OrderPricing;
   },
@@ -1231,6 +1255,8 @@ async function applyAwaitingPayment(
     input.now, input.providerBookingCode, input.bookedTotalVnd,
     input.priceDeltaVnd, input.orderId,
   ]);
+  await recordProviderPaymentStatus(
+    client, input.orderId, input.providerPaymentStatus);
   await client.query(
     "UPDATE hold_commands SET status = 'DONE', updated_at = $1::timestamptz WHERE id = $2",
     [input.now, input.commandId],
@@ -1795,6 +1821,8 @@ async function processRetrieve(client: DbClient, now: Date, provider: HoldProvid
       return { ...outcome, scenario: order.scenario };
     }
     await client.query(MARK_COMMAND_DONE_KEEP_VERSION_SQL, [order.command_id]);
+    await recordProviderPaymentStatus(
+      client, order.id, providerState.providerPaymentStatus);
     if (providerState.holdUntil === null) {
       await clearInventedDeadline(client, order.id, now);
     }
@@ -1939,6 +1967,8 @@ async function processRetrieve(client: DbClient, now: Date, provider: HoldProvid
       return { ...outcome, scenario: order.scenario };
     }
     await client.query(MARK_COMMAND_DONE_KEEP_VERSION_SQL, [order.command_id]);
+    await recordProviderPaymentStatus(
+      client, order.id, providerState.providerPaymentStatus);
     await upsertLegs(client, order.id, providerState.legs, legPricing, now);
     await client.query(INSERT_EVENT_SQL, [
       order.id,
@@ -2204,6 +2234,7 @@ export async function processOnce(
           now, orderId: cmd.order_id, commandId: cmd.id,
           scenario: cmd.scenario, legs: lookup.legs,
           providerBookingCode: lookup.providerBookingCode ?? null,
+          providerPaymentStatus: lookup.providerPaymentStatus,
           bookedTotalVnd: lookup.confirmedTotalVnd,
           priceDeltaVnd: lookup.priceDeltaVnd,
           pricing,
@@ -2253,6 +2284,8 @@ export async function processOnce(
         "UPDATE hold_commands SET status = 'DONE', updated_at = $1::timestamptz WHERE id = $2",
         [now, cmd.id],
       );
+      await recordProviderPaymentStatus(
+        client, cmd.order_id, lookup.providerPaymentStatus);
       if (lookup.holdUntil === null) {
         await clearInventedDeadline(client, cmd.order_id, now);
       }
@@ -2453,6 +2486,7 @@ export async function processOnce(
         now, orderId: cmd.order_id, commandId: cmd.id,
         scenario: cmd.scenario, legs: confirm.legs,
         providerBookingCode: confirm.providerBookingCode ?? null,
+        providerPaymentStatus: confirm.providerPaymentStatus,
         bookedTotalVnd: confirm.confirmedTotalVnd,
         priceDeltaVnd: confirm.priceDeltaVnd,
         pricing,
@@ -2503,6 +2537,8 @@ export async function processOnce(
         [cmd.order_id, confirm.providerBookingCode],
       );
     }
+    await recordProviderPaymentStatus(
+      client, cmd.order_id, confirm.providerPaymentStatus);
     if (confirm.holdUntil === null) {
       await clearInventedDeadline(client, cmd.order_id, now);
     }

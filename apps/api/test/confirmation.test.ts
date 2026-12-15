@@ -216,6 +216,19 @@ describe("OTA-059 confirmation summary (#60)", () => {
     expect(denied.status).toBe(404);
   });
 
+  it("#171 provider QR paid HELD (no gateway tx) reads payment-received", async () => {
+    const qr = await heldOrder(store, ctx, { pay: false });
+    qr.record.providerPaymentStatus = "PENDING_PAYMENT";
+    expect((await qr.getOrder()).confirmation.stage).toBe("awaiting-payment");
+    qr.record.providerPaymentStatus = "PAID";
+    const view = await qr.getOrder();
+    expect(view.providerPaymentStatus).toBe("PAID");
+    expect(view.confirmation.stage).toBe("payment-received");
+    expect(view.nextStep).toContain("không thanh toán lại");
+    expect(view.nextStep).not.toContain("chưa thu tiền");
+    expectNoLeaks(view.confirmation);
+  });
+
   it("ticketing in progress (UNKNOWN) is not ticketed, no documents", async () => {
     provider.scenario = "timeout-issued";
     const { order, tx, getOrder } = await heldOrder(store, ctx, { adults: 2 });

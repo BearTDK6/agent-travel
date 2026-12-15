@@ -93,6 +93,10 @@ ALTER TABLE orders ADD COLUMN IF NOT EXISTS price_snapshot JSONB;
 ALTER TABLE quotes ADD COLUMN IF NOT EXISTS provider_snapshot JSONB;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS provider_snapshot JSONB;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS provider_booking_code TEXT;
+-- #171: provider paymentStatus (Airdata QR flow) recorded by the
+-- worker; NULL for fake/legacy orders. PAID-like + HELD means the
+-- provider already took the money — never invite a second payment.
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS provider_payment_status TEXT;
 -- OTA-030: what the provider confirmed at book time (see
 -- docs/booking-reconciliation.md). NULL until the worker records a hold
 -- outcome: pnr is the provider booking reference, booked_total_price_vnd

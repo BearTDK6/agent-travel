@@ -65,7 +65,9 @@ describe("customer screens carry the notices, brand stays in config", () => {
   const app = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8");
 
   it("held + checkout notices are rendered, not just defined", () => {
-    expect(app).toContain("{HELD_NOT_PAID_NOT_TICKETED_NOTICE}");
+    expect(app).toContain("HELD_NOT_PAID_NOT_TICKETED_NOTICE}");
+    // #171: provider-paid HELD renders the paid notice instead.
+    expect(app).toContain("PROVIDER_PAID_NOT_TICKETED_NOTICE");
     expect(app).toContain("{CHECKOUT_HOLD_NOTICE}");
   });
 

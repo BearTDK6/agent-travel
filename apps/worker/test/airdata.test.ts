@@ -203,7 +203,7 @@ describe("AirdataDevBookProvider (#162)", () => {
       expectedFlightNumbers: ["855", "824"],
     });
     expect(result).toMatchObject({
-      found: true, kind: "held", pnr: "TESTPNR",
+      found: true, kind: "held", pnr: "TESTPNR", paymentStatus: "PAID",
       holdUntil: "2026-12-16T10:00:00.000Z",
       bookedTotalVnd: 1940362 + 50000, priceDeltaVnd: 0,
     });

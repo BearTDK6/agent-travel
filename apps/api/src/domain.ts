@@ -416,7 +416,7 @@ function stableStringify(value: unknown): string {
 
 export function orderPresentation(
   status: OrderStatus,
-  opts: { scheduleChanged?: boolean; priceMismatch?: boolean } = {},
+  opts: { scheduleChanged?: boolean; priceMismatch?: boolean; providerPaid?: boolean } = {},
 ): { nextStep: string; actions: string[] } {
   // OTA-044: a held order whose confirmed total differs from the
   // accepted total is NOT payable at either price — support resolves
@@ -441,6 +441,11 @@ export function orderPresentation(
     case "PENDING":
       return { nextStep: "Đang xử lý giữ chỗ — chưa thu tiền và chưa có vé. Vui lòng chờ trong giây lát và không đặt lại.", actions: ["WAIT"] };
     case "HELD":
+      // #171: Airdata QR — provider already took the money and gave
+      // a PNR; never invite a second payment while ticketing runs.
+      if (opts.providerPaid) {
+        return { nextStep: "Đã ghi nhận thanh toán và giữ chỗ thành công — vui lòng không thanh toán lại và không đặt lại. Vé đang được xử lý xuất; chứng từ sẽ gửi qua kênh liên hệ đã đăng ký.", actions: [] };
+      }
       return { nextStep: "Đã giữ chỗ thành công — chưa thu tiền và chưa có vé. Vui lòng thanh toán trước hạn giữ chỗ để hãng xuất vé.", actions: [] };
     case "UNKNOWN":
       return { nextStep: "Đang xác minh trạng thái giữ chỗ với hãng — chưa rõ đã giữ được chỗ hay chưa, chưa thu tiền và chưa có vé. Vui lòng không đặt lại và chưa thanh toán.", actions: ["WAIT"] };

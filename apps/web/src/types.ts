@@ -114,7 +114,7 @@ export interface Order {
   totalPriceVnd?: number; serviceFeeVnd?: number;
   holdCode?: string | null; holdUntil?: string | null; payBy?: string | null;
   // OTA-030: provider confirmation (null until the worker books).
-  pnr?: string | null; providerBookingCode?: string | null; bookedTotalPriceVnd?: number | null; priceDeltaVnd?: number | null;
+  pnr?: string | null; providerBookingCode?: string | null; providerPaymentStatus?: string | null; bookedTotalPriceVnd?: number | null; priceDeltaVnd?: number | null;
   // OTA-031: versioned sync state (0 / null = never synced from the provider).
   retrieveVersion?: number; lastRetrievedAt?: string | null;
   // OTA-032: payment-lock deadline + support hand-off.
@@ -187,6 +187,7 @@ export interface LookupOrderView {
   totalPriceVnd: number; serviceFeeVnd: number;
   bookedTotalPriceVnd: number | null;
   holdUntil: string | null; payBy: string | null; pnr: string | null;
+  providerPaymentStatus?: string | null;
   passengers: { type: PassengerType; firstName: string; lastName: string }[];
   contactMasked: string;
   offer: Offer; createdAt: string;

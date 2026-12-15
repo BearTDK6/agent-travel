@@ -50,6 +50,8 @@ export type AirdataBookOutcome =
   | {
       kind: "awaiting-payment" | "held";
       bookingCode: string;
+      /** #171: provider paymentStatus, normalized; null if absent. */
+      paymentStatus: string | null;
       pnr: string | null;
       holdUntil: string | null;
       /** Provider fare total + our service fee (order-total basis). */
@@ -63,6 +65,8 @@ export interface AirdataRetrieveResult {
   found: boolean;
   kind: "awaiting-payment" | "held" | "rejected" | "inconclusive";
   bookingCode: string | null;
+  /** #171: provider paymentStatus, normalized; null if absent. */
+  paymentStatus: string | null;
   pnr: string | null;
   holdUntil: string | null;
   bookedTotalVnd: number | null;
@@ -218,6 +222,12 @@ export function parseBookingResponse(body: unknown): ParsedBooking | null {
   };
 }
 
+/** #171: normalize provider paymentStatus for storage/display. */
+export function normalizePaymentStatus(v: string): string | null {
+  const s = v.trim().toUpperCase();
+  return s ? s.slice(0, 64) : null;
+}
+
 export class AirdataDevBookProvider {
   constructor(
     private config: AirdataConfig,
@@ -302,6 +312,7 @@ export class AirdataDevBookProvider {
     return {
       kind: held ? "held" : "awaiting-payment",
       bookingCode: parsed.bookingCode,
+      paymentStatus: normalizePaymentStatus(parsed.paymentStatus),
       pnr: parsed.pnr,
       holdUntil: parsed.holdUntil,
       ...this.totals(parsed, input),
@@ -317,7 +328,8 @@ export class AirdataDevBookProvider {
   ): Promise<AirdataRetrieveResult> {
     const sourceVersion = Date.now();
     const inconclusive = (reason: string): AirdataRetrieveResult => ({
-      found: false, kind: "inconclusive", bookingCode: null, pnr: null,
+      found: false, kind: "inconclusive", bookingCode: null,
+      paymentStatus: null, pnr: null,
       holdUntil: null, bookedTotalVnd: null, priceDeltaVnd: null,
       reason, sourceVersion,
     });
@@ -349,6 +361,7 @@ export class AirdataDevBookProvider {
     if (/cancel|reject|fail/i.test(`${parsed.status} ${parsed.paymentStatus}`)) {
       return {
         found: true, kind: "rejected", bookingCode: parsed.bookingCode,
+        paymentStatus: normalizePaymentStatus(parsed.paymentStatus),
         pnr: null, holdUntil: null, bookedTotalVnd: null,
         priceDeltaVnd: null, reason: "AIRDATA_BOOKING_CANCELLED",
         sourceVersion,
@@ -363,6 +376,7 @@ export class AirdataDevBookProvider {
       found: true,
       kind: held ? "held" : "awaiting-payment",
       bookingCode: parsed.bookingCode,
+      paymentStatus: normalizePaymentStatus(parsed.paymentStatus),
       pnr: parsed.pnr,
       holdUntil: parsed.holdUntil,
       ...this.totals(parsed, input),

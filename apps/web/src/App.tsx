@@ -74,7 +74,8 @@ import {
   formatCountdown, isCompleteLookupOtp, lookupErrorMessage, lookupResendCooldownSeconds,
   maskLookupContactInput, nextShownCount, normalizeLookupOtpInput, passengerReviewRows, secondsUntil,
   validateLookupRequest,
-  CHECKOUT_HOLD_NOTICE, HELD_NOT_PAID_NOT_TICKETED_NOTICE, serviceFeeNote,
+  CHECKOUT_HOLD_NOTICE, HELD_NOT_PAID_NOT_TICKETED_NOTICE,
+  PROVIDER_PAID_NOT_TICKETED_NOTICE, isProviderPaid, serviceFeeNote,
   confirmationDocumentRows, confirmationView,
   isFakeGatewayRedirect, orderPollDelayMs, orderStatusGuidance, orderTrackingView,
   parseHashRoute, parsePaymentReturnHint, passengerTypeList, paymentCountdownSeconds, paymentScreenState,
@@ -2534,12 +2535,18 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
       <div>
         {tracking.category === "held" && (
           <div className="status-banner success">
-            <h2>✓ Đã giữ chỗ thành công</h2>
+            <h2>{isProviderPaid(order)
+              ? "✓ Đã ghi nhận thanh toán — đang chờ xuất vé"
+              : "✓ Đã giữ chỗ thành công"}</h2>
             <p>Mã giữ chỗ: <strong className="hold-code">{order.holdCode ?? "—"}</strong></p>
             {order.pnr && (
               <p>Mã đặt chỗ (PNR): <strong className="hold-code">{order.pnr}</strong></p>
             )}
-            {(order.holdUntil || order.payBy) ? (
+            {isProviderPaid(order) ? (
+              <p>Thanh toán qua QR đã được hãng ghi nhận
+                {order.holdUntil ? <> · hạn giữ tới <strong>{formatDateTimeVi(order.holdUntil)}</strong></> : null}
+                . Vui lòng không thanh toán lại.</p>
+            ) : (order.holdUntil || order.payBy) ? (
               <p>Hạn giữ / thanh toán trước: <strong>{formatDateTimeVi((order.holdUntil ?? order.payBy) as string)}</strong>
                 {" "}— quá hạn này chỗ không còn được giữ.</p>
             ) : (
@@ -2549,7 +2556,9 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
                 {p.config.supportPhone ? ` · ${p.config.supportPhone}` : ""}
                 {p.config.supportEmail ? ` · ${p.config.supportEmail}` : ""} kèm mã đơn.</p>
             )}
-            <p><strong>{HELD_NOT_PAID_NOT_TICKETED_NOTICE}</strong></p>
+            <p><strong>{isProviderPaid(order)
+              ? PROVIDER_PAID_NOT_TICKETED_NOTICE
+              : HELD_NOT_PAID_NOT_TICKETED_NOTICE}</strong></p>
             {typeof order.bookedTotalPriceVnd === "number" && order.bookedTotalPriceVnd !== order.totalPriceVnd && (
               <p>Tổng tiền hãng xác nhận: <strong>{formatVnd(order.bookedTotalPriceVnd)}</strong>
                 {typeof order.priceDeltaVnd === "number" && order.priceDeltaVnd !== 0 && (
@@ -2557,7 +2566,9 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
                 )}
               </p>
             )}
-            <p>{order.nextStep ?? "Vui lòng thanh toán trước hạn giữ để xuất vé (bản demo không thu tiền thật)."}</p>
+            <p>{isProviderPaid(order)
+              ? "Vé đang được xử lý xuất — trạng thái sẽ tự cập nhật tại đây."
+              : order.nextStep ?? "Vui lòng thanh toán trước hạn giữ để xuất vé (bản demo không thu tiền thật)."}</p>
           </div>
         )}
                 {tracking.category === "ticketed" && (
@@ -2866,7 +2877,9 @@ function LookupScreen(p: { config: SystemConfig; onNewBooking: () => void }) {
             dùng để tra cứu lại hoặc cung cấp cho hỗ trợ.</p>
           <p><strong>Bước tiếp theo:</strong> {orderStatusGuidance({ ...order, confirmationComplete: Boolean(order.pnr && order.bookedTotalPriceVnd !== null) }).nextStep}</p>
           {order.status === "HELD" && (
-            <p><strong>{HELD_NOT_PAID_NOT_TICKETED_NOTICE}</strong></p>
+            <p><strong>{isProviderPaid(order)
+              ? PROVIDER_PAID_NOT_TICKETED_NOTICE
+              : HELD_NOT_PAID_NOT_TICKETED_NOTICE}</strong></p>
           )}
         </div>
         {(order.paymentBlocked || order.scheduleChanged || order.priceMismatch) && (

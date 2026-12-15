@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { orderStatusGuidance } from "../src/logic.js";
+import { isProviderPaid, orderStatusGuidance, orderTrackingView } from "../src/logic.js";
 
 /** OTA-048: every order state has a next step and never loses the
  *  order-code reference; keyboard/mobile affordances stay in the
@@ -58,6 +58,22 @@ describe("orderStatusGuidance (OTA-048)", () => {
       .toContain("không đặt lại");
     expect(orderStatusGuidance({ status: "UNKNOWN", nextStep: null }).nextStep.length)
       .toBeGreaterThan(20);
+  });
+
+  it("#171 provider-paid HELD: no second payment, guidance says so", () => {
+    const paid = { ...full, providerPaymentStatus: "PAID" };
+    expect(isProviderPaid(paid)).toBe(true);
+    expect(isProviderPaid({ ...full, providerPaymentStatus: "PENDING_PAYMENT" })).toBe(false);
+    expect(isProviderPaid({ ...paid, pnr: null })).toBe(false);
+    expect(orderTrackingView(paid)).toMatchObject({
+      category: "held", showPayment: false, shouldPoll: true, doNotRebook: true,
+    });
+    const g = orderStatusGuidance({
+      ...paid, nextStep: "Đã giữ chỗ — chưa thu tiền, thanh toán trước hạn.",
+    });
+    expect(g.mayPay).toBe(false);
+    expect(g.nextStep).toContain("không thanh toán lại");
+    expect(g.nextStep).not.toContain("chưa thu tiền");
   });
 
   it("lookup view (no holdCode) is held only when confirmationComplete", () => {

@@ -391,7 +391,7 @@ function orderView(o: OrderRecord, confirmation: OrderConfirmationSummary): Orde
   const scheduleChanged = orderScheduleChanged(o);
   const priceMismatch = orderPriceMismatch(o);
   const paymentBlocked = orderPaymentBlocked(o);
-  const { nextStep, actions } = orderPresentation(o.status, { scheduleChanged, priceMismatch });
+  const { nextStep, actions } = orderPresentation(o.status, { scheduleChanged, priceMismatch, providerPaid: providerPaid(o) });
   return {
     orderId: o.orderId,
     orderCode: o.orderCode,
@@ -406,6 +406,7 @@ function orderView(o: OrderRecord, confirmation: OrderConfirmationSummary): Orde
     // OTA-030: provider confirmation (null until the worker books).
     pnr: o.pnr,
     providerBookingCode: o.providerBookingCode ?? null,
+    providerPaymentStatus: o.providerPaymentStatus ?? null,
     bookedTotalPriceVnd: o.bookedTotalPriceVnd,
     priceDeltaVnd: o.priceDeltaVnd,
     // OTA-031: versioned sync state — 0 / null means never synced from
@@ -480,6 +481,13 @@ async function confirmationFor(
   return confirmationSummary(o, tx, state, Date.now());
 }
 
+/** #171: provider (Airdata QR) already took the money. */
+function providerPaid(o: OrderRecord): boolean {
+  return o.status === "HELD" && Boolean(o.pnr) &&
+    /^(PAID|SUCCESS|COMPLETED)$/.test(
+      (o.providerPaymentStatus ?? "").trim().toUpperCase());
+}
+
 function confirmationSummary(
   o: OrderRecord,
   tx: PaymentTransactionRecord | null,
@@ -505,7 +513,11 @@ function confirmationSummary(
     stage = "ticketed";
   } else if (ticketingStatus === "processing" || ticketingStatus === "unknown") {
     stage = "ticketing";
-  } else if (payment?.status === "PAID") {
+  } else if (payment?.status === "PAID" ||
+      // #171: Airdata QR — provider took the money and gave a PNR
+      // (HELD) with no gateway transaction of ours. Recorded
+      // provider paymentStatus is the fact; never read as unpaid.
+      providerPaid(o)) {
     stage = "payment-received";
   } else if (payment?.status === "LATE_PAID") {
     stage = "late-payment-support";
@@ -531,7 +543,7 @@ function lookupOrderView(
   const scheduleChanged = orderScheduleChanged(o);
   const priceMismatch = orderPriceMismatch(o);
   const paymentBlocked = orderPaymentBlocked(o);
-  const { nextStep } = orderPresentation(o.status, { scheduleChanged, priceMismatch });
+  const { nextStep } = orderPresentation(o.status, { scheduleChanged, priceMismatch, providerPaid: providerPaid(o) });
   return {
     orderCode: o.orderCode,
     status: o.status,
@@ -541,6 +553,7 @@ function lookupOrderView(
     holdUntil: o.holdUntil,
     payBy: paymentBlocked ? null : (o.payBy ?? o.holdUntil),
     pnr: o.pnr,
+    providerPaymentStatus: o.providerPaymentStatus ?? null,
     passengers: o.passengers.map((p) => ({
       type: p.type, firstName: p.firstName, lastName: p.lastName,
     })),

@@ -191,6 +191,8 @@ export interface OrderRecord {
   pnr: string | null;
   /** #162: Airdata draft booking code while AWAITING_PAYMENT. */
   providerBookingCode?: string | null;
+  /** #171: provider paymentStatus recorded by the worker. */
+  providerPaymentStatus?: string | null;
   /** #162: server-only provider book snapshot for the worker. */
   providerSnapshot?: unknown;
   bookedTotalPriceVnd: number | null;
@@ -1745,6 +1747,7 @@ export class InMemoryStore implements Store {
       offer: quote.offer,
       scenario: quote.scenario,
       providerBookingCode: null,
+      providerPaymentStatus: null,
       providerSnapshot: quote.providerSnapshot
         ? structuredClone(quote.providerSnapshot)
         : undefined,
@@ -3009,6 +3012,7 @@ export class PgStore implements Store {
       // for orders created before OTA-030 or not yet booked.
       pnr: (r.pnr as string | null) ?? null,
       providerBookingCode: (r.provider_booking_code as string | null) ?? null,
+      providerPaymentStatus: (r.provider_payment_status as string | null) ?? null,
       providerSnapshot: r.provider_snapshot ?? undefined,
       bookedTotalPriceVnd: r.booked_total_price_vnd === null || r.booked_total_price_vnd === undefined
         ? null

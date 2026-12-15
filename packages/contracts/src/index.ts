@@ -368,6 +368,8 @@ export interface Order {
    *  while the order is AWAITING_PAYMENT — NOT a PNR and NOT a hold
    *  code. Null in fake mode / before book. */
   providerBookingCode?: string | null;
+  /** #171: provider paymentStatus (Airdata QR), null for fake. */
+  providerPaymentStatus?: string | null;
   bookedTotalPriceVnd: number | null;
   priceDeltaVnd: number | null;
   passengers: OrderPassenger[];
@@ -719,6 +721,8 @@ export interface OrderLookupOrderView {
   holdUntil: string | null;
   payBy: string | null;
   pnr: string | null;
+  /** #171: provider paymentStatus (Airdata QR), null for fake. */
+  providerPaymentStatus?: string | null;
   passengers: { type: PassengerType; firstName: string; lastName: string }[];
   contactMasked: string;
   offer: FlightOffer;
