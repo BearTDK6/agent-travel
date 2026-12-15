@@ -1962,3 +1962,52 @@ input[type="date"]::-webkit-datetime-edit { text-align: left; }
 @media (max-width: 767px) and (prefers-reduced-motion: reduce) {
   .support-case { transition: none; }
 }
+
+/* #170 slice 36: chi tiết ca hỗ trợ mobile — timeline + ghi chú.
+   Slice 14 đã làm timeline dọc + thẻ ghi chú, slice 35 làm
+   badge/flags ở danh sách ca; nhưng chi tiết ca trên mobile vẫn
+   chữ nhỏ mặc định (timeline p 14px, small thời gian ~13px, ghi
+   chú p/small mặc định, h4 mặc định), nội dung dài dễ tràn. Nay
+   <=767px: tiêu đề mục rõ cấp bậc, timeline/ghi chú chữ 15-16px
+   đọc lâu không mệt, thời gian 14px tabular, thẻ ghi chú nền
+   var(--bg), nội dung dài xuống dòng không cắt. Chỉ CSS mobile;
+   markup, handler, nghiệp vụ hỗ trợ và desktop >=768px giữ
+   nguyên. Màu theo token/SystemConfig. */
+@media (max-width: 767px) {
+  .support-grid h3 {
+    font-size: 19px; line-height: 1.35; overflow-wrap: anywhere;
+  }
+  .support-grid h4 {
+    font-size: 17px; line-height: 1.4; margin: 20px 0 10px;
+    color: var(--primary);
+  }
+  .support-timeline li { padding-top: 10px; padding-bottom: 10px; }
+  .support-timeline strong {
+    font-size: 16px; line-height: 1.45; overflow-wrap: anywhere;
+  }
+  .support-timeline small {
+    margin-top: 2px; font-size: 14px; line-height: 1.5;
+    font-variant-numeric: tabular-nums;
+  }
+  .support-timeline p {
+    margin-top: 4px; font-size: 15px; line-height: 1.55;
+    overflow-wrap: anywhere;
+  }
+  .support-notes { gap: 12px; }
+  .support-notes li {
+    background: var(--bg); padding: 12px 14px;
+  }
+  .support-notes strong {
+    font-size: 16px; line-height: 1.45; overflow-wrap: anywhere;
+  }
+  .support-notes small {
+    display: block; margin-top: 2px; font-size: 14px;
+    line-height: 1.5; font-variant-numeric: tabular-nums;
+  }
+  .support-notes p {
+    margin-top: 6px; font-size: 15px; line-height: 1.55;
+    overflow-wrap: anywhere;
+  }
+  .support-grid .field label { font-size: 15px; }
+  #support-note { border-radius: 14px; line-height: 1.55; }
+}
