@@ -3113,3 +3113,39 @@ input[type="date"]::-webkit-datetime-edit { text-align: left; }
     overflow-wrap: anywhere; min-width: 0;
   }
 }
+
+/* #170 slice 66: chân trang mobile app-like. Slice 17 mới cho
+   chữ 14px + vùng chạm 44px; chân trang vẫn là dòng chữ trần
+   căn giữa trên nền trang, lạc hệ với các thẻ bo 20 padding 18
+   đã polish ở slice 58-65, tên thương hiệu/điều khoản/hỗ trợ/
+   bản dựng dài chật màn hẹp. Nay <=767px chân trang thành thẻ
+   inset bo 20 nền surface viền + bóng thẻ, chữ 15/1.6 tabular
+   xuống dòng không cắt; liên kết thành pill inset nền --bg
+   chữ đậm màu token, focus rõ. Markup, aria và desktop
+   >=768px giữ nguyên. Chỉ CSS mobile. Màu theo token. */
+@media (max-width: 767px) {
+  .container.footer {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 20px; padding: 18px; width: calc(100% - 32px);
+    margin: 4px 16px calc(20px + env(safe-area-inset-bottom));
+    box-shadow: var(--shadow-card);
+    font-size: 15px; line-height: 1.6;
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere; min-width: 0;
+  }
+  .footer a {
+    background: var(--bg); border: 1px solid var(--border);
+    border-radius: 999px; padding: 10px 14px; margin: 4px 2px;
+    color: var(--primary); font-weight: 700;
+    text-decoration: none; overflow-wrap: anywhere;
+    transition: transform .12s ease, background .12s ease;
+  }
+  .footer a:active { transform: scale(.98); }
+  .footer a:focus-visible {
+    outline: 3px solid var(--primary); outline-offset: 2px;
+  }
+}
+@media (max-width: 767px) and (prefers-reduced-motion: reduce) {
+  .footer a { transition: none; }
+  .footer a:active { transform: none; }
+}
