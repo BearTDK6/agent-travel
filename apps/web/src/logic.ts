@@ -652,6 +652,47 @@ export const PROVIDER_PAID_NOT_TICKETED_NOTICE =
   "Đã ghi nhận thanh toán — vui lòng không thanh toán lại và không " +
   "đặt lại. Vé chưa được xuất; chứng từ sẽ gửi qua kênh liên hệ đã đăng ký.";
 
+/** #171: AWAITING_PAYMENT QR panel facts. The QR image/payload source
+ *  from the provider is not verified yet, so the panel shows only what
+ *  the server actually reported — amount, order codes and the
+ *  provider-issued payment deadline. A missing/invalid deadline stays
+ *  "none": the page must never invent a deadline (or a QR) of its own. */
+export interface AwaitingPaymentPanelView {
+  /** Amount the traveller must match on the QR: provider-confirmed
+   *  total first, local total as fallback; null when neither exists. */
+  amountVnd: number | null;
+  orderCode: string | null;
+  providerBookingCode: string | null;
+  /** Provider deadline ISO string, only when it parses as a date. */
+  deadlineIso: string | null;
+  deadlineState: "none" | "pending" | "passed";
+}
+export function awaitingPaymentPanelView(order: {
+  orderCode?: string | null; orderId?: string | null;
+  providerBookingCode?: string | null;
+  bookedTotalPriceVnd?: number | null; totalPriceVnd?: number | null;
+  payBy?: string | null; holdUntil?: string | null;
+}, now: Date = new Date()): AwaitingPaymentPanelView {
+  const amount = typeof order.bookedTotalPriceVnd === "number"
+    ? order.bookedTotalPriceVnd
+    : typeof order.totalPriceVnd === "number" ? order.totalPriceVnd : null;
+  const rawDeadline = order.payBy ?? order.holdUntil ?? null;
+  const deadlineMs = rawDeadline ? Date.parse(rawDeadline) : Number.NaN;
+  const deadlineIso = Number.isNaN(deadlineMs) ? null : rawDeadline;
+  return {
+    amountVnd: amount,
+    orderCode: order.orderCode?.trim() || order.orderId?.trim() || null,
+    providerBookingCode: order.providerBookingCode?.trim() || null,
+    deadlineIso,
+    deadlineState: deadlineIso === null ? "none"
+      : deadlineMs > now.getTime() ? "pending" : "passed",
+  };
+}
+export const AWAITING_PAYMENT_QR_NOTICE =
+  "Mã QR thanh toán chưa được hiển thị trên trang này. Chỉ thanh toán " +
+  "bằng mã QR được cấp qua kênh chính thức, đúng số tiền và mã đơn " +
+  "ở trên; không chuyển khoản theo thông tin nhận được từ nguồn khác.";
+
 export function orderTrackingView(order: {
   status: string;
   holdCode?: string | null;

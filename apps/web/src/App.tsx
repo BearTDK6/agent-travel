@@ -76,6 +76,7 @@ import {
   validateLookupRequest,
   CHECKOUT_HOLD_NOTICE, HELD_NOT_PAID_NOT_TICKETED_NOTICE,
   PROVIDER_PAID_NOT_TICKETED_NOTICE, isProviderPaid, serviceFeeNote,
+  AWAITING_PAYMENT_QR_NOTICE, awaitingPaymentPanelView,
   confirmationDocumentRows, confirmationView,
   isFakeGatewayRedirect, orderPollDelayMs, orderStatusGuidance, orderTrackingView,
   parseHashRoute, parsePaymentReturnHint, passengerTypeList, paymentCountdownSeconds, paymentScreenState,
@@ -2524,6 +2525,7 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
   );
 
   const tracking = orderTrackingView(order);
+  const awaitingPanel = awaitingPaymentPanelView(order);
   const guidance = orderStatusGuidance(order);
   return (
     <section className="card order">
@@ -2668,8 +2670,36 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
             <p><strong>Vui lòng không đặt lại.</strong> Hãng đã nhận yêu cầu đặt vé
               nhưng chưa cấp mã đặt chỗ (PNR) và chưa giữ chỗ; vé chỉ được xử lý
               sau bước thanh toán.</p>
-            {order.providerBookingCode && (
-              <p>Mã đơn phía hãng: <strong className="hold-code">{order.providerBookingCode}</strong></p>
+            <dl className="order-facts">
+              {awaitingPanel.amountVnd !== null && (
+                <div><dt>Số tiền cần thanh toán</dt>
+                  <dd>{formatVnd(awaitingPanel.amountVnd)}</dd></div>
+              )}
+              {awaitingPanel.orderCode && (
+                <div><dt>Mã đơn</dt><dd>{awaitingPanel.orderCode}</dd></div>
+              )}
+              {awaitingPanel.providerBookingCode && (
+                <div><dt>Mã đơn phía hãng</dt>
+                  <dd className="hold-code">{awaitingPanel.providerBookingCode}</dd></div>
+              )}
+              <div><dt>Hạn thanh toán</dt><dd>
+                {awaitingPanel.deadlineState === "none"
+                  ? "Hãng chưa cấp hạn — trang không tự đặt hạn"
+                  : formatDateTimeVi(awaitingPanel.deadlineIso as string)}
+              </dd></div>
+            </dl>
+            {awaitingPanel.deadlineState === "passed" ? (
+              <p role="alert"><strong>Hạn thanh toán đã qua — vui lòng không
+                thanh toán nữa.</strong> Liên hệ {p.config.supportChannelLabel}
+                {p.config.supportPhone ? ` · ${p.config.supportPhone}` : ""}
+                {p.config.supportEmail ? ` · ${p.config.supportEmail}` : ""}
+                {" "}kèm mã đơn để được kiểm tra; nếu bạn đã thanh toán,
+                đừng thanh toán lại.</p>
+            ) : (
+              <p>{AWAITING_PAYMENT_QR_NOTICE} Cần hỗ trợ, liên hệ{" "}
+                {p.config.supportChannelLabel}
+                {p.config.supportPhone ? ` · ${p.config.supportPhone}` : ""}
+                {p.config.supportEmail ? ` · ${p.config.supportEmail}` : ""}.</p>
             )}
             {order.nextStep && <p>{order.nextStep}</p>}
             <p>
