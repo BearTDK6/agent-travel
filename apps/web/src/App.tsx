@@ -752,6 +752,26 @@ function SearchScreen(p: {
 }) {
   const enabled = p.config.passengerTypesEnabled;
   const total = totalPassengers(p.counts);
+  // #170 slice 8: at <=767px passengers + cabin collapse into a
+  // summary button opening a bottom-sheet (styles.css); desktop
+  // keeps the inline fieldset + cabin select, so the sheet state
+  // and scroll lock must never affect >=768px.
+  const [paxOpen, setPaxOpen] = useState(false);
+  const paxSummaryRef = useRef<HTMLButtonElement>(null);
+  const paxCloseRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!paxOpen || !window.matchMedia("(max-width: 767px)").matches) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    paxCloseRef.current?.focus({ preventScroll: true });
+    return () => { document.body.style.overflow = prevOverflow; };
+  }, [paxOpen]);
+  function closePax() {
+    setPaxOpen(false);
+    if (paxSummaryRef.current?.offsetParent !== null) {
+      paxSummaryRef.current?.focus();
+    }
+  }
   return (
     <section className="card hero" aria-busy={p.searching}>
       <h1>Tìm vé máy bay nội địa</h1>
@@ -801,7 +821,7 @@ function SearchScreen(p: {
             </small>
           </div>
         )}
-        <div className="field">
+        <div className="field cabin-field">
           <label htmlFor="cabin">Hạng ghế</label>
           <select id="cabin" value={p.cabinClass}
             onChange={(e) => p.setCabinClass(e.target.value as CabinClass)}>
@@ -817,8 +837,30 @@ function SearchScreen(p: {
           <span>Chỉ bay thẳng (không quá cảnh)</span>
         </label>
       </div>
-      <fieldset className="passengers">
+      {/* #170 slice 8: mobile summary button (hidden on desktop);
+          the fieldset below becomes the bottom-sheet when open. */}
+      <button type="button" className="pax-summary" ref={paxSummaryRef}
+        aria-haspopup="dialog" aria-expanded={paxOpen}
+        aria-controls="passenger-sheet" onClick={() => setPaxOpen(true)}>
+        <span>
+          <strong>{`${total} khách · Hạng ${CABIN_LABELS[p.cabinClass]}`}</strong>
+          <small>{`${p.counts.adults} người lớn${p.counts.children ? `, ${p.counts.children} trẻ em` : ""}${p.counts.infants ? `, ${p.counts.infants} em bé` : ""}`}</small>
+        </span>
+        <span aria-hidden="true">›</span>
+      </button>
+      {paxOpen && (
+        <button type="button" className="pax-backdrop" aria-label="Đóng chọn hành khách"
+          onClick={closePax} />
+      )}
+      <fieldset id="passenger-sheet"
+        className={paxOpen ? "passengers pax-open" : "passengers"}
+        onKeyDown={(e) => { if (e.key === "Escape" && paxOpen) closePax(); }}>
         <legend>{`Hành khách (${total} khách)`}</legend>
+        <div className="pax-sheet-head">
+          <strong>Hành khách &amp; hạng ghế</strong>
+          <button type="button" className="pax-sheet-close" ref={paxCloseRef}
+            aria-label="Đóng chọn hành khách" onClick={closePax}>✕</button>
+        </div>
         <Counter label="Người lớn" hint="Từ 12 tuổi" value={p.counts.adults} min={1} max={9}
           onChange={(v) => p.setCounts({ ...p.counts, adults: v, infants: Math.min(p.counts.infants, v) })} />
         <Counter label="Trẻ em" hint="2 – dưới 12 tuổi" value={p.counts.children} min={0}
@@ -828,6 +870,26 @@ function SearchScreen(p: {
           max={Math.min(p.counts.adults, 9 - p.counts.adults - p.counts.children)} disabled={!enabled.INF}
           onChange={(v) => p.setCounts({ ...p.counts, infants: v })} />
         {(!enabled.CHD || !enabled.INF) && <p className="muted">Một số loại khách đang tạm đóng theo cấu hình hệ thống.</p>}
+        {/* #170 slice 8: cabin as large radio rows inside the mobile
+            sheet (same CABIN_OPTIONS/state as the desktop select,
+            which is hidden at <=767px to avoid duplicate controls). */}
+        <div className="pax-cabin" role="radiogroup" aria-label="Hạng ghế">
+          <strong>Hạng ghế</strong>
+          {CABIN_OPTIONS.map((o) => (
+            <label key={o.id} className={p.cabinClass === o.id ? "pax-cabin-option active" : "pax-cabin-option"}>
+              <input type="radio" name="cabin-sheet" value={o.id}
+                checked={p.cabinClass === o.id}
+                onChange={() => p.setCabinClass(o.id)} />
+              <span>{o.label}</span>
+            </label>
+          ))}
+          {p.demoMode && <small className="muted">Bản demo dữ liệu giả hiện chỉ có hạng Phổ thông.</small>}
+        </div>
+        <div className="pax-sheet-actions">
+          <button type="button" className="btn primary" onClick={closePax}>
+            {`Xong · ${total} khách · Hạng ${CABIN_LABELS[p.cabinClass]}`}
+          </button>
+        </div>
       </fieldset>
       {p.demoMode && (
       <fieldset className="scenarios">
