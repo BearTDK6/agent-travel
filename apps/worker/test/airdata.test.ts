@@ -470,6 +470,60 @@ describe("AirdataDevBookProvider (#162)", () => {
     });
   });
 
+  it("numeric bank/payment codes kept, overlong codes never truncated (#171)", () => {
+    // A bank BIN / account / payment code sent as a number is the
+    // same identifier: dropping it loses the copy fields a manual
+    // transfer needs to be matched by the webhook.
+    expect(parsePaymentInstructions({
+      ...QR_ORDER_RESPONSE,
+      bankCode: 970422, bankAccountNo: 111222333, paymentCode: 424242,
+    })).toMatchObject({
+      bankCode: "970422", bankAccountNo: "111222333",
+      paymentCode: "424242",
+    });
+    // Garbage numbers are no code (like numeric orderId): 0,
+    // negative, fraction, unsafe digits never become identifiers.
+    for (const bad of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY,
+      Number.MAX_SAFE_INTEGER + 1]) {
+      expect(parsePaymentInstructions({
+        ...QR_ORDER_RESPONSE, bankCode: bad, bankAccountNo: bad,
+        paymentCode: bad,
+      })).toMatchObject({
+        bankCode: null, bankAccountNo: null, paymentCode: null,
+      });
+    }
+    // The account NAME stays string-only: a number is no name.
+    expect(parsePaymentInstructions({
+      ...QR_ORDER_RESPONSE, bankAccountName: 12345,
+    })?.bankAccountName).toBeNull();
+    // Overlong identifiers are no value, never truncated into a
+    // wrong-but-plausible account / transfer content / name.
+    expect(parsePaymentInstructions({
+      ...QR_ORDER_RESPONSE,
+      bankCode: "B".repeat(65), bankAccountNo: "1".repeat(65),
+      bankAccountName: "N".repeat(129), paymentCode: "P".repeat(129),
+    })).toMatchObject({
+      bankCode: null, bankAccountNo: null,
+      bankAccountName: null, paymentCode: null,
+    });
+    // Exactly at the cap is kept verbatim; padded strings trim.
+    expect(parsePaymentInstructions({
+      ...QR_ORDER_RESPONSE,
+      bankAccountNo: ` ${"1".repeat(64)} `,
+      paymentCode: "P".repeat(128),
+    })).toMatchObject({
+      bankAccountNo: "1".repeat(64), paymentCode: "P".repeat(128),
+    });
+    // An overlong orderId falls through to the real root id
+    // instead of querying a truncated, wrong order.
+    expect(parseBookingResponse({
+      data: {
+        bookingCode: "DRAFT-TEST1", orderId: "ORD-REAL1",
+        booking: { bookingCode: "DRAFT-TEST1", orderId: "X".repeat(129) },
+      },
+    })?.orderId).toBe("ORD-REAL1");
+  });
+
   it("retrieve awaiting fetches /order/{orderId} for QR fields (#171)", async () => {
     const calls: string[] = [];
     const booking = { ...DRAFT_RESPONSE, orderId: 424242 };

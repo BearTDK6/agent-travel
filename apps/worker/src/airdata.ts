@@ -205,9 +205,32 @@ interface ParsedBooking {
   flightNumbers: string[];
 }
 
+/** #171: a trimmed string within the length cap, or null. An
+ *  overlong value is NO value, never a truncated one: slicing a
+ *  bank account / payment code / orderId at the cap produced a
+ *  wrong-but-plausible identifier the traveller would copy (or
+ *  retrieve would query), losing the payment match instead of
+ *  showing nothing / falling through to the next candidate. */
 const trimmedOrNull = (v: unknown, max: number): string | null => {
   const s = str(v).trim();
-  return s ? s.slice(0, max) : null;
+  return s && s.length <= max ? s : null;
+};
+
+/** #171: a bank/payment identifier, or null. The provider may send
+ *  these as numbers (a bank BIN is numeric; account/payment codes
+ *  can be) — string-only parsing dropped them, so the traveller
+ *  lost the account number / transfer content to copy and a manual
+ *  transfer could not be matched by the webhook. Only a positive
+ *  safe integer counts (0/negative/fraction/unsafe digits are
+ *  garbage, like numeric orderId/flightNumber); strings keep their
+ *  exact form, leading zeros included. */
+const codeOrNull = (v: unknown, max: number): string | null => {
+  if (typeof v === "number") {
+    if (!Number.isSafeInteger(v) || v <= 0) return null;
+    const s = String(v);
+    return s.length <= max ? s : null;
+  }
+  return trimmedOrNull(v, max);
 };
 
 /** #171: a provider amount as a positive VND value, or 0. The
@@ -275,10 +298,10 @@ function instructionsFrom(rec: Rec): ProviderPaymentInstructions | null {
   if (!paymentAmountVnd) return null;
   return {
     qrCodeUrl,
-    bankCode: trimmedOrNull(rec.bankCode, 64),
-    bankAccountNo: trimmedOrNull(rec.bankAccountNo, 64),
+    bankCode: codeOrNull(rec.bankCode, 64),
+    bankAccountNo: codeOrNull(rec.bankAccountNo, 64),
     bankAccountName: trimmedOrNull(rec.bankAccountName, 128),
-    paymentCode: trimmedOrNull(rec.paymentCode, 128),
+    paymentCode: codeOrNull(rec.paymentCode, 128),
     paymentAmountVnd,
   };
 }
