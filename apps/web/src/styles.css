@@ -950,3 +950,47 @@ input[type="date"]::-webkit-datetime-edit { text-align: left; }
 @media (prefers-reduced-motion: reduce) {
   .modal { animation: none; }
 }
+
+/* #170 slice 13: màn trạng thái đơn + xác nhận thanh toán/vé mobile.
+   Banner/mã PNR nổi bật, order-facts thẻ 2 cột, timeline xác nhận
+   dọc, từng chiều/Retrieve dạng thẻ, nút thanh toán lớn. Chỉ CSS
+   mobile; desktop và nghiệp vụ giữ nguyên. */
+@media (max-width: 767px) {
+  .card.order .status-banner { border-radius: 16px; padding: var(--space-4); }
+  .card.order .status-banner h2 { font-size: 22px; line-height: 1.25; }
+  .card.order .hold-code { font-size: 24px; letter-spacing: 1.5px; overflow-wrap: anywhere; }
+  .card.order .next-step {
+    background: var(--info-bg); border: 1px solid var(--info-border);
+    border-radius: 14px; padding: var(--space-3) 14px;
+  }
+  .card.order .order-facts { grid-template-columns: 1fr 1fr; gap: 10px; }
+  .card.order .order-facts > div {
+    background: var(--bg); border: 1px solid var(--border);
+    border-radius: 14px; padding: 10px 12px; min-width: 0;
+  }
+  .card.order .order-facts dd {
+    font-size: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .confirmation-steps { flex-direction: column; gap: 0; }
+  .confirmation-steps li { position: relative; padding: 8px 0 8px 30px; }
+  .confirmation-steps li::before {
+    content: ""; position: absolute; left: 4px; top: 14px;
+    width: 12px; height: 12px; border-radius: 50%;
+    border: 2px solid currentColor; background: var(--surface);
+  }
+  .confirmation-steps li:not(:last-child)::after {
+    content: ""; position: absolute; left: 9px; top: 30px; bottom: -4px;
+    width: 2px; background: var(--border);
+  }
+  .confirmation-steps .step-done::before,
+  .confirmation-steps .step-current::before { background: currentColor; }
+  .order-legs ul, .retrieve-comparison ul { list-style: none; padding-left: 0; }
+  .order-legs li, .retrieve-comparison li {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 14px; padding: 12px 14px; margin-bottom: 10px;
+    overflow-wrap: anywhere; line-height: 1.55;
+  }
+  .retrieve-comparison li li { border: 0; padding: 4px 0; margin-bottom: 0; }
+  .card.order .payment-box { border-radius: 16px; }
+  .card.order .payment-box .btn { width: 100%; min-height: 52px; }
+}
