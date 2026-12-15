@@ -2258,3 +2258,37 @@ input[type="date"]::-webkit-datetime-edit { text-align: left; }
     font-size: 16px; overflow-wrap: anywhere;
   }
 }
+
+/* #170 slice 42: thẻ khôi phục lỗi mobile app-like. Hai boundary
+   (AppErrorBoundary, SupportChunkBoundary) trước đây là card mặc
+   định: tiêu đề/đoạn văn/nút chưa có nhịp mobile như các màn còn
+   lại. Nay <=767px: thẻ bo 20 + viền trái nhấn danger, h1/h2
+   23px, đoạn văn 15/1.6, nút xếp dọc full-width >=56 bo 14 để
+   chạm dễ khi đang sự cố. Nội dung dài xuống dòng anywhere,
+   không ellipsis. Chỉ CSS mobile + class recovery-card; handler
+   reload/về tìm chuyến, nghiệp vụ và desktop >=768px giữ nguyên. */
+@media (max-width: 767px) {
+  /* Specificity thắng slice 17 (main .card[role=alert] bo 16). */
+  main .card.recovery-card {
+    border-radius: 20px; padding: 20px 18px;
+    border-left: 5px solid var(--danger);
+    box-shadow: var(--shadow-card);
+  }
+  .recovery-card h1, .recovery-card h2 {
+    font-size: 23px; line-height: 1.3; color: var(--danger);
+    margin: 0 0 10px; overflow-wrap: anywhere;
+  }
+  .recovery-card p {
+    font-size: 15px; line-height: 1.6; margin: 0;
+    overflow-wrap: anywhere;
+  }
+  .recovery-card .modal-actions {
+    flex-direction: column; gap: 10px; margin-top: 18px;
+  }
+  /* Specificity thắng slice 17 (main .card[role=alert] .btn 52px). */
+  main .card.recovery-card .btn {
+    width: 100%; min-height: 56px; border-radius: 14px;
+    font-size: 16px; margin-top: 18px; overflow-wrap: anywhere;
+  }
+  .recovery-card .modal-actions .btn { margin-top: 0; }
+}

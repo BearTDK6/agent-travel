@@ -20,7 +20,7 @@ class SupportChunkBoundary extends Component<
   render() {
     if (!this.state.failed) return this.props.children;
     return (
-      <section className="card" role="alert">
+      <section className="card recovery-card" role="alert">
         <h2>Không tải được màn hình hỗ trợ nội bộ</h2>
         <p>Kết nối có thể đã bị ngắt, hoặc bản triển khai mới đã thay
           thế tệp màn hình này. Tải lại trang để lấy bản mới nhất.</p>
@@ -47,7 +47,7 @@ export class AppErrorBoundary extends Component<
     if (!this.state.failed) return this.props.children;
     return (
       <main className="container">
-        <section className="card" role="alert">
+        <section className="card recovery-card" role="alert">
           <h1>Trang gặp sự cố hiển thị</h1>
           <p>Chúng tôi chưa thực hiện lại bất kỳ thao tác giữ chỗ hay
             thanh toán nào. Tải lại trang để xem trạng thái mới nhất
