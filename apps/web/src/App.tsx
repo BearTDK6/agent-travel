@@ -79,7 +79,8 @@ import {
   isProviderPaid, serviceFeeNote,
   AWAITING_PAYMENT_QR_IMAGE_ERROR_NOTICE, AWAITING_PAYMENT_QR_NOTICE,
   AWAITING_PAYMENT_QR_REMAINDER_NOTICE, AWAITING_PAYMENT_QR_SCAN_NOTICE,
-  awaitingPaymentPanelView,
+  awaitingPaymentPanelView, awaitingPaymentQrCopyFields,
+  awaitingPaymentQrCopyNotice, type AwaitingPaymentQrCopyField,
   confirmationDocumentRows, confirmationView,
   isFakeGatewayRedirect, orderPollDelayMs, orderStatusGuidance, orderTrackingView,
   parseHashRoute, parsePaymentReturnHint, passengerTypeList, paymentCountdownSeconds, paymentScreenState,
@@ -2455,6 +2456,18 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
   // #171: provider QR image that failed to load, keyed by URL so a
   // refreshed QR from retrieve is tried again instead of staying hidden.
   const [failedQrUrl, setFailedQrUrl] = useState<string | null>(null);
+  // #171: copy-to-clipboard feedback for the provider QR transfer
+  // details (bank account / transfer content), announced aria-live.
+  const [qrCopyNote, setQrCopyNote] = useState<string | null>(null);
+  async function copyQrField(field: AwaitingPaymentQrCopyField) {
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error("no clipboard");
+      await navigator.clipboard.writeText(field.value);
+      setQrCopyNote(awaitingPaymentQrCopyNotice(field.label, true));
+    } catch {
+      setQrCopyNote(awaitingPaymentQrCopyNotice(field.label, false));
+    }
+  }
   async function requestRetrieve() {
     if (retrieveBusy) return;
     setRetrieveBusy(true); setRetrieveNote(null);
@@ -2532,6 +2545,7 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
 
   const tracking = orderTrackingView(order);
   const awaitingPanel = awaitingPaymentPanelView(order);
+  const qrCopyFields = awaitingPaymentQrCopyFields(awaitingPanel);
   const guidance = orderStatusGuidance(order);
   return (
     <section className="card order">
@@ -2732,7 +2746,17 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
                   )}
                   {awaitingPanel.bankAccountNo && (
                     <div><dt>Số tài khoản</dt>
-                      <dd>{awaitingPanel.bankAccountNo}</dd></div>
+                      <dd>{awaitingPanel.bankAccountNo}{" "}
+                        {qrCopyFields
+                          .filter((f) => f.key === "bankAccountNo")
+                          .map((f) => (
+                            <button key={f.key} type="button"
+                              className="btn ghost"
+                              aria-label={`Sao chép ${f.label}`}
+                              onClick={() => void copyQrField(f)}>
+                              Sao chép
+                            </button>
+                          ))}</dd></div>
                   )}
                   {awaitingPanel.bankAccountName && (
                     <div><dt>Tên tài khoản</dt>
@@ -2740,9 +2764,22 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
                   )}
                   {awaitingPanel.paymentCode && (
                     <div><dt>Nội dung chuyển khoản</dt>
-                      <dd className="hold-code">{awaitingPanel.paymentCode}</dd></div>
+                      <dd className="hold-code">{awaitingPanel.paymentCode}{" "}
+                        {qrCopyFields
+                          .filter((f) => f.key === "paymentCode")
+                          .map((f) => (
+                            <button key={f.key} type="button"
+                              className="btn ghost"
+                              aria-label={`Sao chép ${f.label}`}
+                              onClick={() => void copyQrField(f)}>
+                              Sao chép
+                            </button>
+                          ))}</dd></div>
                   )}
                 </dl>
+                {qrCopyNote && (
+                  <p role="status" aria-live="polite">{qrCopyNote}</p>
+                )}
               </div>
             )}
             {awaitingPanel.deadlineState === "passed" ? (

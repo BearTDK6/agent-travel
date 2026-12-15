@@ -3,7 +3,8 @@ import { readFileSync } from "node:fs";
 import {
   AWAITING_PAYMENT_QR_IMAGE_ERROR_NOTICE, AWAITING_PAYMENT_QR_NOTICE,
   AWAITING_PAYMENT_QR_REMAINDER_NOTICE, AWAITING_PAYMENT_QR_SCAN_NOTICE,
-  awaitingPaymentPanelView,
+  awaitingPaymentPanelView, awaitingPaymentQrCopyFields,
+  awaitingPaymentQrCopyNotice,
 } from "../src/logic.js";
 
 /** #171: AWAITING_PAYMENT QR panel shows only server-reported facts —
@@ -162,6 +163,68 @@ describe("awaitingPaymentPanelView (#171)", () => {
       "onError={() => setFailedQrUrl(awaitingPanel.qrCodeUrl)}");
     expect(app).toContain("AWAITING_PAYMENT_QR_IMAGE_ERROR_NOTICE");
     expect(app).toContain('role="alert"');
+  });
+
+  it("copy fields: only real provider bank account + transfer content", () => {
+    const v = awaitingPaymentPanelView(
+      { ...draft, providerPaymentInstructions: instructions }, now);
+    expect(awaitingPaymentQrCopyFields(v)).toEqual([
+      { key: "bankAccountNo", label: "số tài khoản",
+        value: "000111222333" },
+      { key: "paymentCode", label: "nội dung chuyển khoản",
+        value: "FAKEPAYCODE1" },
+    ]);
+    // One value present -> only that field; values are trimmed.
+    expect(awaitingPaymentQrCopyFields(
+      { bankAccountNo: " 000111222333 ", paymentCode: null },
+    )).toEqual([
+      { key: "bankAccountNo", label: "số tài khoản",
+        value: "000111222333" },
+    ]);
+    expect(awaitingPaymentQrCopyFields(
+      { bankAccountNo: null, paymentCode: " FAKEPAYCODE1 " },
+    )).toEqual([
+      { key: "paymentCode", label: "nội dung chuyển khoản",
+        value: "FAKEPAYCODE1" },
+    ]);
+  });
+
+  it("copy fields: no/blank/invalid provider values -> nothing to copy", () => {
+    expect(awaitingPaymentQrCopyFields(
+      awaitingPaymentPanelView(draft, now))).toEqual([]);
+    expect(awaitingPaymentQrCopyFields(
+      { bankAccountNo: "  ", paymentCode: "" })).toEqual([]);
+    // Invalid QR instructions null the panel fields, so no copy
+    // buttons can appear for unvalidated provider data.
+    expect(awaitingPaymentQrCopyFields(awaitingPaymentPanelView(
+      { ...draft, providerPaymentInstructions:
+        { ...instructions, qrCodeUrl: "http://example.invalid/qr.png" } },
+      now))).toEqual([]);
+  });
+
+  it("copy notice: success confirms, failure guides manual copy", () => {
+    const ok = awaitingPaymentQrCopyNotice("số tài khoản", true);
+    expect(ok).toContain("Đã sao chép số tài khoản");
+    expect(ok).toContain("kiểm tra lại");
+    const failed = awaitingPaymentQrCopyNotice(
+      "nội dung chuyển khoản", false);
+    expect(failed).toContain("Chưa sao chép được nội dung chuyển khoản");
+    expect(failed).toContain("sao chép thủ công");
+    expect(failed).toContain("trên trang này");
+    // The notice never echoes the copied value itself.
+    expect(ok).not.toContain("000111222333");
+    expect(failed).not.toContain("FAKEPAYCODE1");
+  });
+
+  it("App wires copy buttons to clipboard with aria-live fallback", () => {
+    const app = readFileSync(
+      new URL("../src/App.tsx", import.meta.url), "utf8");
+    expect(app).toContain("awaitingPaymentQrCopyFields(awaitingPanel)");
+    expect(app).toContain("navigator.clipboard.writeText(field.value)");
+    expect(app).toContain("awaitingPaymentQrCopyNotice(field.label, true)");
+    expect(app).toContain("awaitingPaymentQrCopyNotice(field.label, false)");
+    expect(app).toContain('aria-live="polite"');
+    expect(app).toContain("Sao chép");
   });
 
   it("QR notice says no QR is shown here and warns off other sources", () => {

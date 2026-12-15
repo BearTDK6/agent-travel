@@ -787,6 +787,49 @@ export const AWAITING_PAYMENT_QR_REMAINDER_NOTICE =
   "không tự cộng thêm vào khoản chuyển khoản QR. Hỗ trợ sẽ hướng " +
   "dẫn phần còn lại; quét mã QR chỉ thanh toán đúng số tiền trên mã.";
 
+/** #171: fields a traveller transferring by hand may copy from the
+ *  provider QR panel instead of retyping — the bank account number
+ *  and the transfer content (paymentCode). Only real provider
+ *  values from the validated panel view are copyable: a missing or
+ *  blank value yields no field, so the page never offers to copy
+ *  something it does not actually show. */
+export interface AwaitingPaymentQrCopyField {
+  key: "bankAccountNo" | "paymentCode";
+  /** Lowercase Vietnamese label, used in the button and the result
+   *  notice; the value itself never goes into the notice. */
+  label: string;
+  value: string;
+}
+export function awaitingPaymentQrCopyFields(
+  view: Pick<AwaitingPaymentPanelView, "bankAccountNo" | "paymentCode">,
+): AwaitingPaymentQrCopyField[] {
+  const fields: AwaitingPaymentQrCopyField[] = [];
+  const bankAccountNo = view.bankAccountNo?.trim();
+  if (bankAccountNo) {
+    fields.push({ key: "bankAccountNo", label: "số tài khoản",
+      value: bankAccountNo });
+  }
+  const paymentCode = view.paymentCode?.trim();
+  if (paymentCode) {
+    fields.push({ key: "paymentCode", label: "nội dung chuyển khoản",
+      value: paymentCode });
+  }
+  return fields;
+}
+/** #171: copy result feedback for the QR panel. Failure (clipboard
+ *  unavailable or permission denied) points back to copying the
+ *  value shown on the page by hand — never to another source. */
+export function awaitingPaymentQrCopyNotice(
+  label: string, copied: boolean,
+): string {
+  return copied
+    ? `Đã sao chép ${label}. Vui lòng kiểm tra lại ${label} trong ` +
+      "ứng dụng ngân hàng trước khi xác nhận chuyển khoản."
+    : `Chưa sao chép được ${label} tự động. Vui lòng sao chép thủ ` +
+      "công giá trị hiển thị ngay trên trang này và kiểm tra lại " +
+      "trước khi xác nhận chuyển khoản.";
+}
+
 export function orderTrackingView(order: {
   status: string;
   holdCode?: string | null;
