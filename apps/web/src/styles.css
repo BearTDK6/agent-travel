@@ -1230,3 +1230,18 @@ input[type="date"]::-webkit-datetime-edit { text-align: left; }
     touch-action: manipulation;
   }
 }
+
+/* #170 slice 18: header sticky mobile app shell. Scope 1 yêu cầu
+   header gọn sticky; slice 1 mới gọn một hàng, cuộn xuống là mất
+   brand. Chỉ CSS mobile; desktop và nghiệp vụ giữ nguyên. */
+@media (max-width: 767px) {
+  .header {
+    position: sticky; top: 0; z-index: 20;
+    padding-top: env(safe-area-inset-top);
+    background: rgb(255 255 255 / 92%);
+    -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px);
+    box-shadow: 0 4px 16px rgb(26 36 33 / 8%);
+  }
+  /* Skip-link/hash nhảy tới nội dung không bị header sticky che. */
+  main { scroll-margin-top: 76px; }
+}
