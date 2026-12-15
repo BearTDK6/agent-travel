@@ -1442,7 +1442,7 @@ function CheckoutScreen(p: {
             {p.pkg.conditions.description && <><br /><span className="muted">{p.pkg.conditions.description}</span></>}
           </p>
           <div className="compare">
-            <table className="compare-table">
+            <table className="compare-table price-table">
               <caption>Tổng theo từng hành khách (giá vé trước phí dịch vụ)</caption>
               <thead><tr><th scope="col">Hành khách</th><th scope="col">Loại</th><th scope="col">Giá vé</th></tr></thead>
               <tbody>

@@ -226,3 +226,15 @@ describe("#166 search-screen direct-only label", () => {
     expect(media).toMatch(/\.direct-only \{ grid-column: 2 \/ -1; \}/);
   });
 });
+
+describe("#168 mobile polish", () => {
+  it("price table fits mobile and wide tables scroll in their box", () => {
+    expect(css).toMatch(/\.compare \{[^}]*overflow-x: auto;/);
+    expect(css).toMatch(/\.price-table \{ min-width: 0; \}/);
+    expect(app).toContain('className="compare-table price-table"');
+  });
+  it("date input cannot overflow its fieldset on iOS", () => {
+    expect(css).toMatch(/fieldset, \.field \{ min-width: 0; \}/);
+    expect(css).toMatch(/input\[type="date"\] \{[^}]*-webkit-appearance: none;/);
+  });
+});

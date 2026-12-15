@@ -419,7 +419,7 @@ input, select, textarea { min-width: 0; max-width: 100%; font-size: 16px; }
 .package-price strong, .price-change strong, .price-change s {
   overflow-wrap: anywhere;
 }
-.compare { max-width: 100%; -webkit-overflow-scrolling: touch; }
+.compare { max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
 .compare-table th, .compare-table td { overflow-wrap: anywhere; }
 .steps { max-width: 100%; -webkit-overflow-scrolling: touch; }
 .modal { max-width: min(520px, 100%); }
@@ -458,4 +458,34 @@ button, .chip, .scenario, .terms, .direct-only { touch-action: manipulation; }
 @media (min-width: 768px) {
   .filters { display: flex; }
   .filter-toggle { display: none; }
+}
+
+/* #168 mobile polish (PO screenshots 2026-12-15). The per-passenger
+   price table must fit a phone without sideways scrolling or cut-off
+   amounts; the wide package-comparison table still scrolls inside
+   .compare. iOS date inputs have an intrinsic width that pushed past
+   the fieldset border. */
+.price-table { min-width: 0; }
+.price-table th:last-child, .price-table td:last-child {
+  text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums;
+}
+fieldset, .field { min-width: 0; }
+input[type="date"] {
+  -webkit-appearance: none; appearance: none; text-align: left;
+}
+input:-webkit-autofill {
+  -webkit-box-shadow: 0 0 0 1000px var(--surface) inset;
+  -webkit-text-fill-color: var(--text);
+}
+@media (max-width: 640px) {
+  body { font-size: 15px; }
+  h2 { font-size: 19px; }
+  .container {
+    padding-left: max(12px, env(safe-area-inset-left));
+    padding-right: max(12px, env(safe-area-inset-right));
+  }
+  .card { padding: 14px; border-radius: 14px; }
+  fieldset { padding: 12px; }
+  .compare-table th, .compare-table td { padding: 8px; }
+  .price-table { font-size: 13px; }
 }
