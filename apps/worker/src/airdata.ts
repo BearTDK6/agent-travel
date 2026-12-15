@@ -114,19 +114,32 @@ export function buildBookRequest(input: AirdataBookInput): Rec {
       pricing.set(key, prev);
     }
   }
+  // Live dev validation (2026-12-15): segment times must match
+  // YYYY-MM-DDTHH:mm:ssZ (no milliseconds) and paxId must be a
+  // string — both 400 otherwise. Snapshot times are ISO with millis.
+  const bookItineraries = itineraries.map((it) => ({
+    ...it,
+    segments: (Array.isArray(it.segments) ? it.segments.filter(isRec) : []).map(
+      (s) => ({
+        ...s,
+        departureTime: str(s.departureTime).replace(/\.\d{3}Z$/, "Z"),
+        arrivalTime: str(s.arrivalTime).replace(/\.\d{3}Z$/, "Z"),
+      }),
+    ),
+  }));
   return {
     flightType,
     type: "BOOKING",
-    itineraries,
+    itineraries: bookItineraries,
     paxLists: input.passengers.map((p, i) => ({
       firstName: p.firstName.trim(),
       lastName: p.lastName.trim(),
       title: PAX_TITLE[p.type],
       paxType: PAX_TYPE[p.type],
       birthday: p.dateOfBirth,
-      paxId: i + 1,
+      paxId: String(i + 1),
       ...(p.type === "INF" && p.associatedAdultIndex !== null
-        ? { parentPaxId: p.associatedAdultIndex + 1 }
+        ? { parentPaxId: String(p.associatedAdultIndex + 1) }
         : {}),
       pricingInfo: {
         currency: "VND",

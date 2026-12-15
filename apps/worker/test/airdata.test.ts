@@ -105,6 +105,13 @@ describe("buildBookRequest (#162)", () => {
       gender: "MR", fullName: "Nguyen Van A", phoneNumber: "0900000000",
     });
     expect(body.paymentType).toBeUndefined();
+    // Live dev validation 2026-12-15: paxId string, segment times
+    // YYYY-MM-DDTHH:mm:ssZ without milliseconds.
+    expect(body.paxLists[0].paxId).toBe("1");
+    expect(body.itineraries[0].segments[0].departureTime)
+      .toBe("2026-12-21T01:30:00Z");
+    expect(body.itineraries[0].segments[0].arrivalTime)
+      .toBe("2026-12-21T03:40:00Z");
   });
 
   it("refuses a missing/foreign snapshot", () => {
