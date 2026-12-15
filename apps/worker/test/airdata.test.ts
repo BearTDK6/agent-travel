@@ -692,6 +692,30 @@ describe("AirdataDevBookProvider (#162)", () => {
       ] }],
     });
     expect(fallback?.flightNumbers).toEqual(["456"]);
+    // QA #286: signed/decimal/exponent orderId strings won verbatim
+    // (GET /order/5.0 loses the QR like /order/0); plain digit
+    // strings canonicalize without leading zeros.
+    for (const bad of ["5.0", "+777", "1e5", "-3", "000"]) {
+      expect(parseBookingResponse({
+        orderId: 424242,
+        data: { booking: { bookingCode: "DRAFT-TEST1", orderId: bad } },
+      })?.orderId).toBe("424242");
+    }
+    expect(parseBookingResponse({
+      bookingCode: "DRAFT-TEST1", orderId: "00777",
+    })?.orderId).toBe("777");
+    // QA #286: string "0" hid the real flightNOP, "-1" invented
+    // flight "1"; leading zeros canonicalize for schedule match.
+    const stringFlights = parseBookingResponse({
+      bookingCode: "DRAFT-TEST1",
+      itineraries: [{ segments: [
+        { flightNumber: "0", flightNOP: "VN 456" },
+        { flightNumber: "-1" },
+        { flightNumber: "855.5" },
+        { flightNumber: "VN0855" },
+      ] }],
+    });
+    expect(stringFlights?.flightNumbers).toEqual(["456", "855"]);
   });
 });
 

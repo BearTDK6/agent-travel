@@ -392,13 +392,24 @@ export function parseBookingResponse(body: unknown): ParsedBooking | null {
         // "9G855") — str() dropped it, losing schedule-change
         // detection or falling through to another source's flights.
         // A positive integer counts as its digits; anything else
-        // (0/negative/fraction) is no flight number.
+        // (0/negative/fraction) is no flight number. QA #286: the
+        // string forms "0"/"-1"/"855.5" slipped through digit
+        // extraction ("0" hid the real flightNOP, "-1" invented
+        // flight "1") — a purely numeric string must be a positive
+        // integer, and all-zero digits are no flight number.
         let digits = "";
         for (const raw of [s.flightNumber, s.flightNOP]) {
-          digits = typeof raw === "number" &&
-              Number.isSafeInteger(raw) && raw > 0
-            ? String(raw)
-            : str(raw).replace(/\D/g, "");
+          if (typeof raw === "number") {
+            digits = Number.isSafeInteger(raw) && raw > 0
+              ? String(raw)
+              : "";
+          } else {
+            const text = str(raw).trim();
+            digits = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(text) &&
+                !/^\d+$/.test(text)
+              ? ""
+              : text.replace(/\D/g, "").replace(/^0+/, "");
+          }
           if (digits) break;
         }
         if (digits) found.push(digits);
@@ -411,16 +422,25 @@ export function parseBookingResponse(body: unknown): ParsedBooking | null {
   // retrieve called GET /order/0 and lost the QR instructions.
   // Only a positive integer (number or numeric string) or an
   // alphanumeric code counts; other candidates fall through.
+  // QA #286: "5.0"/"+777"/"1e5" still won verbatim (GET
+  // /order/5.0 loses the QR the same way) — a purely numeric
+  // string counts only as plain digits, canonicalized without
+  // leading zeros; signed/decimal/exponent forms are no id.
   let orderId: string | null = null;
   for (const raw of [booking.orderId, root.orderId, body.orderId]) {
     if (typeof raw === "number") {
       orderId = Number.isSafeInteger(raw) && raw > 0 ? String(raw) : null;
     } else {
       const s = trimmedOrNull(raw, 128);
-      orderId = s && !(/^[+-]?\d+(\.\d+)?$/.test(s) &&
-        !(Number.isSafeInteger(Number(s)) && Number(s) > 0))
-        ? s
-        : null;
+      if (!s) {
+        orderId = null;
+      } else if (/^\d+$/.test(s)) {
+        orderId = s.replace(/^0+/, "") || null;
+      } else if (/^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(s)) {
+        orderId = null;
+      } else {
+        orderId = s;
+      }
     }
     if (orderId) break;
   }
