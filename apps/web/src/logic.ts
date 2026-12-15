@@ -100,6 +100,18 @@ export function adjustReturnDate(departureDate: string, returnDate: string): str
   return returnDate < departureDate ? departureDate : returnDate;
 }
 
+/** #170 slice 9: cộng ngày trên chuỗi YYYY-MM-DD của ô date (chip
+ *  chọn nhanh ngày về tính từ ngày đi). Ngày không thật thì trả
+ *  nguyên chuỗi — không tự bịa ngày thay người dùng. */
+export function addDaysToDateInput(date: string, days: number): string {
+  if (!isRealDate(date)) return date;
+  const [y, m, d] = date.split("-").map(Number);
+  const next = new Date(y, m - 1, d + days);
+  const mm = String(next.getMonth() + 1).padStart(2, "0");
+  const dd = String(next.getDate()).padStart(2, "0");
+  return `${next.getFullYear()}-${mm}-${dd}`;
+}
+
 /** OTA-RT-01: the legs to display for an offer, outbound first. RT
  *  offers carry both legs; OW / pre-RT payloads synthesise the single
  *  outbound leg from the top-level fields (which the contract defines

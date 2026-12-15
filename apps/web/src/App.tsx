@@ -81,7 +81,7 @@ import {
   paymentStatusLabel, quoteVersionKey, resultsEmptyState, validateGatewayRedirect,
   reviewConsentValid, totalPassengers, visibleOffers,
   validatePassengerForm, validateSearchCriteria, registerLogoClick,
-  TRIP_TYPE_OPTIONS, adjustReturnDate, directionLabel, isRoundTripOffer,
+  TRIP_TYPE_OPTIONS, addDaysToDateInput, adjustReturnDate, directionLabel, isRoundTripOffer,
   offerLegs, orderLegRows, packagePriceSummary, retrieveComparisonView,
   type FieldErrors, type SortMode, type TimeBucket,
 } from "./logic.js";
@@ -738,6 +738,28 @@ function Counter(props: {
   );
 }
 
+/* #170 slice 9: chip chọn ngày nhanh dưới ô date (ô date gốc vẫn
+   giữ cho chọn ngày tùy ý). Chip chỉ gọi lại handler đổi ngày hiện
+   tại nên mọi luật cũ (min, đẩy ngày về) giữ nguyên. */
+function DateQuickChips(p: {
+  label: string; value: string;
+  options: { label: string; date: string }[];
+  onPick: (date: string) => void;
+}) {
+  return (
+    <div className="date-quick" role="group" aria-label={p.label}>
+      {p.options.map((o) => (
+        <button key={o.label} type="button"
+          className={p.value === o.date ? "date-chip active" : "date-chip"}
+          aria-pressed={p.value === o.date}
+          onClick={() => p.onPick(o.date)}>
+          {`${o.label} · ${o.date.slice(8, 10)}/${o.date.slice(5, 7)}`}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 function SearchScreen(p: {
   config: SystemConfig; origin: Airport; destination: Airport;
   setOrigin: (a: Airport) => void; setDestination: (a: Airport) => void;
@@ -772,6 +794,14 @@ function SearchScreen(p: {
       paxSummaryRef.current?.focus();
     }
   }
+  // #170 slice 9: ô date và chip chọn nhanh dùng chung một handler.
+  function changeDeparture(date: string) {
+    p.setDepartureDate(date);
+    // OTA-RT-01: departure moved past the return date ->
+    // push the return date to the departure day (logic.ts).
+    if (p.tripType === "RT")
+      p.setReturnDate(adjustReturnDate(date, p.returnDate));
+  }
   return (
     <section className="card hero" aria-busy={p.searching}>
       <h1>Tìm vé máy bay nội địa</h1>
@@ -799,14 +829,16 @@ function SearchScreen(p: {
         <div className="field">
           <label htmlFor="dep-date">{p.tripType === "RT" ? "Ngày đi" : "Ngày bay"}</label>
           <input id="dep-date" type="date" min={dateInputValue(0)} value={p.departureDate}
-            onChange={(e) => {
-              p.setDepartureDate(e.target.value);
-              // OTA-RT-01: departure moved past the return date ->
-              // push the return date to the departure day (logic.ts).
-              if (p.tripType === "RT")
-                p.setReturnDate(adjustReturnDate(e.target.value, p.returnDate));
-            }} />
+            onChange={(e) => changeDeparture(e.target.value)} />
           <small className="muted">{formatDateVi(`${p.departureDate}T00:00:00`)}</small>
+          <DateQuickChips label="Chọn nhanh ngày đi" value={p.departureDate}
+            options={[
+              { label: "Hôm nay", date: dateInputValue(0) },
+              { label: "Ngày mai", date: dateInputValue(1) },
+              { label: "+3 ngày", date: dateInputValue(3) },
+              { label: "+7 ngày", date: dateInputValue(7) },
+            ]}
+            onPick={changeDeparture} />
         </div>
         {p.tripType === "RT" && (
           <div className="field">
@@ -819,6 +851,13 @@ function SearchScreen(p: {
                 ? formatDateVi(`${p.returnDate}T00:00:00`)
                 : "Vui lòng chọn ngày về (từ ngày đi trở đi)."}
             </small>
+            <DateQuickChips label="Chọn nhanh ngày về" value={p.returnDate}
+              options={[
+                { label: "Cùng ngày đi", date: p.departureDate },
+                { label: "+3 ngày", date: addDaysToDateInput(p.departureDate, 3) },
+                { label: "+7 ngày", date: addDaysToDateInput(p.departureDate, 7) },
+              ]}
+              onPick={p.setReturnDate} />
           </div>
         )}
         <div className="field cabin-field">

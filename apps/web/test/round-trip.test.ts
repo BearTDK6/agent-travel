@@ -297,7 +297,9 @@ describe("OTA-RT-01 nối dây UI/api (source assertion)", () => {
     expect(app).toContain('name="trip-type"');
     expect(app).toContain("TRIP_TYPE_OPTIONS.map");
     expect(app).toContain('id="ret-date" type="date" min={p.departureDate}');
-    expect(app).toContain("adjustReturnDate(e.target.value, p.returnDate)");
+    // #170 slice 9: ô date + chip nhanh dùng chung changeDeparture.
+    expect(app).toContain("adjustReturnDate(date, p.returnDate)");
+    expect(app).toContain("onChange={(e) => changeDeparture(e.target.value)}");
     // Validate chặn trước searchFlights và returnDate chỉ gửi khi RT.
     const search = app.slice(app.indexOf("async function handleSearch"));
     expect(search.indexOf("validateSearchCriteria")).toBeLessThan(

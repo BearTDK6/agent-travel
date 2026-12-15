@@ -860,3 +860,32 @@ input[type="date"]::-webkit-datetime-edit { text-align: left; }
   .passengers.pax-open { animation: none; }
   .pax-summary, .pax-sheet-actions .btn { transition: none; }
 }
+
+/* #170 slice 9: chip chọn ngày nhanh + control ngày lớn trên mobile.
+   Chip cuộn ngang trong khung field, không tràn màn; ô date gốc giữ
+   nguyên cho chọn ngày tùy ý. */
+.date-quick {
+  display: flex; gap: var(--space-2); margin-top: var(--space-2);
+  overflow-x: auto; scrollbar-width: none; padding-bottom: 2px;
+}
+.date-quick::-webkit-scrollbar { display: none; }
+.date-chip {
+  flex: none; min-height: var(--touch-target); padding: 8px 14px;
+  border: 1px solid var(--border); border-radius: var(--radius-pill);
+  background: var(--surface); color: var(--text);
+  font-size: var(--text-sm); font-weight: 600; white-space: nowrap;
+  cursor: pointer; touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition: transform .12s ease;
+}
+.date-chip:active { transform: scale(.97); }
+.date-chip.active {
+  background: var(--primary); border-color: var(--primary); color: #fff;
+}
+@media (max-width: 767px) {
+  /* Control ngày lớn dễ chạm, chữ 16px chống zoom iOS khi focus. */
+  #dep-date, #ret-date { min-height: 56px; font-size: 16px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .date-chip { transition: none; }
+}
