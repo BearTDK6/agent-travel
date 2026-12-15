@@ -160,6 +160,11 @@ export default function App() {
   const [quote, setQuote] = useState<Quote | null>(null);
   const [quoteBusy, setQuoteBusy] = useState<string | null>(null);
   const [priceChange, setPriceChange] = useState<Quote | null>(null);
+  // #170 QA #183: element that opened the price-change modal, captured
+  // in choosePackage before the button is disabled for quoting (which
+  // drops focus to body, so reading activeElement when the modal opens
+  // would lose the return-focus target).
+  const modalReturnFocus = useRef<HTMLElement | null>(null);
   const [orderId, setOrderId] = useState<string | null>(() => {
     const route = initialRoute();
     return route.kind === "order" ? route.orderId : null;
@@ -293,6 +298,7 @@ export default function App() {
 
   async function choosePackage(offer: Offer, pkg: FarePackage) {
     if (!result || quoteBusy) return;
+    modalReturnFocus.current = document.activeElement as HTMLElement | null;
     setQuoteBusy(pkg.packageId); setSearchError(null);
     // OTA-070: selection counts even if quoting then fails (sold
     // out) — that drop is exactly what the funnel should show.
@@ -345,10 +351,13 @@ export default function App() {
   // safe exit (back to choosing another flight), focus returns to the
   // element that opened it.
   const modalRef = useRef<HTMLDivElement>(null);
-  const modalReturnFocus = useRef<HTMLElement | null>(null);
   useEffect(() => {
     if (!priceChange) return;
-    modalReturnFocus.current = document.activeElement as HTMLElement | null;
+    // Keep the opener captured in choosePackage; only fall back to the
+    // current active element when nothing usable was captured.
+    if (!modalReturnFocus.current || modalReturnFocus.current === document.body) {
+      modalReturnFocus.current = document.activeElement as HTMLElement | null;
+    }
     const modal = modalRef.current;
     modal?.querySelector<HTMLElement>("[data-modal-safe]")?.focus();
     function onKey(e: KeyboardEvent) {

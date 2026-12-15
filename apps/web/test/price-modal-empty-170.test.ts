@@ -31,6 +31,13 @@ describe("#170 slice 12 price modal + empty state", () => {
     expect(slice).toContain("white-space: nowrap; font-variant-numeric: tabular-nums;");
   });
 
+  it("QA #183: ghi phần tử mở modal trước khi disable nút chọn gói", () => {
+    const choose = app.slice(app.indexOf("async function choosePackage"));
+    expect(choose.indexOf("modalReturnFocus.current = document.activeElement"))
+      .toBeLessThan(choose.indexOf("setQuoteBusy(pkg.packageId)"));
+    expect(app).toContain("modalReturnFocus.current?.focus?.()");
+  });
+
   it("giữ alertdialog + reduced-motion tắt animation", () => {
     expect(app).toContain('role="alertdialog" aria-modal="true"');
     expect(slice).toContain("@media (prefers-reduced-motion: reduce)");
