@@ -1640,3 +1640,44 @@ input[type="date"]::-webkit-datetime-edit { text-align: left; }
   .bottom-nav button { transition: none; }
   .bottom-nav button:active { transform: none; }
 }
+
+/* #170 slice 29: skeleton tìm chuyến mobile app-like. Slice 3 mới
+   pulse mờ toàn cục; search thật chờ ~10s nên mobile cần shimmer
+   quét sáng kiểu app + chấm trạng thái primary. Chỉ CSS <=767px;
+   desktop giữ pulse slice 3, markup/aria/handler giữ nguyên. */
+@media (max-width: 767px) {
+  .search-skeleton p {
+    display: flex; align-items: center; gap: 10px;
+    font-size: 16px; line-height: 1.4;
+  }
+  .search-skeleton p::before {
+    content: ""; flex: none; width: 10px; height: 10px;
+    border-radius: 50%; background: var(--primary);
+    animation: skeleton-dot 1.2s ease-in-out infinite;
+  }
+  .skeleton-card {
+    border-radius: 16px; padding: 16px; gap: 12px;
+    box-shadow: var(--shadow-card);
+  }
+  .skeleton-bar {
+    height: 14px;
+    background: linear-gradient(100deg, var(--border) 40%,
+      var(--bg) 50%, var(--border) 60%);
+    background-size: 200% 100%;
+    animation: skeleton-shimmer 1.4s linear infinite;
+  }
+  .skeleton-bar.w80 { height: 26px; }
+  .skeleton-bar:nth-child(2) { animation-delay: .12s; }
+  .skeleton-bar:nth-child(3) { animation-delay: .24s; }
+}
+@keyframes skeleton-shimmer {
+  from { background-position: 120% 0; }
+  to { background-position: -80% 0; }
+}
+@keyframes skeleton-dot {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: .45; transform: scale(.8); }
+}
+@media (max-width: 767px) and (prefers-reduced-motion: reduce) {
+  .skeleton-bar, .search-skeleton p::before { animation: none; }
+}
