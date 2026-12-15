@@ -221,19 +221,40 @@ function amount(v: unknown): number {
   // "1,940,362", "1 940 362") is a plausible provider amount, but
   // Number() reads the first as 1.94 — a 2đ fare total / QR amount
   // inviting a 2đ payment — and the others as NaN, hiding the
-  // total. Strip separators only from a well-formed grouping
-  // (1-3 leading digits, then groups of exactly 3); a plain
-  // decimal ("0.4", "1940362.5") keeps its old meaning and a
-  // malformed grouping invents nothing.
-  const grouped = typeof v === "string" &&
-    /^\d{1,3}([.,\s]\d{3})+$/.test(v.trim())
-    ? v.trim().replace(/[.,\s]/g, "")
-    : v;
-  const n = typeof grouped === "string" && grouped.trim()
-    ? Number(grouped) : num(grouped);
+  // total. Parse strings strictly instead of Number(): one
+  // consistent grouping separator (1-3 leading digits, then groups
+  // of exactly 3), an optional decimal tail on the *other*
+  // separator ("1.940.362,50", "1,940,362.50"), an optional VND/₫/đ
+  // affix, and plain decimals with either separator ("0.4",
+  // "1940362.5", "1940362,5"). QA #288: mixed separators
+  // ("1.940,362" is 1940.362, not 1940362), malformed groupings
+  // ("1.940.36") and garbage forms Number() would invent a value
+  // from ("0x1E8480") are no amount, so the next candidate wins.
+  let n = num(v);
+  if (typeof v === "string") {
+    const s = v.trim().replace(/\s+/g, " ")
+      .replace(/^(?:vnd|vnđ|₫|đ) ?/i, "")
+      .replace(/ ?(?:vnd|vnđ|₫|đ)$/i, "")
+      .replace(/^\+/, "");
+    const grouped = /^(\d{1,3})([., ])(\d{3}(?:\2\d{3})*)(?:([.,])(\d+))?$/
+      .exec(s);
+    if (grouped && (!grouped[4] || grouped[4] !== grouped[2])) {
+      n = Number(
+        grouped[1] + grouped[3].replace(/[., ]/g, "") +
+        (grouped[5] ? `.${grouped[5]}` : ""),
+      );
+    } else if (/^\d+(?:[.,]\d+)?(?:[eE][+-]?\d+)?$/.test(s) &&
+        !/^\d{1,3}[.,]\d{3}(?:[.,]\d+)?$/.test(s)) {
+      // Plain decimal; the grouped shape above already claimed
+      // "1,940" and a same-separator tail is a malformed grouping.
+      n = Number(s.replace(",", "."));
+    } else {
+      n = 0;
+    }
+  }
   if (!Number.isFinite(n) || n <= 0) return 0;
   const rounded = Math.round(n);
-  return rounded > 0 ? rounded : 0;
+  return rounded > 0 && rounded <= Number.MAX_SAFE_INTEGER ? rounded : 0;
 }
 
 /** #171: QR instructions from one record, or null unless the QR URL

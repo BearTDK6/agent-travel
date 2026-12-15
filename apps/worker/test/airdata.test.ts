@@ -569,6 +569,33 @@ describe("AirdataDevBookProvider (#162)", () => {
     expect(parseBookingResponse({
       bookingCode: "DRAFT-TEST1", paymentAmount: "1940362.5",
     })?.fareTotalVnd).toBe(1940363);
+    // QA #288: grouped with a decimal tail on the other separator
+    // or a currency affix is the same amount, not no amount.
+    for (const paymentAmount of [
+      "1.940.361,50", "1,940,361.50", "1 940 361,50",
+      "1.940.362 VND", "VND 1.940.362", "1.940.362₫", "1940361,5",
+    ]) {
+      const parsed = parseBookingResponse({
+        ...QR_ORDER_RESPONSE, paymentAmount,
+      });
+      expect(parsed?.fareTotalVnd).toBe(1940362);
+      expect(parsed?.paymentInstructions?.paymentAmountVnd).toBe(1940362);
+    }
+    // Mixed separators are a decimal tail, never a second grouping:
+    // "1.940,362" is 1940.362, not 1940362.
+    for (const paymentAmount of ["1.940,362", "1,940.362", "1 940.362"]) {
+      expect(parseBookingResponse({
+        bookingCode: "DRAFT-TEST1", paymentAmount,
+      })?.fareTotalVnd).toBe(1940);
+    }
+    // Garbage Number() would invent a value from falls through.
+    expect(parseBookingResponse({
+      bookingCode: "DRAFT-TEST1", paymentAmount: "0x1E8480",
+      priceHold: 1200000,
+    })?.fareTotalVnd).toBe(1200000);
+    expect(parsePaymentInstructions({
+      ...QR_ORDER_RESPONSE, paymentAmount: "999.999.999.999.999.999",
+    })).toBeNull();
   });
 
   it("garbage timeHold never hides the real hold deadline (#171)", () => {
