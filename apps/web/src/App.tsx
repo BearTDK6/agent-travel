@@ -998,6 +998,24 @@ function ResultsScreen(p: {
   // so this state never changes desktop behaviour.
   const [filtersOpen, setFiltersOpen] = useState(false);
   const filterToggleRef = useRef<HTMLButtonElement>(null);
+  const filterCloseRef = useRef<HTMLButtonElement>(null);
+  // #170 slice 6: at <=767px the open panel is a bottom-sheet
+  // (styles.css) — lock background scroll and move focus to the
+  // sheet's close button. Desktop keeps the always-visible panel,
+  // so neither effect may run there.
+  useEffect(() => {
+    if (!filtersOpen || !window.matchMedia("(max-width: 767px)").matches) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    filterCloseRef.current?.focus({ preventScroll: true });
+    return () => { document.body.style.overflow = prevOverflow; };
+  }, [filtersOpen]);
+  function closeFilters() {
+    setFiltersOpen(false);
+    if (filterToggleRef.current?.offsetParent !== null) {
+      filterToggleRef.current?.focus();
+    }
+  }
   const [sort, setSort] = useState<SortMode>("price");
   // OTA-023: which offer's package-comparison table is open (one at a time).
   const [compareOfferId, setCompareOfferId] = useState<string | null>(null);
@@ -1070,18 +1088,27 @@ function ResultsScreen(p: {
             onClick={() => setSort(o.id)}>{o.label}</button>
         ))}
       </div>
+      {/* #170 slice 6: backdrop for the mobile filter bottom-sheet;
+          rendered only while open, hidden entirely on desktop. */}
+      {filtersOpen && (
+        <button type="button" className="filter-backdrop"
+          aria-label="Đóng bộ lọc" onClick={closeFilters} />
+      )}
       <div id="results-filters"
         className={filtersOpen ? "card filters open" : "card filters"}
         onKeyDown={(e) => {
-          // Esc inside the open drawer closes it and returns focus
+          // Esc inside the open sheet closes it and returns focus
           // to the toggle (only while the toggle is rendered).
-          if (e.key === "Escape" && filtersOpen) {
-            setFiltersOpen(false);
-            if (filterToggleRef.current?.offsetParent !== null) {
-              filterToggleRef.current?.focus();
-            }
-          }
+          if (e.key === "Escape" && filtersOpen) closeFilters();
         }}>
+        {/* Sheet header/actions: mobile-only (styles.css slice 6);
+            desktop keeps the plain always-visible panel. */}
+        <div className="filter-sheet-head">
+          <strong>Bộ lọc</strong>
+          <button type="button" className="filter-sheet-close"
+            ref={filterCloseRef} aria-label="Đóng bộ lọc"
+            onClick={closeFilters}>✕</button>
+        </div>
         <div className="filter-group">
           <span>Hãng bay</span>
           {airlines.map(([code, name]) => (
@@ -1106,8 +1133,15 @@ function ResultsScreen(p: {
             ))}
           </select>
           {hasFilters && (
-            <button type="button" className="btn ghost" onClick={clearFilters}>Xóa bộ lọc</button>
+            <button type="button" className="btn ghost clear-filters-inline" onClick={clearFilters}>Xóa bộ lọc</button>
           )}
+        </div>
+        <div className="filter-sheet-actions">
+          <button type="button" className="btn ghost" disabled={!hasFilters}
+            onClick={clearFilters}>Xóa bộ lọc</button>
+          <button type="button" className="btn primary" onClick={closeFilters}>
+            {`Xem ${offers.length} chuyến`}
+          </button>
         </div>
       </div>
       <p className="muted" aria-live="polite" ref={countRef} tabIndex={-1}>
