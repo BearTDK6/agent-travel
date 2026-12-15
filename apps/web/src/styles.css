@@ -3270,3 +3270,24 @@ input[type="date"]::-webkit-datetime-edit { text-align: left; }
     overflow-wrap: anywhere; min-width: 0;
   }
 }
+
+/* #170 slice 72: vỏ thẻ Tra cứu đơn mobile app-like. Thẻ đã
+   bo 20 đệm 18 từ slice 41 nhưng chưa có bóng thẻ, dòng giới
+   thiệu nằm trần chữ 15 nên lệch hệ thẻ bo 20 + dòng phụ
+   inset bo 14 của các slice gần đây. Nay <=767px thẻ thêm
+   bóng thẻ, dòng giới thiệu hàng inset nền token đệm 12/14
+   chữ 15/1.6 tabular, nội dung dài xuống dòng không cắt.
+   Biểu mẫu OTP, aria và desktop >=768px giữ nguyên.
+   Chỉ CSS mobile. Màu theo token. */
+@media (max-width: 767px) {
+  .card.lookup-card {
+    box-shadow: var(--shadow-card);
+  }
+  .lookup-card > .muted {
+    background: var(--bg); border: 1px solid var(--border);
+    border-radius: 14px; padding: 12px 14px;
+    font-size: 15px; line-height: 1.6;
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere; min-width: 0;
+  }
+}
