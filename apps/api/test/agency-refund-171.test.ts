@@ -1,0 +1,216 @@
+/* eslint-disable @typescript-eslint/no-explicit-any -- test JSON bodies */
+/**
+ * #171: structured recording of the manual agency cancel/refund
+ * outcome for provider-collected (Airdata QR) orders. Evidence only:
+ * a structured support note + audit entry; no money moves, no
+ * provider call, order status and gateway refund totals unchanged.
+ * Fake values only.
+ */
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { randomUUID } from "node:crypto";
+import type { Server } from "node:http";
+import { createApp } from "../src/app.js";
+import { InMemoryStore } from "../src/store.js";
+import { DEFAULT_SYSTEM_CONFIG } from "@ota/contracts";
+
+const LEAD_TOKEN = "fake-lead-token-171-agency";
+const AGENT1_TOKEN = "fake-agent1-token-171-agency";
+const AGENT2_TOKEN = "fake-agent2-token-171-agency";
+const STAFF_ENV =
+  `lead1:support_lead:${LEAD_TOKEN},agent1:support:${AGENT1_TOKEN},` +
+  `agent2:support:${AGENT2_TOKEN}`;
+
+const servers: Server[] = [];
+let savedStaffEnv: string | undefined;
+afterAll(() => {
+  servers.forEach((s) => s.close());
+  if (savedStaffEnv === undefined) delete process.env.SUPPORT_STAFF;
+  else process.env.SUPPORT_STAFF = savedStaffEnv;
+});
+
+describe("#171 manual agency refund recording", () => {
+  let store: InMemoryStore;
+  let base: string;
+
+  beforeAll(async () => {
+    savedStaffEnv = process.env.SUPPORT_STAFF;
+    process.env.SUPPORT_STAFF = STAFF_ENV;
+    store = new InMemoryStore({
+      ...DEFAULT_SYSTEM_CONFIG,
+      featureFlags: { hold: true, payment: false, ticketing: false },
+    });
+    const server = createApp(store).listen(0);
+    servers.push(server);
+    const address = server.address();
+    if (typeof address !== "object" || address === null) {
+      throw new Error("no address");
+    }
+    base = `http://127.0.0.1:${address.port}`;
+  });
+
+  const support = async (
+    method: string, path: string, token: string, body?: unknown,
+  ) => {
+    const r = await fetch(`${base}${path}`, {
+      method,
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${token}`,
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    return { status: r.status, body: await r.json().catch(() => null) as any };
+  };
+
+  /** HELD provider-paid order via the real HTTP flow, worker outcome
+   *  simulated on the in-memory record (like OTA-060 tests). */
+  async function providerPaidOrder(providerPaid = true) {
+    const sessionRes = await fetch(`${base}/api/v1/session`);
+    const cookie = (sessionRes.headers.get("set-cookie") ?? "").split(";")[0];
+    const session = await sessionRes.json();
+    const sessionId = cookie.split("=")[1].split(".")[0];
+    const call = async (method: string, path: string, body?: unknown,
+      headers: Record<string, string> = {}) => {
+      const r = await fetch(`${base}${path}`, {
+        method,
+        headers: {
+          "content-type": "application/json", cookie,
+          ...(method === "POST" ? { "x-csrf-token": session.csrfToken } : {}),
+          ...headers,
+        },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+      return { status: r.status, body: await r.json().catch(() => null) as any };
+    };
+    const departureDate = new Date(Date.now() + 14 * 24 * 3600_000)
+      .toISOString().slice(0, 10);
+    const created = await call("POST", "/api/v1/flight-searches", {
+      origin: "HAN", destination: "SGN", departureDate,
+      passengers: { adults: 1, children: 0, infants: 0 },
+      scenario: "success",
+    });
+    expect(created.status).toBe(202);
+    const search = await call(
+      "GET", `/api/v1/flight-searches/${created.body.searchId}`);
+    const offer = search.body.offers[0];
+    const quote = await call("POST", "/api/v1/flight-quotes", {
+      searchId: created.body.searchId, offerId: offer.offerId,
+      packageId: offer.farePackages[0].packageId,
+    });
+    expect(quote.status).toBe(201);
+    const order = await call("POST", "/api/v1/orders", {
+      quoteId: quote.body.quoteId,
+      passengers: [{
+        type: "ADT", firstName: "Van A", lastName: "Nguyen",
+        dateOfBirth: "1990-01-01",
+      }],
+      contact: {
+        name: "Nguyen Van A", email: "a@example.com", phone: "0901234567",
+      },
+      acceptedTerms: true,
+    }, { "Idempotency-Key": `agency171-${randomUUID()}` });
+    expect(order.status).toBe(201);
+    const record = await store.getOrder(order.body.orderId, sessionId);
+    expect(record).not.toBeNull();
+    record!.status = "HELD";
+    record!.holdUntil = new Date(Date.now() + 3600_000).toISOString();
+    record!.payBy = record!.holdUntil;
+    record!.pnr = "FAKEPN";
+    record!.holdCode = "FAKEPN";
+    record!.bookedTotalPriceVnd = 1_940_362;
+    record!.providerPaymentStatus = providerPaid ? "PAID" : "PENDING_PAYMENT";
+    return { orderId: order.body.orderId as string, record: record! };
+  }
+
+  it("offers record-agency-refund only for agency-held money and records outcome", async () => {
+    const { orderId, record } = await providerPaidOrder();
+    const detail = await support(
+      "GET", `/api/v1/support/orders/${orderId}`, AGENT1_TOKEN);
+    expect(detail.status).toBe(200);
+    expect(detail.body.actions).toContain("record-agency-refund");
+    expect(detail.body.actions).not.toContain("record-refund");
+    expect(detail.body.operations.payment.providerPaidAmountVnd)
+      .toBe(1_940_362);
+
+    const claim = await support(
+      "POST", `/api/v1/support/orders/${orderId}/claim`, AGENT1_TOKEN, {});
+    expect(claim.status).toBe(200);
+
+    const res = await support(
+      "POST", `/api/v1/support/orders/${orderId}/agency-refunds`,
+      AGENT1_TOKEN,
+      { outcome: "REFUNDED", amountVnd: 1_900_000, evidenceRef: "AG-2026-001" });
+    expect(res.status).toBe(201);
+    expect(res.body.recordedOnly).toBe(true);
+    expect(res.body.agencyRefund).toMatchObject({
+      orderId, outcome: "REFUNDED", amountVnd: 1_900_000,
+      agencyHeldVnd: 1_940_362, recordedBy: "agent1",
+    });
+
+    const after = await support(
+      "GET", `/api/v1/support/orders/${orderId}`, AGENT1_TOKEN);
+    expect(after.body.notes.map((n: any) => n.body)).toContain(
+      "[agency-refund] outcome=REFUNDED amountVnd=1900000 evidenceRef=AG-2026-001");
+    // Recording moves nothing: status + gateway refund totals intact.
+    expect(record.status).toBe("HELD");
+    expect(after.body.operations.payment.refundedTotalVnd).toBe(0);
+    const audit = store.supportAuditLog()
+      .filter((e) => e.action === "AGENCY_REFUND");
+    expect(audit).toHaveLength(1);
+    expect(audit[0].detail).toMatchObject({
+      outcome: "REFUNDED", amountVnd: 1_900_000,
+    });
+    expect(JSON.stringify(audit[0].detail)).not.toContain("AG-2026-001");
+  });
+
+  it("rejects over-amount, bad outcome/evidence and non-provider-paid orders", async () => {
+    const { orderId } = await providerPaidOrder();
+    await support(
+      "POST", `/api/v1/support/orders/${orderId}/claim`, AGENT1_TOKEN, {});
+    const post = (body: unknown) => support(
+      "POST", `/api/v1/support/orders/${orderId}/agency-refunds`,
+      AGENT1_TOKEN, body);
+    expect((await post({
+      outcome: "APPROVED", amountVnd: 1_940_363, evidenceRef: "AG-1",
+    })).status).toBe(400);
+    expect((await post({
+      outcome: "DONE", amountVnd: 1000, evidenceRef: "AG-1",
+    })).status).toBe(400);
+    expect((await post({
+      outcome: "APPROVED", amountVnd: 1000, evidenceRef: "a b@c",
+    })).status).toBe(400);
+    expect((await post({
+      outcome: "APPROVED", amountVnd: 0, evidenceRef: "AG-1",
+    })).status).toBe(400);
+
+    const unpaid = await providerPaidOrder(false);
+    const detail = await support(
+      "GET", `/api/v1/support/orders/${unpaid.orderId}`, AGENT1_TOKEN);
+    expect(detail.body.actions).not.toContain("record-agency-refund");
+    await support("POST",
+      `/api/v1/support/orders/${unpaid.orderId}/claim`, AGENT1_TOKEN, {});
+    const res = await support(
+      "POST", `/api/v1/support/orders/${unpaid.orderId}/agency-refunds`,
+      AGENT1_TOKEN,
+      { outcome: "REQUESTED", amountVnd: 1000, evidenceRef: "AG-2" });
+    expect(res.status).toBe(409);
+    expect(res.body.error?.code ?? res.body.code)
+      .toBe("AGENCY_REFUND_NOT_APPLICABLE");
+  });
+
+  it("only the assignee or a lead may record", async () => {
+    const { orderId } = await providerPaidOrder();
+    await support(
+      "POST", `/api/v1/support/orders/${orderId}/claim`, AGENT1_TOKEN, {});
+    const denied = await support(
+      "POST", `/api/v1/support/orders/${orderId}/agency-refunds`,
+      AGENT2_TOKEN,
+      { outcome: "REQUESTED", amountVnd: 1000, evidenceRef: "AG-3" });
+    expect(denied.status).toBe(403);
+    const lead = await support(
+      "POST", `/api/v1/support/orders/${orderId}/agency-refunds`,
+      LEAD_TOKEN,
+      { outcome: "REQUESTED", amountVnd: 1000, evidenceRef: "AG-3" });
+    expect(lead.status).toBe(201);
+  });
+});

@@ -216,7 +216,20 @@ export interface LookupOrderView {
  *  document number ever reaches this type. */
 export type SupportAction =
   | "claim" | "note" | "sync" | "release"
-  | "record-refund" | "issue-ticket" | "reconcile-ticketing";
+  | "record-refund" | "issue-ticket" | "reconcile-ticketing"
+  /** #171: record manual agency refund outcome (evidence only). */
+  | "record-agency-refund";
+/** #171: manual agency cancel/refund outcome recorded by staff. */
+export type AgencyRefundOutcome =
+  | "REQUESTED" | "APPROVED" | "REFUNDED" | "REJECTED";
+export interface SupportAgencyRefundResponse {
+  agencyRefund: {
+    noteId: string; orderId: string; outcome: AgencyRefundOutcome;
+    amountVnd: number; agencyHeldVnd: number;
+    recordedBy: string; createdAt: string;
+  };
+  recordedOnly: true;
+}
 export type SupportQueue = "paid-not-ticketed" | "discrepancy";
 export type SupportDiscrepancyReason =
   | "LATE_PAID" | "PARTIAL_REFUND" | "PRICE_MISMATCH"

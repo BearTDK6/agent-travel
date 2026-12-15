@@ -847,7 +847,14 @@ export type SupportTicketingState =
   | "not-started" | "issuing" | "unknown" | "failed" | "ticketed";
 export type SupportAction =
   | "claim" | "note" | "sync" | "release"
-  | "record-refund" | "issue-ticket" | "reconcile-ticketing";
+  | "record-refund" | "issue-ticket" | "reconcile-ticketing"
+  /** #171: record a manual agency cancel/refund outcome (evidence
+   *  only — no cancel/refund API exists, no money moves here). */
+  | "record-agency-refund";
+/** #171: outcome of the manual agency cancel/refund, as reported by
+ *  the agency and recorded by staff. */
+export type AgencyRefundOutcome =
+  | "REQUESTED" | "APPROVED" | "REFUNDED" | "REJECTED";
 export interface SupportOperations {
   queues: SupportQueue[];
   discrepancyReasons: SupportDiscrepancyReason[];
@@ -859,7 +866,8 @@ export interface SupportOperations {
     /** #171: amount the provider/agency collected itself (Airdata QR,
      *  no gateway transaction); 0/absent for gateway-collected orders.
      *  > 0 means cancel/refund is manual via the agency — there is no
-     *  record-refund action for this money. */
+     *  gateway record-refund for this money; staff record the agency
+     *  outcome via the record-agency-refund action instead. */
     providerPaidAmountVnd?: number;
     /** Cumulative recorded refunds for the order, VND. */
     refundedTotalVnd: number;

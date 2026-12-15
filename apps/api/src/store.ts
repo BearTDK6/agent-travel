@@ -556,6 +556,8 @@ export type SupportAuditAction =
   | "SEARCH" | "VIEW" | "CLAIM" | "REASSIGN" | "RELEASE" | "NOTE" | "SYNC"
   /** OTA-055: staff payment reconciliation / refund recording. */
   | "PAYMENT_RECONCILIATION" | "PAYMENT_REFUND"
+  /** #171: staff recording of a manual agency refund outcome. */
+  | "AGENCY_REFUND"
   /** OTA-056: staff ticket issuance / ticketing reconcile. */
   | "TICKETING" | "TICKETING_RECONCILE"
   | "DENIED" | "AUTH_DENIED";

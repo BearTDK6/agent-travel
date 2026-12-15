@@ -2,6 +2,7 @@ import type {
   Airport, CabinClass, ContactInput, LookupChallenge, LookupGrant, LookupOrderView,
   Offer, Order, PassengerCounts, PassengerInput, PaymentStatusResponse,
   PaymentTransaction, Quote, Scenario, SearchResult,
+  AgencyRefundOutcome, SupportAgencyRefundResponse,
   SupportNote, SupportOrder, SupportOrderDetail, SupportRefundReason,
   SupportRefundResponse, SupportTicketingResponse, TripType,
 } from "./types.js";
@@ -319,6 +320,14 @@ export const supportApi = {
       method: "POST", body: JSON.stringify(body),
       headers: { "Idempotency-Key": idempotencyKey },
     }),
+  /** #171: record a manual agency refund outcome (recordedOnly —
+   *  no cancel/refund API exists, no money moves). */
+  recordAgencyRefund: (
+    token: string, orderId: string,
+    body: { outcome: AgencyRefundOutcome; amountVnd: number; evidenceRef: string },
+  ) => supportRequest<SupportAgencyRefundResponse>(
+    token, `${supportOrderPath(orderId)}/agency-refunds`,
+    { method: "POST", body: JSON.stringify(body) }),
   /** OTA-060/056: initiate fake ticket issuance (single initiator
    *  server-side; UNKNOWN must be reconciled, never re-issued). */
   issueTicket: (

@@ -46,13 +46,15 @@ describe("server-offered actions only (OTA-047 + OTA-060)", () => {
     expect(SUPPORT_ACTIONS).toEqual([
       "claim", "note", "sync", "release",
       "record-refund", "issue-ticket", "reconcile-ticketing",
+      "record-agency-refund",
     ]);
     expect(allowedSupportActions([
-      "reconcile-ticketing", "issue-ticket", "record-refund",
-      "release", "sync", "note", "claim",
+      "record-agency-refund", "reconcile-ticketing", "issue-ticket",
+      "record-refund", "release", "sync", "note", "claim",
     ])).toEqual([
       "claim", "note", "sync", "release",
       "record-refund", "issue-ticket", "reconcile-ticketing",
+      "record-agency-refund",
     ]);
     // Even a hostile/buggy payload cannot surface a collect/re-book
     // or real-money action; only the exact server action names pass.

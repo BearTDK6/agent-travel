@@ -2,7 +2,8 @@ import { useCallback, useRef, useState } from "react";
 import { ApiError, supportApi } from "./api.js";
 import { PASSENGER_LABEL, formatDateTimeVi, formatDateVi, formatVnd } from "./format.js";
 import {
-  DEFAULT_SUPPORT_FILTERS, EMPTY_SUPPORT_REFUND_FORM, SUPPORT_NOTE_MAX_CHARS,
+  AGENCY_REFUND_OUTCOMES, DEFAULT_SUPPORT_FILTERS, EMPTY_AGENCY_REFUND_FORM,
+  EMPTY_SUPPORT_REFUND_FORM, SUPPORT_NOTE_MAX_CHARS,
   SUPPORT_PROVIDER_PAID_NOTICE, SUPPORT_QUEUES, SUPPORT_REFUND_REASONS,
   SUPPORT_STATUSES,
   SupportIdempotencyKeeper, allowedSupportActions, buildSupportQuery,
@@ -11,12 +12,13 @@ import {
   supportLastCheckedAt, supportPaymentStateLabel, supportProviderPaidAmountVnd,
   supportRefundFingerprint,
   supportStatusLabel, supportTicketingFingerprint, supportTicketingStateLabel,
-  supportTimeline, validateSupportFilters, validateSupportNote,
-  validateSupportRefund,
-  type SupportFilters, type SupportRefundForm,
+  supportTimeline, validateAgencyRefund, validateSupportFilters,
+  validateSupportNote, validateSupportRefund,
+  type AgencyRefundForm, type SupportFilters, type SupportRefundForm,
 } from "./logic.js";
 import type {
-  SupportOrder, SupportOrderDetail, SupportQueue, SupportRefundReason,
+  AgencyRefundOutcome, SupportOrder, SupportOrderDetail, SupportQueue,
+  SupportRefundReason,
 } from "./types.js";
 
 /** OTA-047 (#48): minimal internal support console over the OTA-042 API
@@ -42,6 +44,8 @@ export default function SupportScreen(p: { onExit: () => void }) {
   const [noteBody, setNoteBody] = useState("");
   const [refundForm, setRefundForm] =
     useState<SupportRefundForm>(EMPTY_SUPPORT_REFUND_FORM);
+  const [agencyRefundForm, setAgencyRefundForm] =
+    useState<AgencyRefundForm>(EMPTY_AGENCY_REFUND_FORM);
   /** Inline confirmation for fake-ticket issue/reconcile (OTA-060). */
   const [confirmOps, setConfirmOps] = useState<"issue" | "reconcile" | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -56,7 +60,8 @@ export default function SupportScreen(p: { onExit: () => void }) {
   const logout = useCallback((message?: string) => {
     setToken(null); setTokenInput("");
     setCases(null); setDetail(null); setNoteBody("");
-    setRefundForm(EMPTY_SUPPORT_REFUND_FORM); setConfirmOps(null);
+    setRefundForm(EMPTY_SUPPORT_REFUND_FORM);
+    setAgencyRefundForm(EMPTY_AGENCY_REFUND_FORM); setConfirmOps(null);
     refundKeys.current.clear(); issueKeys.current.clear();
     setFilters(DEFAULT_SUPPORT_FILTERS);
     setNotice(null);
@@ -127,6 +132,7 @@ export default function SupportScreen(p: { onExit: () => void }) {
       setDetail(await supportApi.get(token, orderId));
       setNoteBody("");
       setRefundForm(EMPTY_SUPPORT_REFUND_FORM);
+      setAgencyRefundForm(EMPTY_AGENCY_REFUND_FORM);
       setConfirmOps(null);
       refundKeys.current.clear(); issueKeys.current.clear();
     } catch (e) { fail(e, "Chưa mở được chi tiết ca. Vui lòng thử lại."); }
@@ -139,7 +145,7 @@ export default function SupportScreen(p: { onExit: () => void }) {
    *  server truth. Writes stay assignee-or-lead server-side; a 403/409
    *  surfaces through supportErrorMessage. */
   async function act(
-    kind: "claim" | "release" | "sync" | "note" | "refund" | "issue" | "reconcile",
+    kind: "claim" | "release" | "sync" | "note" | "refund" | "issue" | "reconcile" | "agency-refund",
   ) {
     if (!token || !detail || busy) return;
     if (kind === "note") {
@@ -154,6 +160,12 @@ export default function SupportScreen(p: { onExit: () => void }) {
         setError("Máy chủ chưa mở ghi nhận hoàn cho ca này. Vui lòng tải lại chi tiết.");
         return;
       }
+    }
+    if (kind === "agency-refund") {
+      const invalid = validateAgencyRefund(
+        agencyRefundForm,
+        supportProviderPaidAmountVnd(detail.operations.payment));
+      if (invalid) { setError(invalid); return; }
     }
     if (kind === "issue" && !detail.operations.ticketing.paymentTransactionId) {
       setError("Máy chủ chưa mở xuất vé giả cho ca này. Vui lòng tải lại chi tiết.");
@@ -198,6 +210,19 @@ export default function SupportScreen(p: { onExit: () => void }) {
         setNotice(r.duplicate
           ? `Bằng chứng hoàn ca ${detail.orderCode} đã được ghi trước đó (không ghi trùng). Chỉ ghi nhận — hệ thống không chuyển tiền.`
           : `Đã ghi nhận bằng chứng hoàn ${formatVnd(amountVnd)} cho ca ${detail.orderCode} (tổng đã ghi hoàn: ${formatVnd(r.refundedTotalVnd)}). Chỉ ghi nhận — hệ thống không chuyển tiền.`);
+      } else if (kind === "agency-refund") {
+        const amountVnd =
+          parseSupportRefundAmount(agencyRefundForm.amountVnd) as number;
+        await supportApi.recordAgencyRefund(token, detail.orderId, {
+          outcome: agencyRefundForm.outcome as AgencyRefundOutcome,
+          amountVnd,
+          evidenceRef: agencyRefundForm.evidenceRef.trim(),
+        });
+        setAgencyRefundForm(EMPTY_AGENCY_REFUND_FORM);
+        setNotice(
+          `Đã ghi nhận kết quả hoàn thủ công agency cho ca ${detail.orderCode} ` +
+          `(${formatVnd(amountVnd)}). Chỉ ghi nhận — hệ thống không chuyển tiền, ` +
+          "agency xử lý hoàn ngoài hệ thống.");
       } else if (kind === "issue") {
         const paymentTransactionId =
           detail.operations.ticketing.paymentTransactionId as string;
@@ -593,6 +618,58 @@ export default function SupportScreen(p: { onExit: () => void }) {
                   <button type="button" className="btn primary" disabled={!!busy}
                     onClick={() => void act("refund")}>
                     {busy === "refund" ? "Đang ghi nhận…" : "Ghi nhận hoàn (không chuyển tiền)"}
+                  </button>
+                </fieldset>
+              )}
+
+
+              {actions.includes("record-agency-refund") && (
+                <fieldset className="support-ops-form">
+                  <legend>Ghi nhận hoàn thủ công qua agency</legend>
+                  <p className="muted">Tiền do agency/provider giữ, không có API
+                    hủy/hoàn — ghi lại kết quả agency đã báo. Thao tác này
+                    <strong> không chuyển tiền</strong> và không hứa khách hoàn
+                    tự động. Agency đang giữ:{" "}
+                    {formatVnd(supportProviderPaidAmountVnd(
+                      detail.operations.payment))}.</p>
+                  <div className="field">
+                    <label htmlFor="support-agency-refund-outcome">
+                      Kết quả agency báo</label>
+                    <select id="support-agency-refund-outcome"
+                      value={agencyRefundForm.outcome}
+                      onChange={(e) => setAgencyRefundForm(
+                        { ...agencyRefundForm, outcome: e.target.value })}>
+                      {AGENCY_REFUND_OUTCOMES.map((o) => (
+                        <option key={o.id} value={o.id}>{o.label}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="field">
+                    <label htmlFor="support-agency-refund-amount">
+                      Số tiền ghi nhận (VND)</label>
+                    <input id="support-agency-refund-amount" inputMode="numeric"
+                      autoComplete="off" value={agencyRefundForm.amountVnd}
+                      onChange={(e) => setAgencyRefundForm(
+                        { ...agencyRefundForm, amountVnd: e.target.value })}
+                      placeholder="Ví dụ: 500000" />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="support-agency-refund-evidence">
+                      Mã bằng chứng</label>
+                    <input id="support-agency-refund-evidence" autoComplete="off"
+                      autoCapitalize="off" spellCheck={false}
+                      value={agencyRefundForm.evidenceRef}
+                      onChange={(e) => setAgencyRefundForm(
+                        { ...agencyRefundForm, evidenceRef: e.target.value })}
+                      placeholder="Ví dụ: AG-2026-001" />
+                    <small className="muted">Chỉ nhập mã đối chiếu đã làm sạch,
+                      không nhập thông tin cá nhân của khách.</small>
+                  </div>
+                  <button type="button" className="btn primary" disabled={!!busy}
+                    onClick={() => void act("agency-refund")}>
+                    {busy === "agency-refund"
+                      ? "Đang ghi nhận…"
+                      : "Ghi nhận hoàn agency (không chuyển tiền)"}
                   </button>
                 </fieldset>
               )}

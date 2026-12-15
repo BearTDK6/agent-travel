@@ -13,7 +13,7 @@ import type {
   RetrieveComparison,
   OrderConfirmationStage, OrderConfirmationSummary,
   PaymentRefundReason, PaymentStatusSummary, Scenario,
-  SupportAction, SupportOperations, SupportQueue,
+  AgencyRefundOutcome, SupportAction, SupportOperations, SupportQueue,
 } from "@ota/contracts";
 import {
   directionPricesOf, fakeOffers, filterOffersByCriteria, mergePriceBreakdowns,
@@ -683,6 +683,11 @@ function supportOrderView(
       documents: derived.documents,
     },
   };
+  // #171: agency-held money has no gateway refund; staff record the
+  // manual agency outcome instead (evidence only, no money moves).
+  if (derived.providerPaidAmountVnd > 0) {
+    actions.push("record-agency-refund");
+  }
   if (modes.paymentGatewayEnabled && derived.refundTransactionId) {
     actions.push("record-refund");
     operations.payment.paymentTransactionId = derived.refundTransactionId;
@@ -2038,6 +2043,65 @@ export function createApp(
       retrieveId: request.retrieveId, status: request.status,
     });
     res.status(202).json({ retrieveId: request.retrieveId, orderId, status: request.status });
+  }));
+
+
+  // #171: record the outcome of the manual agency cancel/refund for
+  // provider-collected (Airdata QR) orders. The partner has no
+  // cancel/refund API, so this is evidence recording only: a
+  // structured support note + audit entry. It never moves money,
+  // never calls the provider, and never changes order status or the
+  // gateway refund totals. Only offered while the agency holds the
+  // money (providerPaidAmountVnd > 0); amount is capped at that sum.
+  const AGENCY_REFUND_OUTCOMES: AgencyRefundOutcome[] = [
+    "REQUESTED", "APPROVED", "REFUNDED", "REJECTED",
+  ];
+  app.post("/api/v1/support/orders/:orderId/agency-refunds", wrap(async (req, res) => {
+    const staff = await requireSupport(req, res);
+    if (!staff) return;
+    const orderId = String(req.params.orderId);
+    if (!UUID_RE.test(orderId)) throw errNotFound("Đơn hàng");
+    const body = req.body as unknown;
+    if (!isRecord(body)) return badRequest(res, "Nội dung ghi nhận hoàn agency không hợp lệ.");
+    const { outcome, amountVnd, evidenceRef } = body;
+    if (typeof outcome !== "string" ||
+        !AGENCY_REFUND_OUTCOMES.includes(outcome as AgencyRefundOutcome) ||
+        typeof amountVnd !== "number" || !Number.isSafeInteger(amountVnd) ||
+        amountVnd <= 0 ||
+        typeof evidenceRef !== "string" ||
+        !/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/.test(evidenceRef)) {
+      return badRequest(
+        res,
+        "Ghi nhận hoàn agency cần outcome (REQUESTED/APPROVED/REFUNDED/REJECTED), " +
+        "amountVnd nguyên dương và evidenceRef (mã bằng chứng, tối đa 128 ký tự an toàn).",
+      );
+    }
+    const supportCase = await store.getSupportCase(orderId);
+    if (!supportCase) throw errNotFound("Đơn hàng");
+    const agencyHeldVnd = supportCase.operations.providerPaidAmountVnd;
+    if (agencyHeldVnd <= 0) {
+      return fail(res, 409, "AGENCY_REFUND_NOT_APPLICABLE",
+        "Đơn này không có tiền agency/provider giữ để ghi nhận hoàn thủ công.");
+    }
+    if (amountVnd > agencyHeldVnd) {
+      return badRequest(res,
+        "Số tiền ghi nhận vượt quá số tiền agency/provider đang giữ của đơn này.");
+    }
+    const text = `[agency-refund] outcome=${outcome} amountVnd=${amountVnd} ` +
+      `evidenceRef=${evidenceRef}`;
+    const note = await supportWrite(staff, "AGENCY_REFUND", orderId, () =>
+      store.supportAddNote(orderId, staff.id, staff.role, text));
+    // Audit outcome/amount/note id — never the evidenceRef itself.
+    await store.supportAudit(staff.id, "AGENCY_REFUND", orderId, {
+      noteId: note.id, outcome, amountVnd,
+    });
+    res.status(201).json({
+      agencyRefund: {
+        noteId: note.id, orderId, outcome, amountVnd,
+        agencyHeldVnd, recordedBy: staff.id, createdAt: note.createdAt,
+      },
+      recordedOnly: true,
+    });
   }));
 
   // OTA-055 (#56): payment reconciliation + refund recording — see

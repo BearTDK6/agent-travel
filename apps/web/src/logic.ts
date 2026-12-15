@@ -9,7 +9,7 @@ import type {
   PaymentStatusResponse, PaymentStatusSummary, Quote,
   RetrieveComparison,
   SupportAction, SupportOrder, SupportOrderDetail, SupportQueue,
-  SupportRefundReason, TripType,
+  AgencyRefundOutcome, SupportRefundReason, TripType,
 } from "./types.js";
 
 /** OTA-021: the search form never allows more than 9 travellers in total
@@ -887,6 +887,7 @@ export function maskLookupContactInput(contact: string): string {
 export const SUPPORT_ACTIONS: SupportAction[] = [
   "claim", "note", "sync", "release",
   "record-refund", "issue-ticket", "reconcile-ticketing",
+  "record-agency-refund",
 ];
 export const SUPPORT_ACTION_LABELS: Record<SupportAction, string> = {
   claim: "Nhận việc",
@@ -896,6 +897,7 @@ export const SUPPORT_ACTION_LABELS: Record<SupportAction, string> = {
   "record-refund": "Ghi nhận hoàn tiền",
   "issue-ticket": "Xuất vé giả",
   "reconcile-ticketing": "Đối soát xuất vé",
+  "record-agency-refund": "Ghi nhận hoàn agency",
 };
 /** Keep only the allowlisted support actions, in canonical order,
  *  de-duped. Anything else is dropped, never shown. */
@@ -1156,6 +1158,39 @@ export function validateSupportRefund(
     return "Số tiền hoàn vượt quá số tiền còn có thể ghi hoàn của giao dịch này.";
   if (!SUPPORT_REFUND_REASONS.some((r) => r.id === form.reason))
     return "Vui lòng chọn lý do hoàn.";
+  if (!/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/.test(form.evidenceRef.trim()))
+    return "Mã bằng chứng phải dài 1..128 ký tự an toàn (chữ, số, . _ : / -), không chứa thông tin cá nhân của khách.";
+  return null;
+}
+
+/** #171: manual agency refund outcome form. The agency holds the
+ *  money (Airdata QR) and there is no cancel/refund API — staff only
+ *  record what the agency reported; nothing here moves money. The
+ *  amount is capped at the agency-held sum, mirroring the API. */
+export const AGENCY_REFUND_OUTCOMES: { id: AgencyRefundOutcome; label: string }[] = [
+  { id: "REQUESTED", label: "Đã gửi yêu cầu tới agency" },
+  { id: "APPROVED", label: "Agency đã duyệt hoàn" },
+  { id: "REFUNDED", label: "Agency đã hoàn cho khách" },
+  { id: "REJECTED", label: "Agency từ chối hoàn" },
+];
+export interface AgencyRefundForm {
+  outcome: string;
+  amountVnd: string;
+  evidenceRef: string;
+}
+export const EMPTY_AGENCY_REFUND_FORM: AgencyRefundForm = {
+  outcome: "REQUESTED", amountVnd: "", evidenceRef: "",
+};
+export function validateAgencyRefund(
+  form: AgencyRefundForm, agencyHeldVnd: number,
+): string | null {
+  if (!AGENCY_REFUND_OUTCOMES.some((o) => o.id === form.outcome))
+    return "Vui lòng chọn kết quả xử lý của agency.";
+  const amount = parseSupportRefundAmount(form.amountVnd);
+  if (amount === null)
+    return "Số tiền ghi nhận phải là số nguyên dương (chỉ nhập chữ số, ví dụ 500000).";
+  if (amount > agencyHeldVnd)
+    return "Số tiền ghi nhận vượt quá số tiền agency/provider đang giữ của đơn này.";
   if (!/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/.test(form.evidenceRef.trim()))
     return "Mã bằng chứng phải dài 1..128 ký tự an toàn (chữ, số, . _ : / -), không chứa thông tin cá nhân của khách.";
   return null;
