@@ -346,6 +346,22 @@ export interface RetrieveComparison {
   legs: RetrieveComparisonLeg[];
   passengers: RetrieveComparisonPassenger[];
 }
+/**
+ * #171: provider QR payment instructions (Airdata Order object).
+ * paymentAmountVnd is the provider fare amount encoded in the QR —
+ * the amount to transfer; it does NOT include our service fee.
+ * Exposed on an order ONLY while AWAITING_PAYMENT (never after
+ * paid/held/expired); null for fake/legacy orders.
+ */
+export interface ProviderPaymentInstructions {
+  qrCodeUrl: string;
+  bankCode: string | null;
+  bankAccountNo: string | null;
+  bankAccountName: string | null;
+  /** Transfer content the traveller must keep verbatim. */
+  paymentCode: string | null;
+  paymentAmountVnd: number;
+}
 export interface Order {
   orderId: string;
   orderCode: string;
@@ -370,6 +386,8 @@ export interface Order {
   providerBookingCode?: string | null;
   /** #171: provider paymentStatus (Airdata QR), null for fake. */
   providerPaymentStatus?: string | null;
+  /** #171: QR instructions, only while AWAITING_PAYMENT. */
+  providerPaymentInstructions?: ProviderPaymentInstructions | null;
   bookedTotalPriceVnd: number | null;
   priceDeltaVnd: number | null;
   passengers: OrderPassenger[];
@@ -723,6 +741,8 @@ export interface OrderLookupOrderView {
   pnr: string | null;
   /** #171: provider paymentStatus (Airdata QR), null for fake. */
   providerPaymentStatus?: string | null;
+  /** #171: QR instructions, only while AWAITING_PAYMENT. */
+  providerPaymentInstructions?: ProviderPaymentInstructions | null;
   passengers: { type: PassengerType; firstName: string; lastName: string }[];
   contactMasked: string;
   offer: FlightOffer;

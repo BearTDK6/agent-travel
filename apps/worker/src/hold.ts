@@ -51,10 +51,14 @@
 import { createHash } from "node:crypto";
 import { aggregateLegStatus, paymentBlockedFor, type ProviderLeg } from "./legs.js";
 import { decryptField, enqueueNotification } from "./notify.js";
-import { AirdataDevBookProvider, type AirdataBookInput } from "./airdata.js";
+import {
+  AirdataDevBookProvider, type AirdataBookInput,
+  type ProviderPaymentInstructions,
+} from "./airdata.js";
 import { resolveAirdataConfig, resolveProviderMode } from "./provider-mode.js";
 
 export type { LegDirection, LegStatus, ProviderLeg } from "./legs.js";
+export type { ProviderPaymentInstructions } from "./airdata.js";
 
 export const HOLD_DURATION_MS = 2 * 60 * 60 * 1000; // hold_until = now + 2h
 
@@ -214,6 +218,8 @@ export interface ConfirmHoldResult {
   providerBookingCode?: string | null;
   /** #171: provider paymentStatus (Airdata QR); fake omits it. */
   providerPaymentStatus?: string | null;
+  /** #171: provider QR payment instructions; fake omits it. */
+  providerPaymentInstructions?: ProviderPaymentInstructions | null;
   /** #162: provider hold deadline when actually held by Airdata. */
   holdUntil?: string | null;
   /** Provider booking reference (PNR). Only for held outcomes. */
@@ -502,6 +508,8 @@ export interface RetrieveBookingResult {
   providerBookingCode?: string | null;
   /** #171: provider paymentStatus (Airdata QR); fake omits it. */
   providerPaymentStatus?: string | null;
+  /** #171: provider QR payment instructions; fake omits it. */
+  providerPaymentInstructions?: ProviderPaymentInstructions | null;
   holdUntil?: string | null;
   /** Provider booking reference (PNR). Only for held outcomes. */
   pnr: string | null;
@@ -617,6 +625,8 @@ export interface ReferenceLookupResult {
   providerBookingCode?: string | null;
   /** #171: provider paymentStatus (Airdata QR); fake omits it. */
   providerPaymentStatus?: string | null;
+  /** #171: provider QR payment instructions; fake omits it. */
+  providerPaymentInstructions?: ProviderPaymentInstructions | null;
   /** #171: provider hold deadline (Airdata timeHold) when known. */
   holdUntil?: string | null;
   pnr: string | null;
@@ -809,6 +819,7 @@ export function airdataHoldProvider(
         pnr: result.pnr,
         providerBookingCode: result.bookingCode,
         providerPaymentStatus: result.paymentStatus,
+        providerPaymentInstructions: result.paymentInstructions,
         holdUntil: result.holdUntil,
         confirmedTotalVnd: result.bookedTotalVnd,
         priceDeltaVnd: result.priceDeltaVnd,
@@ -852,6 +863,7 @@ export function airdataHoldProvider(
         pnr: result.pnr,
         providerBookingCode: result.bookingCode,
         providerPaymentStatus: result.paymentStatus,
+        providerPaymentInstructions: result.paymentInstructions,
         holdUntil: result.holdUntil,
         confirmedTotalVnd: result.bookedTotalVnd,
         priceDeltaVnd: result.priceDeltaVnd,
@@ -902,6 +914,7 @@ export function airdataHoldProvider(
         pnr: result.pnr,
         providerBookingCode: result.bookingCode,
         providerPaymentStatus: result.paymentStatus,
+        providerPaymentInstructions: result.paymentInstructions,
         holdUntil: result.holdUntil,
         confirmedTotalVnd: result.bookedTotalVnd,
         priceDeltaVnd: result.priceDeltaVnd,
@@ -1224,6 +1237,21 @@ async function recordProviderPaymentStatus(
   );
 }
 
+/** #171: record the provider QR payment instructions in the same
+ * transaction as the state they came with. Only a non-null value is
+ * written — a later read without QR fields (or a failed /order
+ * fetch) must never erase the stored QR the traveller still needs. */
+async function recordProviderPaymentInstructions(
+  client: DbClient, orderId: string,
+  instructions: ProviderPaymentInstructions | null | undefined,
+): Promise<void> {
+  if (!instructions) return;
+  await client.query(
+    "UPDATE orders SET provider_payment_instructions = $2::jsonb WHERE id = $1",
+    [orderId, JSON.stringify(instructions)],
+  );
+}
+
 /** #162: Airdata draft order awaiting payment. No PNR, no hold code,
  *  no deadlines, payment lock released — the order is explicitly NOT
  *  held and NOT payable through our flow. Caller commits. */
@@ -1247,6 +1275,7 @@ async function applyAwaitingPayment(
     scenario: string | null; legs: ProviderLeg[];
     providerBookingCode: string | null;
     providerPaymentStatus?: string | null;
+    providerPaymentInstructions?: ProviderPaymentInstructions | null;
     bookedTotalVnd: number | null; priceDeltaVnd: number | null;
     pricing: OrderPricing;
   },
@@ -1257,6 +1286,8 @@ async function applyAwaitingPayment(
   ]);
   await recordProviderPaymentStatus(
     client, input.orderId, input.providerPaymentStatus);
+  await recordProviderPaymentInstructions(
+    client, input.orderId, input.providerPaymentInstructions);
   await client.query(
     "UPDATE hold_commands SET status = 'DONE', updated_at = $1::timestamptz WHERE id = $2",
     [input.now, input.commandId],
@@ -1823,6 +1854,8 @@ async function processRetrieve(client: DbClient, now: Date, provider: HoldProvid
     await client.query(MARK_COMMAND_DONE_KEEP_VERSION_SQL, [order.command_id]);
     await recordProviderPaymentStatus(
       client, order.id, providerState.providerPaymentStatus);
+    await recordProviderPaymentInstructions(
+      client, order.id, providerState.providerPaymentInstructions);
     if (providerState.holdUntil === null) {
       await clearInventedDeadline(client, order.id, now);
     }
@@ -1969,6 +2002,8 @@ async function processRetrieve(client: DbClient, now: Date, provider: HoldProvid
     await client.query(MARK_COMMAND_DONE_KEEP_VERSION_SQL, [order.command_id]);
     await recordProviderPaymentStatus(
       client, order.id, providerState.providerPaymentStatus);
+    await recordProviderPaymentInstructions(
+      client, order.id, providerState.providerPaymentInstructions);
     await upsertLegs(client, order.id, providerState.legs, legPricing, now);
     await client.query(INSERT_EVENT_SQL, [
       order.id,
@@ -2235,6 +2270,7 @@ export async function processOnce(
           scenario: cmd.scenario, legs: lookup.legs,
           providerBookingCode: lookup.providerBookingCode ?? null,
           providerPaymentStatus: lookup.providerPaymentStatus,
+          providerPaymentInstructions: lookup.providerPaymentInstructions,
           bookedTotalVnd: lookup.confirmedTotalVnd,
           priceDeltaVnd: lookup.priceDeltaVnd,
           pricing,
@@ -2286,6 +2322,8 @@ export async function processOnce(
       );
       await recordProviderPaymentStatus(
         client, cmd.order_id, lookup.providerPaymentStatus);
+      await recordProviderPaymentInstructions(
+        client, cmd.order_id, lookup.providerPaymentInstructions);
       if (lookup.holdUntil === null) {
         await clearInventedDeadline(client, cmd.order_id, now);
       }
@@ -2487,6 +2525,7 @@ export async function processOnce(
         scenario: cmd.scenario, legs: confirm.legs,
         providerBookingCode: confirm.providerBookingCode ?? null,
         providerPaymentStatus: confirm.providerPaymentStatus,
+        providerPaymentInstructions: confirm.providerPaymentInstructions,
         bookedTotalVnd: confirm.confirmedTotalVnd,
         priceDeltaVnd: confirm.priceDeltaVnd,
         pricing,
@@ -2539,6 +2578,8 @@ export async function processOnce(
     }
     await recordProviderPaymentStatus(
       client, cmd.order_id, confirm.providerPaymentStatus);
+    await recordProviderPaymentInstructions(
+      client, cmd.order_id, confirm.providerPaymentInstructions);
     if (confirm.holdUntil === null) {
       await clearInventedDeadline(client, cmd.order_id, now);
     }

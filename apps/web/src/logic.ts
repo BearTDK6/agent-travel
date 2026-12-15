@@ -6,7 +6,8 @@ import type {
   Direction, DirectionPrice, FarePackage, Offer, OfferLeg, Order,
   OrderConfirmationStage, OrderConfirmationSummary, OrderLeg,
   PassengerCounts, PassengerType,
-  PaymentStatusResponse, PaymentStatusSummary, Quote,
+  PaymentStatusResponse, PaymentStatusSummary, ProviderPaymentInstructions,
+  Quote,
   RetrieveComparison,
   SupportAction, SupportOrder, SupportOrderDetail, SupportQueue,
   AgencyRefundOutcome, SupportRefundReason, TripType,
@@ -665,11 +666,12 @@ export const PROVIDER_PAID_CANCEL_REFUND_NOTICE =
   "hỗ trợ kèm mã đơn để được hướng dẫn; số tiền và thời gian hoàn (nếu " +
   "được hoàn) do hãng/agency xác nhận theo từng trường hợp.";
 
-/** #171: AWAITING_PAYMENT QR panel facts. The QR image/payload source
- *  from the provider is not verified yet, so the panel shows only what
- *  the server actually reported — amount, order codes and the
- *  provider-issued payment deadline. A missing/invalid deadline stays
- *  "none": the page must never invent a deadline (or a QR) of its own. */
+/** #171: AWAITING_PAYMENT QR panel facts. The panel shows only what
+ *  the server actually reported — amount, order codes, the
+ *  provider-issued payment deadline and, when the provider issued
+ *  one, its QR payment instructions (re-validated here: https URL +
+ *  positive amount, else no QR at all). A missing/invalid deadline
+ *  stays "none": the page must never invent a deadline (or a QR). */
 export interface AwaitingPaymentPanelView {
   /** Amount the traveller must match on the QR: provider-confirmed
    *  total first, local total as fallback; null when neither exists. */
@@ -679,10 +681,21 @@ export interface AwaitingPaymentPanelView {
   /** Provider deadline ISO string, only when it parses as a date. */
   deadlineIso: string | null;
   deadlineState: "none" | "pending" | "passed";
+  /** #171: provider QR instructions, validated; all null when the
+   *  server sent none or they do not validate. qrAmountVnd is the
+   *  amount encoded in the QR (provider fare — the amount to
+   *  transfer, service fee not included). */
+  qrCodeUrl: string | null;
+  bankCode: string | null;
+  bankAccountNo: string | null;
+  bankAccountName: string | null;
+  paymentCode: string | null;
+  qrAmountVnd: number | null;
 }
 export function awaitingPaymentPanelView(order: {
   orderCode?: string | null; orderId?: string | null;
   providerBookingCode?: string | null;
+  providerPaymentInstructions?: ProviderPaymentInstructions | null;
   bookedTotalPriceVnd?: number | null; totalPriceVnd?: number | null;
   payBy?: string | null; holdUntil?: string | null;
 }, now: Date = new Date()): AwaitingPaymentPanelView {
@@ -692,6 +705,27 @@ export function awaitingPaymentPanelView(order: {
   const rawDeadline = order.payBy ?? order.holdUntil ?? null;
   const deadlineMs = rawDeadline ? Date.parse(rawDeadline) : Number.NaN;
   const deadlineIso = Number.isNaN(deadlineMs) ? null : rawDeadline;
+  // #171: re-validate the provider QR here too — the panel renders
+  // an <img> from this URL, so only a credential-free https URL with
+  // a positive amount may pass; anything else shows no QR.
+  const instructions = order.providerPaymentInstructions ?? null;
+  let qrCodeUrl: string | null = null;
+  if (instructions && typeof instructions.qrCodeUrl === "string" &&
+      typeof instructions.paymentAmountVnd === "number" &&
+      Number.isFinite(instructions.paymentAmountVnd) &&
+      instructions.paymentAmountVnd > 0) {
+    try {
+      const url = new URL(instructions.qrCodeUrl.trim());
+      if (url.protocol === "https:" && url.hostname &&
+          !url.username && !url.password) {
+        qrCodeUrl = url.href;
+      }
+    } catch {
+      qrCodeUrl = null;
+    }
+  }
+  const qrText = (v: string | null | undefined): string | null =>
+    qrCodeUrl === null ? null : (v?.trim() || null);
   return {
     amountVnd: amount,
     orderCode: order.orderCode?.trim() || order.orderId?.trim() || null,
@@ -699,12 +733,29 @@ export function awaitingPaymentPanelView(order: {
     deadlineIso,
     deadlineState: deadlineIso === null ? "none"
       : deadlineMs > now.getTime() ? "pending" : "passed",
+    qrCodeUrl,
+    bankCode: qrText(instructions?.bankCode),
+    bankAccountNo: qrText(instructions?.bankAccountNo),
+    bankAccountName: qrText(instructions?.bankAccountName),
+    paymentCode: qrText(instructions?.paymentCode),
+    qrAmountVnd: qrCodeUrl === null || !instructions
+      ? null
+      : Math.round(instructions.paymentAmountVnd),
   };
 }
 export const AWAITING_PAYMENT_QR_NOTICE =
   "Mã QR thanh toán chưa được hiển thị trên trang này. Chỉ thanh toán " +
   "bằng mã QR được cấp qua kênh chính thức, đúng số tiền và mã đơn " +
   "ở trên; không chuyển khoản theo thông tin nhận được từ nguồn khác.";
+/** #171: shown instead of AWAITING_PAYMENT_QR_NOTICE when the
+ *  provider QR is on the page. The QR amount is the amount to
+ *  transfer to the provider; it does not claim to include any
+ *  service fee. */
+export const AWAITING_PAYMENT_QR_SCAN_NOTICE =
+  "Chỉ quét mã QR hiển thị ngay trên trang này. Trước khi xác nhận, " +
+  "kiểm tra đúng số tiền trên mã QR — đó là số tiền cần chuyển khoản " +
+  "cho hãng — và đúng nội dung chuyển khoản ở trên; không chuyển " +
+  "khoản theo mã QR hay thông tin nhận được từ nguồn khác.";
 
 export function orderTrackingView(order: {
   status: string;

@@ -9,6 +9,11 @@
  * maps that honestly to AWAITING_PAYMENT; it never invents a PNR
  * or hold deadline, never charges, never issues tickets.
  *
+ * #171 (verified dev 2026-12-16): book sends paymentType "QR" and
+ * the response is the Airdata Order object itself, carrying
+ * qrCodeUrl + bank/paymentCode fields; retrieve has no QR fields
+ * but an orderId, and GET /order/{orderId} returns the same fields.
+ *
  * Book is sent exactly once per order by the hold state machine
  * (idempotency/UNKNOWN rules in hold.ts): a lost response is
  * UNKNOWN and is reconciled by retrieve-by-bookingCode only when
@@ -46,12 +51,31 @@ export interface AirdataBookInput {
   serviceFeeVnd: number;
 }
 
+/**
+ * #171: provider QR payment instructions (Airdata Order object,
+ * verified on dev 2026-12-16 with paymentType "QR"). paymentAmountVnd
+ * is the provider fare amount encoded in the QR — it does NOT include
+ * our service fee. Only ever built from a valid https qrCodeUrl and a
+ * positive amount; anything else parses to null (never invent a QR).
+ */
+export interface ProviderPaymentInstructions {
+  qrCodeUrl: string;
+  bankCode: string | null;
+  bankAccountNo: string | null;
+  bankAccountName: string | null;
+  /** Transfer content the traveller must keep verbatim. */
+  paymentCode: string | null;
+  paymentAmountVnd: number;
+}
+
 export type AirdataBookOutcome =
   | {
       kind: "awaiting-payment" | "held";
       bookingCode: string;
       /** #171: provider paymentStatus, normalized; null if absent. */
       paymentStatus: string | null;
+      /** #171: QR instructions from the book Order; null if absent. */
+      paymentInstructions: ProviderPaymentInstructions | null;
       pnr: string | null;
       holdUntil: string | null;
       /** Provider fare total + our service fee (order-total basis). */
@@ -67,6 +91,9 @@ export interface AirdataRetrieveResult {
   bookingCode: string | null;
   /** #171: provider paymentStatus, normalized; null if absent. */
   paymentStatus: string | null;
+  /** #171: QR instructions (via GET /order/{orderId} while awaiting
+   *  payment — the booking itself carries none); null if absent. */
+  paymentInstructions: ProviderPaymentInstructions | null;
   pnr: string | null;
   holdUntil: string | null;
   bookedTotalVnd: number | null;
@@ -134,6 +161,10 @@ export function buildBookRequest(input: AirdataBookInput): Rec {
   return {
     flightType,
     type: "BOOKING",
+    // #171: verified on dev 2026-12-16 — paymentType "QR" makes the
+    // book response the Airdata Order object carrying qrCodeUrl +
+    // bank/paymentCode fields for the traveller to scan.
+    paymentType: "QR",
     itineraries: bookItineraries,
     paxLists: input.passengers.map((p, i) => ({
       firstName: p.firstName.trim(),
@@ -163,11 +194,71 @@ interface ParsedBooking {
   bookingCode: string;
   status: string;
   paymentStatus: string;
+  paymentInstructions: ProviderPaymentInstructions | null;
+  /** #171: Airdata order id — GET /order/{orderId} carries the QR
+   *  fields the booking retrieve does not. Null if absent. */
+  orderId: string | null;
   pnr: string | null;
   holdUntil: string | null;
   fareTotalVnd: number | null;
   passengerCount: number | null;
   flightNumbers: string[];
+}
+
+const trimmedOrNull = (v: unknown, max: number): string | null => {
+  const s = str(v).trim();
+  return s ? s.slice(0, max) : null;
+};
+
+/** #171: QR instructions from one record, or null unless the QR URL
+ *  is a valid https URL (no credentials) and the amount is positive. */
+function instructionsFrom(rec: Rec): ProviderPaymentInstructions | null {
+  const qrCodeUrl = str(rec.qrCodeUrl).trim();
+  let url: URL;
+  try {
+    url = new URL(qrCodeUrl);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "https:" || !url.hostname ||
+      url.username || url.password || qrCodeUrl.length > 2048) {
+    return null;
+  }
+  const rawAmount = typeof rec.paymentAmount === "string"
+    ? Number(rec.paymentAmount)
+    : num(rec.paymentAmount);
+  if (!Number.isFinite(rawAmount) || rawAmount <= 0) return null;
+  return {
+    qrCodeUrl,
+    bankCode: trimmedOrNull(rec.bankCode, 64),
+    bankAccountNo: trimmedOrNull(rec.bankAccountNo, 64),
+    bankAccountName: trimmedOrNull(rec.bankAccountName, 128),
+    paymentCode: trimmedOrNull(rec.paymentCode, 128),
+    paymentAmountVnd: Math.round(rawAmount),
+  };
+}
+
+/**
+ * #171: parse QR payment instructions from a book/order response.
+ * Verified shape (dev 2026-12-16): the Order fields sit at the root;
+ * nested booking/order/data wrappers are tolerated defensively.
+ * Returns null when no candidate carries a valid https QR + amount.
+ */
+export function parsePaymentInstructions(
+  body: unknown,
+): ProviderPaymentInstructions | null {
+  if (!isRec(body)) return null;
+  const data = isRec(body.data) ? body.data : null;
+  const candidates: unknown[] = [
+    body, body.order, body.booking,
+    data, data?.order, data?.booking,
+  ];
+  for (const candidate of candidates) {
+    if (!isRec(candidate)) continue;
+    const parsed = instructionsFrom(candidate);
+    if (parsed) return parsed;
+  }
+  return null;
 }
 
 function firstRec(...values: unknown[]): Rec {
@@ -210,10 +301,17 @@ export function parseBookingResponse(body: unknown): ParsedBooking | null {
       if (n) flightNumbers.push(n.replace(/\D/g, ""));
     }
   }
+  const rawOrderId = booking.orderId ?? root.orderId ?? body.orderId;
+  const orderId = typeof rawOrderId === "number" &&
+      Number.isFinite(rawOrderId)
+    ? String(rawOrderId)
+    : trimmedOrNull(rawOrderId, 128);
   return {
     bookingCode,
     status: str(booking.status) || str(root.status),
     paymentStatus: str(booking.paymentStatus) || str(root.paymentStatus),
+    paymentInstructions: parsePaymentInstructions(body),
+    orderId,
     pnr,
     holdUntil,
     fareTotalVnd: fareTotal > 0 ? Math.round(fareTotal) : null,
@@ -313,6 +411,7 @@ export class AirdataDevBookProvider {
       kind: held ? "held" : "awaiting-payment",
       bookingCode: parsed.bookingCode,
       paymentStatus: normalizePaymentStatus(parsed.paymentStatus),
+      paymentInstructions: parsed.paymentInstructions,
       pnr: parsed.pnr,
       holdUntil: parsed.holdUntil,
       ...this.totals(parsed, input),
@@ -329,7 +428,7 @@ export class AirdataDevBookProvider {
     const sourceVersion = Date.now();
     const inconclusive = (reason: string): AirdataRetrieveResult => ({
       found: false, kind: "inconclusive", bookingCode: null,
-      paymentStatus: null, pnr: null,
+      paymentStatus: null, paymentInstructions: null, pnr: null,
       holdUntil: null, bookedTotalVnd: null, priceDeltaVnd: null,
       reason, sourceVersion,
     });
@@ -362,6 +461,7 @@ export class AirdataDevBookProvider {
       return {
         found: true, kind: "rejected", bookingCode: parsed.bookingCode,
         paymentStatus: normalizePaymentStatus(parsed.paymentStatus),
+        paymentInstructions: null,
         pnr: null, holdUntil: null, bookedTotalVnd: null,
         priceDeltaVnd: null, reason: "AIRDATA_BOOKING_CANCELLED",
         sourceVersion,
@@ -372,11 +472,31 @@ export class AirdataDevBookProvider {
     // held; a missing/unparseable timeHold stays holdUntil=null
     // (never invented) instead of dropping the PNR as awaiting.
     const held = Boolean(parsed.pnr);
+    // #171: the booking retrieve carries no QR fields, only orderId;
+    // GET /order/{orderId} returns the same QR/bank fields as book
+    // (verified dev 2026-12-16). A failed order read must NOT fail
+    // the retrieve — instructions just stay null and the stored QR
+    // (from book) is kept by the caller.
+    let paymentInstructions = parsed.paymentInstructions;
+    if (!held && parsed.orderId) {
+      paymentInstructions = null;
+      try {
+        const order = await this.request(
+          `/order/${encodeURIComponent(parsed.orderId)}`,
+        );
+        if (order.status === 200) {
+          paymentInstructions = parsePaymentInstructions(order.body);
+        }
+      } catch {
+        paymentInstructions = null;
+      }
+    }
     return {
       found: true,
       kind: held ? "held" : "awaiting-payment",
       bookingCode: parsed.bookingCode,
       paymentStatus: normalizePaymentStatus(parsed.paymentStatus),
+      paymentInstructions,
       pnr: parsed.pnr,
       holdUntil: parsed.holdUntil,
       ...this.totals(parsed, input),

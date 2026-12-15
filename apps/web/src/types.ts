@@ -108,13 +108,27 @@ export interface RetrieveComparison {
   passengers: { passengerIndex: number; type: PassengerType;
     firstName: string; lastName: string; directions: string[] }[];
 }
+/** #171: provider QR payment instructions (mirror @ota/contracts).
+ *  paymentAmountVnd is the amount encoded in the QR — the amount to
+ *  transfer; it does NOT include our service fee. The API sends it
+ *  only while AWAITING_PAYMENT. */
+export interface ProviderPaymentInstructions {
+  qrCodeUrl: string;
+  bankCode: string | null;
+  bankAccountNo: string | null;
+  bankAccountName: string | null;
+  paymentCode: string | null;
+  paymentAmountVnd: number;
+}
 export interface Order {
   orderId: string; orderCode?: string;
   status: "DRAFT" | "PENDING" | "HELD" | "UNKNOWN" | string;
   totalPriceVnd?: number; serviceFeeVnd?: number;
   holdCode?: string | null; holdUntil?: string | null; payBy?: string | null;
   // OTA-030: provider confirmation (null until the worker books).
-  pnr?: string | null; providerBookingCode?: string | null; providerPaymentStatus?: string | null; bookedTotalPriceVnd?: number | null; priceDeltaVnd?: number | null;
+  pnr?: string | null; providerBookingCode?: string | null; providerPaymentStatus?: string | null;
+  providerPaymentInstructions?: ProviderPaymentInstructions | null;
+  bookedTotalPriceVnd?: number | null; priceDeltaVnd?: number | null;
   // OTA-031: versioned sync state (0 / null = never synced from the provider).
   retrieveVersion?: number; lastRetrievedAt?: string | null;
   // OTA-032: payment-lock deadline + support hand-off.
@@ -188,6 +202,7 @@ export interface LookupOrderView {
   bookedTotalPriceVnd: number | null;
   holdUntil: string | null; payBy: string | null; pnr: string | null;
   providerPaymentStatus?: string | null;
+  providerPaymentInstructions?: ProviderPaymentInstructions | null;
   passengers: { type: PassengerType; firstName: string; lastName: string }[];
   contactMasked: string;
   offer: Offer; createdAt: string;

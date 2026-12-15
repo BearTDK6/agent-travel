@@ -8,6 +8,7 @@ import {
   AirdataDevBookProvider,
   buildBookRequest,
   parseBookingResponse,
+  parsePaymentInstructions,
   type AirdataBookInput,
 } from "../src/airdata.js";
 import {
@@ -90,6 +91,29 @@ const DRAFT_RESPONSE = {
   ],
 };
 
+/** #171: book with paymentType "QR" returns the Order object itself
+ *  (dev-verified shape, fake values only). */
+const QR_ORDER_RESPONSE = {
+  ...DRAFT_RESPONSE,
+  paymentType: "QR",
+  paymentCode: "FAKEPAYCODE1",
+  qrCodeUrl: "https://example.invalid/qr.png",
+  bankCode: "FAKEBANK",
+  bankAccountNo: "000111222333",
+  bankAccountName: "FAKE ACCOUNT NAME",
+  topupId: "fake-topup-1",
+  id: 424242,
+  bookingId: 777,
+};
+const QR_INSTRUCTIONS = {
+  qrCodeUrl: "https://example.invalid/qr.png",
+  bankCode: "FAKEBANK",
+  bankAccountNo: "000111222333",
+  bankAccountName: "FAKE ACCOUNT NAME",
+  paymentCode: "FAKEPAYCODE1",
+  paymentAmountVnd: 1940362,
+};
+
 describe("buildBookRequest (#162)", () => {
   it("builds BOOKING payload from snapshot + passengers/contact", () => {
     const body = buildBookRequest(INPUT) as any;
@@ -104,7 +128,8 @@ describe("buildBookRequest (#162)", () => {
     expect(body.paxContactInfo).toMatchObject({
       gender: "MR", fullName: "Nguyen Van A", phoneNumber: "0900000000",
     });
-    expect(body.paymentType).toBeUndefined();
+    // #171: QR payment instructions come back on the Order object.
+    expect(body.paymentType).toBe("QR");
     // Live dev validation 2026-12-15: paxId string, segment times
     // YYYY-MM-DDTHH:mm:ssZ without milliseconds.
     expect(body.paxLists[0].paxId).toBe("1");
@@ -229,6 +254,92 @@ describe("AirdataDevBookProvider (#162)", () => {
     }
   });
 
+  it("book QR order -> awaiting-payment with payment instructions (#171)", async () => {
+    const calls: any[] = [];
+    const provider = new AirdataDevBookProvider(CONFIG, (async (url: string, init: any) => {
+      calls.push({ url, init });
+      return { ok: true, status: 200, json: async () => QR_ORDER_RESPONSE };
+    }) as unknown as typeof fetch);
+    const result = await provider.book(INPUT);
+    expect(JSON.parse(calls[0].init.body).paymentType).toBe("QR");
+    expect(result).toMatchObject({
+      kind: "awaiting-payment",
+      paymentStatus: "PENDING_PAYMENT",
+      paymentInstructions: QR_INSTRUCTIONS,
+    });
+  });
+
+  it("parsePaymentInstructions rejects non-https QR / bad amount (#171)", () => {
+    expect(parsePaymentInstructions(QR_ORDER_RESPONSE)).toEqual(QR_INSTRUCTIONS);
+    expect(parsePaymentInstructions({ booking: QR_ORDER_RESPONSE }))
+      .toEqual(QR_INSTRUCTIONS);
+    expect(parsePaymentInstructions({ data: { order: QR_ORDER_RESPONSE } }))
+      .toEqual(QR_INSTRUCTIONS);
+    for (const bad of [
+      { ...QR_ORDER_RESPONSE, qrCodeUrl: "http://example.invalid/qr.png" },
+      { ...QR_ORDER_RESPONSE, qrCodeUrl: "javascript:alert(1)" },
+      { ...QR_ORDER_RESPONSE, qrCodeUrl: "https://user:pass@example.invalid/qr.png" },
+      { ...QR_ORDER_RESPONSE, qrCodeUrl: "" },
+      { ...QR_ORDER_RESPONSE, paymentAmount: 0 },
+      { ...QR_ORDER_RESPONSE, paymentAmount: -5 },
+      { ...QR_ORDER_RESPONSE, paymentAmount: undefined },
+      {},
+      null,
+    ]) {
+      expect(parsePaymentInstructions(bad)).toBeNull();
+    }
+    // Optional bank/payment fields may be absent; QR + amount rule.
+    expect(parsePaymentInstructions({
+      qrCodeUrl: "https://example.invalid/qr.png", paymentAmount: 1000,
+    })).toEqual({
+      qrCodeUrl: "https://example.invalid/qr.png",
+      bankCode: null, bankAccountNo: null, bankAccountName: null,
+      paymentCode: null, paymentAmountVnd: 1000,
+    });
+  });
+
+  it("retrieve awaiting fetches /order/{orderId} for QR fields (#171)", async () => {
+    const calls: string[] = [];
+    const booking = { ...DRAFT_RESPONSE, orderId: 424242 };
+    const provider = new AirdataDevBookProvider(CONFIG, (async (url: string) => {
+      calls.push(url);
+      return {
+        ok: true, status: 200,
+        json: async () => (url.includes("/order/") ? QR_ORDER_RESPONSE : booking),
+      };
+    }) as unknown as typeof fetch);
+    const result = await provider.retrieve("DRAFT-TEST1", {
+      orderTotalVnd: INPUT.orderTotalVnd,
+      serviceFeeVnd: INPUT.serviceFeeVnd,
+    });
+    expect(calls[0]).toContain("/flights/booking/DRAFT-TEST1?source=BOOKING");
+    expect(calls[1]).toContain("/order/424242");
+    expect(result).toMatchObject({
+      found: true, kind: "awaiting-payment",
+      paymentInstructions: QR_INSTRUCTIONS,
+    });
+  });
+
+  it("retrieve awaiting survives a failed /order fetch (#171)", async () => {
+    const booking = { ...DRAFT_RESPONSE, orderId: "order-fake-1" };
+    for (const orderFetch of [
+      async () => { throw new Error("socket hang up"); },
+      async () => ({ ok: false, status: 500, json: async () => ({}) }),
+    ]) {
+      const provider = new AirdataDevBookProvider(CONFIG, (async (url: string) => {
+        if (url.includes("/order/")) return orderFetch();
+        return { ok: true, status: 200, json: async () => booking };
+      }) as unknown as typeof fetch);
+      const result = await provider.retrieve("DRAFT-TEST1", {
+        orderTotalVnd: INPUT.orderTotalVnd,
+        serviceFeeVnd: INPUT.serviceFeeVnd,
+      });
+      expect(result).toMatchObject({
+        found: true, kind: "awaiting-payment", paymentInstructions: null,
+      });
+    }
+  });
+
   it("parseBookingResponse tolerates nested booking shape", () => {
     const parsed = parseBookingResponse({ booking: DRAFT_RESPONSE });
     expect(parsed?.bookingCode).toBe("DRAFT-TEST1");
@@ -333,10 +444,11 @@ class FakeDb implements Db {
 }
 
 describe("processOnce with Airdata provider (#162)", () => {
-  const provider = () => airdataHoldProvider(new AirdataDevBookProvider(
-    CONFIG,
-    (async () => ({ ok: true, status: 200, json: async () => DRAFT_RESPONSE })) as unknown as typeof fetch,
-  ));
+  const provider = (response: unknown = DRAFT_RESPONSE) =>
+    airdataHoldProvider(new AirdataDevBookProvider(
+      CONFIG,
+      (async () => ({ ok: true, status: 200, json: async () => response })) as unknown as typeof fetch,
+    ));
 
   it("dispatch books once and parks the order AWAITING_PAYMENT", async () => {
     const db = new FakeDb();
@@ -352,6 +464,17 @@ describe("processOnce with Airdata provider (#162)", () => {
     expect(legs.every((q) => q.params[3] === null)).toBe(true); // no PNR
     const events = db.queries.filter((q) => q.sql.includes("INSERT INTO order_events"));
     expect(events.some((q) => q.params[1] === "BOOK_AWAITING_PAYMENT")).toBe(true);
+  });
+
+  it("dispatch persists QR payment instructions as JSONB (#171)", async () => {
+    const db = new FakeDb();
+    const outcome = await processOnce(db, new Date(), provider(QR_ORDER_RESPONSE));
+    expect(outcome).toMatchObject({ action: "awaiting-payment", orderId: "order-1" });
+    const stored = db.queries.find((q) =>
+      q.sql.includes("provider_payment_instructions"));
+    expect(stored?.sql).toContain("::jsonb");
+    expect(stored?.params[0]).toBe("order-1");
+    expect(JSON.parse(stored?.params[1])).toEqual(QR_INSTRUCTIONS);
   });
 
   it("retrieve applies the draft comparison (versioned)", async () => {

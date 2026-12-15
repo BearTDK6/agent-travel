@@ -20,6 +20,7 @@ import type {
   PaymentRefund,
   PaymentRefundReason,
   PaymentTransactionStatus,
+  ProviderPaymentInstructions,
   TicketDocument,
   TicketingAttemptStatus,
   PriceBreakdownLine,
@@ -193,6 +194,9 @@ export interface OrderRecord {
   providerBookingCode?: string | null;
   /** #171: provider paymentStatus recorded by the worker. */
   providerPaymentStatus?: string | null;
+  /** #171: provider QR payment instructions recorded by the worker;
+   *  exposed by the API only while AWAITING_PAYMENT. */
+  providerPaymentInstructions?: ProviderPaymentInstructions | null;
   /** #162: server-only provider book snapshot for the worker. */
   providerSnapshot?: unknown;
   bookedTotalPriceVnd: number | null;
@@ -263,6 +267,47 @@ export interface OrderPriceSnapshot {
  * direction's pure fare and departure; OW keeps the single outbound
  * leg. No hold code/deadline exists until the worker books.
  */
+/** #171: defensive read of orders.provider_payment_instructions —
+ *  anything that is not a valid https QR URL with a positive amount
+ *  reads as null, so a malformed/legacy row can never surface a QR. */
+export function parseProviderPaymentInstructions(
+  value: unknown,
+): ProviderPaymentInstructions | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return null;
+  }
+  const rec = value as Record<string, unknown>;
+  const qrCodeUrl = typeof rec.qrCodeUrl === "string"
+    ? rec.qrCodeUrl.trim() : "";
+  let url: URL;
+  try {
+    url = new URL(qrCodeUrl);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "https:" || !url.hostname ||
+      url.username || url.password || qrCodeUrl.length > 2048) {
+    return null;
+  }
+  const amount = rec.paymentAmountVnd;
+  if (typeof amount !== "number" || !Number.isFinite(amount) ||
+      amount <= 0) {
+    return null;
+  }
+  const text = (v: unknown, max: number): string | null => {
+    const t = typeof v === "string" ? v.trim() : "";
+    return t ? t.slice(0, max) : null;
+  };
+  return {
+    qrCodeUrl,
+    bankCode: text(rec.bankCode, 64),
+    bankAccountNo: text(rec.bankAccountNo, 64),
+    bankAccountName: text(rec.bankAccountName, 128),
+    paymentCode: text(rec.paymentCode, 128),
+    paymentAmountVnd: Math.round(amount),
+  };
+}
+
 export function initialOrderLegs(
   quote: Pick<QuoteRecord, "offer" | "totalPriceVnd" | "serviceFeeVnd">,
   passengerCount: number,
@@ -1776,6 +1821,7 @@ export class InMemoryStore implements Store {
       scenario: quote.scenario,
       providerBookingCode: null,
       providerPaymentStatus: null,
+      providerPaymentInstructions: null,
       providerSnapshot: quote.providerSnapshot
         ? structuredClone(quote.providerSnapshot)
         : undefined,
@@ -3041,6 +3087,8 @@ export class PgStore implements Store {
       pnr: (r.pnr as string | null) ?? null,
       providerBookingCode: (r.provider_booking_code as string | null) ?? null,
       providerPaymentStatus: (r.provider_payment_status as string | null) ?? null,
+      providerPaymentInstructions:
+        parseProviderPaymentInstructions(r.provider_payment_instructions),
       providerSnapshot: r.provider_snapshot ?? undefined,
       bookedTotalPriceVnd: r.booked_total_price_vnd === null || r.booked_total_price_vnd === undefined
         ? null

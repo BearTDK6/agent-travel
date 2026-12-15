@@ -97,6 +97,11 @@ ALTER TABLE orders ADD COLUMN IF NOT EXISTS provider_booking_code TEXT;
 -- worker; NULL for fake/legacy orders. PAID-like + HELD means the
 -- provider already took the money — never invite a second payment.
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS provider_payment_status TEXT;
+-- #171: provider QR payment instructions (qrCodeUrl, bank fields,
+-- paymentCode, paymentAmountVnd) recorded by the worker from the
+-- Airdata book/order response; NULL for fake/legacy orders. The API
+-- exposes it ONLY while the order is AWAITING_PAYMENT.
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS provider_payment_instructions JSONB;
 -- OTA-030: what the provider confirmed at book time (see
 -- docs/booking-reconciliation.md). NULL until the worker records a hold
 -- outcome: pnr is the provider booking reference, booked_total_price_vnd

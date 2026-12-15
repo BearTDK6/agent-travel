@@ -1,0 +1,175 @@
+/* eslint-disable @typescript-eslint/no-explicit-any -- test JSON bodies */
+/**
+ * #171: provider QR payment instructions on the order view. The API
+ * exposes them ONLY while the order is AWAITING_PAYMENT — once the
+ * provider has been paid (HELD) or the order expired, the QR must
+ * never be shown again. Same gate on the read-only OTP lookup view.
+ * The stored JSONB is re-validated on read (https QR + positive
+ * amount) so a malformed row can never surface a QR. Fake values.
+ */
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { Server } from "node:http";
+import { createApp } from "../src/app.js";
+import { MIGRATION_SQL } from "../src/schema.js";
+import {
+  InMemoryStore, parseProviderPaymentInstructions,
+} from "../src/store.js";
+
+const INSTRUCTIONS = {
+  qrCodeUrl: "https://example.invalid/qr.png",
+  bankCode: "FAKEBANK",
+  bankAccountNo: "000111222333",
+  bankAccountName: "FAKE ACCOUNT NAME",
+  paymentCode: "FAKEPAYCODE1",
+  paymentAmountVnd: 1_940_362,
+};
+
+const servers: Server[] = [];
+afterAll(() => servers.forEach((s) => s.close()));
+
+const sent: { challengeId: string; otp: string }[] = [];
+
+async function start(store: InMemoryStore) {
+  const server = createApp(store, undefined, {
+    otpSender: { async send(input) { sent.push(input); } },
+  }).listen(0);
+  servers.push(server);
+  const address = server.address();
+  if (typeof address !== "object" || address === null) {
+    throw new Error("no address");
+  }
+  const base = `http://127.0.0.1:${address.port}`;
+  const newClient = async () => {
+    const res = await fetch(`${base}/api/v1/session`);
+    const cookie = (res.headers.get("set-cookie") ?? "").split(";")[0];
+    const session = await res.json();
+    const call = async (
+      method: string, path: string, body?: unknown,
+      headers: Record<string, string> = {},
+    ) => {
+      const r = await fetch(`${base}${path}`, {
+        method,
+        headers: {
+          "content-type": "application/json", cookie,
+          ...(method === "POST" ? { "x-csrf-token": session.csrfToken } : {}),
+          ...headers,
+        },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+      return { status: r.status, body: await r.json().catch(() => null) as any };
+    };
+    return { call, sessionId: cookie.split("=")[1].split(".")[0] };
+  };
+  return { newClient };
+}
+
+const futureDate = () =>
+  new Date(Date.now() + 14 * 24 * 3600_000).toISOString().slice(0, 10);
+
+describe("#171 provider payment instructions exposure", () => {
+  let store: InMemoryStore;
+  let ctx: Awaited<ReturnType<typeof start>>;
+
+  beforeAll(async () => {
+    store = new InMemoryStore();
+    ctx = await start(store);
+  });
+
+  /** Order through the real HTTP flow; worker outcome simulated on
+   *  the in-memory record, like the confirmation tests. */
+  async function awaitingOrder() {
+    const client = await ctx.newClient();
+    const created = await client.call("POST", "/api/v1/flight-searches", {
+      origin: "HAN", destination: "SGN", departureDate: futureDate(),
+      passengers: { adults: 1, children: 0, infants: 0 }, scenario: "success",
+    });
+    const search = await client.call(
+      "GET", `/api/v1/flight-searches/${created.body.searchId}`);
+    const offer = search.body.offers[0];
+    const quote = await client.call("POST", "/api/v1/flight-quotes", {
+      searchId: created.body.searchId, offerId: offer.offerId,
+      packageId: offer.farePackages[0].packageId,
+    });
+    const order = await client.call("POST", "/api/v1/orders", {
+      quoteId: quote.body.quoteId,
+      passengers: [{
+        type: "ADT", firstName: "Van A", lastName: "Nguyen",
+        dateOfBirth: "1990-01-01",
+      }],
+      contact: {
+        name: "Nguyen Van A", email: "a@example.com", phone: "0901234567",
+      },
+      acceptedTerms: true,
+    }, { "Idempotency-Key": `ota171-qr-${Math.random()}` });
+    expect(order.status).toBe(201);
+    expect(order.body.providerPaymentInstructions).toBeNull();
+    const record = await store.getOrder(order.body.orderId, client.sessionId);
+    record!.status = "AWAITING_PAYMENT";
+    record!.providerBookingCode = "DRAFT-FAKE1";
+    record!.providerPaymentStatus = "PENDING_PAYMENT";
+    record!.providerPaymentInstructions = { ...INSTRUCTIONS };
+    const getOrder = async () => {
+      const res = await client.call("GET", `/api/v1/orders/${order.body.orderId}`);
+      expect(res.status).toBe(200);
+      return res.body;
+    };
+    return { client, order: order.body, record: record!, getOrder };
+  }
+
+  it("exposes instructions while AWAITING_PAYMENT, lookup view too", async () => {
+    const { order, getOrder } = await awaitingOrder();
+    const view = await getOrder();
+    expect(view.status).toBe("AWAITING_PAYMENT");
+    expect(view.providerPaymentInstructions).toEqual(INSTRUCTIONS);
+
+    // Read-only OTP lookup (other device): same awaiting gate.
+    const device = await ctx.newClient();
+    const challenge = await device.call("POST", "/api/v1/order-lookup/challenges", {
+      code: order.orderCode, contact: "a@example.com",
+    });
+    expect(challenge.status).toBe(202);
+    const verified = await device.call("POST", "/api/v1/order-lookup/verify", {
+      challengeId: challenge.body.challengeId, otp: sent[sent.length - 1].otp,
+    });
+    expect(verified.status).toBe(200);
+    const lookup = await device.call("GET", "/api/v1/order-lookup/order", undefined,
+      { "x-lookup-grant": verified.body.grant });
+    expect(lookup.status).toBe(200);
+    expect(lookup.body.providerPaymentInstructions).toEqual(INSTRUCTIONS);
+    expect(lookup.body.actions).toEqual([]);
+  });
+
+  it("hides instructions once HELD/paid or EXPIRED — never re-show QR", async () => {
+    const { record, getOrder } = await awaitingOrder();
+    expect((await getOrder()).providerPaymentInstructions)
+      .toEqual(INSTRUCTIONS);
+    // Provider took the money: HELD + PNR + PAID.
+    record.status = "HELD";
+    record.pnr = "FAKEPN";
+    record.providerPaymentStatus = "PAID";
+    const held = await getOrder();
+    expect(held.providerPaymentStatus).toBe("PAID");
+    expect(held.providerPaymentInstructions).toBeNull();
+
+    const expired = await awaitingOrder();
+    expired.record.status = "EXPIRED";
+    expect((await expired.getOrder()).providerPaymentInstructions).toBeNull();
+  });
+
+  it("stored JSONB is re-validated on read; migration adds the column", () => {
+    expect(parseProviderPaymentInstructions(INSTRUCTIONS)).toEqual(INSTRUCTIONS);
+    for (const bad of [
+      null, undefined, "qr", [],
+      { ...INSTRUCTIONS, qrCodeUrl: "http://example.invalid/qr.png" },
+      { ...INSTRUCTIONS, qrCodeUrl: "javascript:alert(1)" },
+      { ...INSTRUCTIONS, paymentAmountVnd: 0 },
+      { ...INSTRUCTIONS, paymentAmountVnd: "1940362" },
+      { qrCodeUrl: INSTRUCTIONS.qrCodeUrl },
+    ]) {
+      expect(parseProviderPaymentInstructions(bad)).toBeNull();
+    }
+    expect(MIGRATION_SQL).toContain(
+      "ALTER TABLE orders ADD COLUMN IF NOT EXISTS " +
+      "provider_payment_instructions JSONB;");
+  });
+});

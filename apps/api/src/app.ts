@@ -12,7 +12,8 @@ import type {
   CabinClass, FlightQuote, Order, OrderLeg, OrderLookupOrderView, OrderStatus, PassengerCounts,
   RetrieveComparison,
   OrderConfirmationStage, OrderConfirmationSummary,
-  PaymentRefundReason, PaymentStatusSummary, Scenario,
+  PaymentRefundReason, PaymentStatusSummary, ProviderPaymentInstructions,
+  Scenario,
   AgencyRefundOutcome, SupportAction, SupportOperations, SupportQueue,
 } from "@ota/contracts";
 import {
@@ -387,6 +388,18 @@ function retrieveComparisonView(o: OrderRecord): RetrieveComparison | null {
   };
 }
 
+/** #171: QR payment instructions are exposed ONLY while the order is
+ *  AWAITING_PAYMENT — once paid/held/expired the QR must never be
+ *  shown again (a second scan would double-pay). Same gate for the
+ *  owning-session view and the read-only lookup view. */
+function providerPaymentInstructionsView(
+  o: OrderRecord,
+): ProviderPaymentInstructions | null {
+  return o.status === "AWAITING_PAYMENT"
+    ? (o.providerPaymentInstructions ?? null)
+    : null;
+}
+
 function orderView(o: OrderRecord, confirmation: OrderConfirmationSummary): Order {
   const scheduleChanged = orderScheduleChanged(o);
   const priceMismatch = orderPriceMismatch(o);
@@ -407,6 +420,7 @@ function orderView(o: OrderRecord, confirmation: OrderConfirmationSummary): Orde
     pnr: o.pnr,
     providerBookingCode: o.providerBookingCode ?? null,
     providerPaymentStatus: o.providerPaymentStatus ?? null,
+    providerPaymentInstructions: providerPaymentInstructionsView(o),
     bookedTotalPriceVnd: o.bookedTotalPriceVnd,
     priceDeltaVnd: o.priceDeltaVnd,
     // OTA-031: versioned sync state — 0 / null means never synced from
@@ -554,6 +568,7 @@ function lookupOrderView(
     payBy: paymentBlocked ? null : (o.payBy ?? o.holdUntil),
     pnr: o.pnr,
     providerPaymentStatus: o.providerPaymentStatus ?? null,
+    providerPaymentInstructions: providerPaymentInstructionsView(o),
     passengers: o.passengers.map((p) => ({
       type: p.type, firstName: p.firstName, lastName: p.lastName,
     })),

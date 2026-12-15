@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
-  AWAITING_PAYMENT_QR_NOTICE, awaitingPaymentPanelView,
+  AWAITING_PAYMENT_QR_NOTICE, AWAITING_PAYMENT_QR_SCAN_NOTICE,
+  awaitingPaymentPanelView,
 } from "../src/logic.js";
 
 /** #171: AWAITING_PAYMENT QR panel shows only server-reported facts —
@@ -12,6 +13,14 @@ const draft = {
   orderCode: "MUSE-TEST-001", orderId: "ord_test_1",
   providerBookingCode: "DRAFT-TEST",
   bookedTotalPriceVnd: 1_940_362, totalPriceVnd: 1_900_000,
+};
+const instructions = {
+  qrCodeUrl: "https://example.invalid/qr.png",
+  bankCode: "FAKEBANK",
+  bankAccountNo: "000111222333",
+  bankAccountName: "FAKE ACCOUNT NAME",
+  paymentCode: "FAKEPAYCODE1",
+  paymentAmountVnd: 1_890_362,
 };
 
 describe("awaitingPaymentPanelView (#171)", () => {
@@ -55,6 +64,50 @@ describe("awaitingPaymentPanelView (#171)", () => {
     expect(v.deadlineState).toBe("pending");
     expect(v.orderCode).toBe("ord_test_1");
     expect(v.providerBookingCode).toBeNull();
+  });
+
+  it("provider QR instructions pass through validated", () => {
+    const v = awaitingPaymentPanelView(
+      { ...draft, providerPaymentInstructions: instructions }, now);
+    expect(v.qrCodeUrl).toBe("https://example.invalid/qr.png");
+    expect(v.bankCode).toBe("FAKEBANK");
+    expect(v.bankAccountNo).toBe("000111222333");
+    expect(v.bankAccountName).toBe("FAKE ACCOUNT NAME");
+    expect(v.paymentCode).toBe("FAKEPAYCODE1");
+    // QR amount is the provider fare amount, not the order total.
+    expect(v.qrAmountVnd).toBe(1_890_362);
+    expect(v.amountVnd).toBe(1_940_362);
+  });
+
+  it("no/invalid instructions -> no QR fields at all", () => {
+    const none = awaitingPaymentPanelView(draft, now);
+    expect(none.qrCodeUrl).toBeNull();
+    expect(none.qrAmountVnd).toBeNull();
+    expect(none.paymentCode).toBeNull();
+    for (const bad of [
+      { ...instructions, qrCodeUrl: "http://example.invalid/qr.png" },
+      { ...instructions, qrCodeUrl: "javascript:alert(1)" },
+      { ...instructions, qrCodeUrl: "https://user:pass@example.invalid/qr.png" },
+      { ...instructions, paymentAmountVnd: 0 },
+      { ...instructions, paymentAmountVnd: -1 },
+    ]) {
+      const v = awaitingPaymentPanelView(
+        { ...draft, providerPaymentInstructions: bad }, now);
+      expect(v.qrCodeUrl).toBeNull();
+      expect(v.bankCode).toBeNull();
+      expect(v.bankAccountNo).toBeNull();
+      expect(v.paymentCode).toBeNull();
+      expect(v.qrAmountVnd).toBeNull();
+    }
+  });
+
+  it("scan notice: only this QR, verify amount + transfer content", () => {
+    expect(AWAITING_PAYMENT_QR_SCAN_NOTICE).toContain("Chỉ quét mã QR");
+    expect(AWAITING_PAYMENT_QR_SCAN_NOTICE).toContain("số tiền cần chuyển khoản");
+    expect(AWAITING_PAYMENT_QR_SCAN_NOTICE).toContain("nội dung chuyển khoản");
+    expect(AWAITING_PAYMENT_QR_SCAN_NOTICE).toContain("nguồn khác");
+    // Never claims the QR amount includes the service fee.
+    expect(AWAITING_PAYMENT_QR_SCAN_NOTICE).not.toContain("phí dịch vụ");
   });
 
   it("QR notice says no QR is shown here and warns off other sources", () => {

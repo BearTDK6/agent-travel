@@ -77,7 +77,8 @@ import {
   CHECKOUT_HOLD_NOTICE, HELD_NOT_PAID_NOT_TICKETED_NOTICE,
   PROVIDER_PAID_CANCEL_REFUND_NOTICE, PROVIDER_PAID_NOT_TICKETED_NOTICE,
   isProviderPaid, serviceFeeNote,
-  AWAITING_PAYMENT_QR_NOTICE, awaitingPaymentPanelView,
+  AWAITING_PAYMENT_QR_NOTICE, AWAITING_PAYMENT_QR_SCAN_NOTICE,
+  awaitingPaymentPanelView,
   confirmationDocumentRows, confirmationView,
   isFakeGatewayRedirect, orderPollDelayMs, orderStatusGuidance, orderTrackingView,
   parseHashRoute, parsePaymentReturnHint, passengerTypeList, paymentCountdownSeconds, paymentScreenState,
@@ -2679,7 +2680,8 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
               sau bước thanh toán.</p>
             <dl className="order-facts">
               {awaitingPanel.amountVnd !== null && (
-                <div><dt>Số tiền cần thanh toán</dt>
+                <div><dt>{awaitingPanel.qrCodeUrl
+                  ? "Tổng tiền đơn hàng" : "Số tiền cần thanh toán"}</dt>
                   <dd>{formatVnd(awaitingPanel.amountVnd)}</dd></div>
               )}
               {awaitingPanel.orderCode && (
@@ -2695,6 +2697,36 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
                   : formatDateTimeVi(awaitingPanel.deadlineIso as string)}
               </dd></div>
             </dl>
+            {awaitingPanel.qrCodeUrl &&
+              awaitingPanel.deadlineState !== "passed" && (
+              <div>
+                <p>
+                  <img src={awaitingPanel.qrCodeUrl} width={220} height={220}
+                    alt="Mã QR thanh toán do hãng cấp cho đơn này" />
+                </p>
+                <dl className="order-facts">
+                  {awaitingPanel.qrAmountVnd !== null && (
+                    <div><dt>Số tiền trên mã QR (số tiền cần chuyển khoản)</dt>
+                      <dd>{formatVnd(awaitingPanel.qrAmountVnd)}</dd></div>
+                  )}
+                  {awaitingPanel.bankCode && (
+                    <div><dt>Ngân hàng</dt><dd>{awaitingPanel.bankCode}</dd></div>
+                  )}
+                  {awaitingPanel.bankAccountNo && (
+                    <div><dt>Số tài khoản</dt>
+                      <dd>{awaitingPanel.bankAccountNo}</dd></div>
+                  )}
+                  {awaitingPanel.bankAccountName && (
+                    <div><dt>Tên tài khoản</dt>
+                      <dd>{awaitingPanel.bankAccountName}</dd></div>
+                  )}
+                  {awaitingPanel.paymentCode && (
+                    <div><dt>Nội dung chuyển khoản</dt>
+                      <dd className="hold-code">{awaitingPanel.paymentCode}</dd></div>
+                  )}
+                </dl>
+              </div>
+            )}
             {awaitingPanel.deadlineState === "passed" ? (
               <p role="alert"><strong>Hạn thanh toán đã qua — vui lòng không
                 thanh toán nữa.</strong> Liên hệ {p.config.supportChannelLabel}
@@ -2703,7 +2735,9 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
                 {" "}kèm mã đơn để được kiểm tra; nếu bạn đã thanh toán,
                 đừng thanh toán lại.</p>
             ) : (
-              <p>{AWAITING_PAYMENT_QR_NOTICE} Cần hỗ trợ, liên hệ{" "}
+              <p>{awaitingPanel.qrCodeUrl
+                ? AWAITING_PAYMENT_QR_SCAN_NOTICE
+                : AWAITING_PAYMENT_QR_NOTICE} Cần hỗ trợ, liên hệ{" "}
                 {p.config.supportChannelLabel}
                 {p.config.supportPhone ? ` · ${p.config.supportPhone}` : ""}
                 {p.config.supportEmail ? ` · ${p.config.supportEmail}` : ""}.</p>
