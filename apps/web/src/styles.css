@@ -3334,3 +3334,23 @@ input[type="date"]::-webkit-datetime-edit { text-align: left; }
     overflow-wrap: anywhere; min-width: 0;
   }
 }
+
+/* #170 slice 75: vỏ thẻ bộ lọc hỗ trợ mobile app-like.
+   Slice 38 đã bo 20 cho thẻ nhưng đệm vẫn 16, chưa bóng thẻ,
+   hàng chờ vận hành nằm trần nên lệch hệ thẻ bo 20 đệm 18 +
+   khối phụ inset bo 14 của các slice gần đây. Nay <=767px thẻ
+   đệm 18 khoảng cách 16 kèm bóng thẻ, hàng chờ thành khối
+   inset nền token đệm 10 vẫn cuộn ngang như cũ. Điều khiển,
+   aria và desktop >=768px giữ nguyên. Chỉ CSS mobile. Màu
+   theo token. */
+@media (max-width: 767px) {
+  .card.support-filters {
+    padding: 18px; gap: 16px;
+    box-shadow: var(--shadow-card);
+  }
+  .support-filters > .support-queues {
+    background: var(--bg); border: 1px solid var(--border);
+    border-radius: 14px; padding: 10px;
+    scroll-padding-inline: 10px; min-width: 0;
+  }
+}

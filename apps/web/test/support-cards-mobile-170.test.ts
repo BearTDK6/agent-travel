@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
  *  QA độc lập đo viewport. */
 const screen = readFileSync(new URL("../src/SupportScreen.tsx", import.meta.url), "utf8");
 const css = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8");
-const slice = css.slice(css.indexOf("#170 slice 63"));
+const slice = css.slice(css.indexOf("#170 slice 63"), css.indexOf("#170 slice 75"));
 
 describe("#170 slice 63 support cards mobile", () => {
   it("gắn class định danh hai thẻ, giữ nội dung hỗ trợ", () => {
