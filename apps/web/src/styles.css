@@ -3291,3 +3291,25 @@ input[type="date"]::-webkit-datetime-edit { text-align: left; }
     overflow-wrap: anywhere; min-width: 0;
   }
 }
+
+/* #170 slice 73: vỏ thẻ khôi phục lỗi mobile app-like. Thẻ đã
+   bo 20 đệm 20/18 từ slice 42 nhưng chưa có bóng thẻ, đoạn mô
+   tả nằm trần nên lệch hệ thẻ bo 20 đệm 18 + dòng phụ inset
+   bo 14 của các slice gần đây. Nay <=767px đệm 18 + bóng thẻ,
+   đoạn mô tả trực tiếp hàng inset nền token đệm 12/14 chữ
+   15/1.6 tabular, nội dung dài xuống dòng không cắt. Viền trái
+   danger, tiêu đề, hàng hành động, aria và desktop >=768px giữ
+   nguyên. Chỉ CSS mobile. Màu theo token. */
+@media (max-width: 767px) {
+  main .card.recovery-card {
+    padding: 18px;
+    box-shadow: var(--shadow-card);
+  }
+  main .card.recovery-card > p {
+    background: var(--bg); border: 1px solid var(--border);
+    border-radius: 14px; padding: 12px 14px;
+    font-size: 15px; line-height: 1.6;
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere; min-width: 0;
+  }
+}
