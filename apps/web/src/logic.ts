@@ -1279,6 +1279,8 @@ const SUPPORT_DISCREPANCY_LABELS: Record<string, string> = {
   PAID_NOT_TICKETABLE: "Đã thu nhưng chưa đủ điều kiện xuất vé",
   DUPLICATE_PAYMENT: "Thu tiền trùng nhiều giao dịch",
   REFUNDED_AFTER_TICKETING: "Đã ghi hoàn đủ nhưng vé đã xuất",
+  AWAITING_PAYMENT_EXPIRED:
+    "Chờ thanh toán QR đã quá hạn hãng — kiểm tra lại với hãng",
 };
 export function supportDiscrepancyReasonLabel(reason: string): string {
   return SUPPORT_DISCREPANCY_LABELS[reason] ?? reason;

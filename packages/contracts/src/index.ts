@@ -859,7 +859,12 @@ export type SupportDiscrepancyReason =
   | "LATE_PAID" | "PARTIAL_REFUND" | "PRICE_MISMATCH"
   | "SCHEDULE_CHANGED" | "PAYMENT_BLOCKED" | "TICKETING_UNKNOWN"
   | "TICKETING_FAILED" | "PAID_NOT_TICKETABLE" | "DUPLICATE_PAYMENT"
-  | "REFUNDED_AFTER_TICKETING";
+  | "REFUNDED_AFTER_TICKETING"
+  /** #171: AWAITING_PAYMENT past the provider payment deadline —
+   *  staff must re-check with the provider (a QR paid just before
+   *  the deadline may not be recorded yet) instead of the order
+   *  sitting invisible outside every queue. */
+  | "AWAITING_PAYMENT_EXPIRED";
 export type SupportPaymentState =
   | "none" | "open" | "expired" | "failed"
   | "paid" | "late-paid" | "partially-refunded" | "refunded";

@@ -1145,6 +1145,20 @@ export function deriveSupportOperations(
     reasons.push("DUPLICATE_PAYMENT");
   }
   if (ticketed && fullyRefunded) reasons.push("REFUNDED_AFTER_TICKETING");
+  // #171: an AWAITING_PAYMENT order past the provider payment
+  // deadline (payBy first, holdUntil fallback — same precedence as
+  // the customer QR panel) must surface in the discrepancy queue:
+  // the customer is told to contact support and not pay again, and
+  // a QR paid just before the deadline may not be recorded yet, so
+  // staff need to re-check (retrieve) instead of the order sitting
+  // invisible. A missing/unparseable deadline never invents one.
+  if (order.status === "AWAITING_PAYMENT") {
+    const rawDeadline = order.payBy ?? order.holdUntil;
+    const deadlineMs = rawDeadline ? Date.parse(rawDeadline) : Number.NaN;
+    if (!Number.isNaN(deadlineMs) && deadlineMs <= Date.parse(nowIso)) {
+      reasons.push("AWAITING_PAYMENT_EXPIRED");
+    }
+  }
   const paidNotTicketed = refundableVnd > 0 && !ticketed;
   // #171: a provider-paid order waits on the provider to ticket, not
   // on our ticketing eligibility — normal paid-not-ticketed queue
@@ -3720,6 +3734,8 @@ export class PgStore implements Store {
           OR (att.ticketing_status = 'FAILED' AND ${refundable})
           OR pay.open_collected_count > 1
           OR (${ticketed} AND ${fullyRefunded})
+          OR (o.status = 'AWAITING_PAYMENT'
+              AND COALESCE(o.pay_by, o.hold_until) <= ${nowParam})
           OR (${paidNotTicketed} AND NOT ${ticketingEligible}
               AND NOT ${providerPaidSql}
               AND COALESCE(att.ticketing_status, '')

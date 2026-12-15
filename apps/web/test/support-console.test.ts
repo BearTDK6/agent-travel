@@ -271,6 +271,8 @@ describe("OTA-060 operations labels", () => {
     expect(supportDiscrepancyReasonLabel("LATE_PAID")).toContain("muộn");
     expect(supportDiscrepancyReasonLabel("TICKETING_UNKNOWN")).toContain("đối soát");
     expect(supportDiscrepancyReasonLabel("PAID_NOT_TICKETABLE")).toContain("điều kiện");
+    expect(supportDiscrepancyReasonLabel("AWAITING_PAYMENT_EXPIRED"))
+      .toContain("quá hạn");
     expect(supportPaymentStateLabel("SOMETHING_NEW")).toBe("SOMETHING_NEW");
     expect(supportDiscrepancyReasonLabel("SOMETHING_NEW")).toBe("SOMETHING_NEW");
   });

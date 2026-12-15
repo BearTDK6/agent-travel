@@ -251,7 +251,7 @@ export type SupportDiscrepancyReason =
   | "LATE_PAID" | "PARTIAL_REFUND" | "PRICE_MISMATCH"
   | "SCHEDULE_CHANGED" | "PAYMENT_BLOCKED" | "TICKETING_UNKNOWN"
   | "TICKETING_FAILED" | "PAID_NOT_TICKETABLE" | "DUPLICATE_PAYMENT"
-  | "REFUNDED_AFTER_TICKETING";
+  | "REFUNDED_AFTER_TICKETING" | "AWAITING_PAYMENT_EXPIRED";
 export interface SupportOperations {
   queues: SupportQueue[];
   discrepancyReasons: SupportDiscrepancyReason[];
