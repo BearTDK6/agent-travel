@@ -898,6 +898,35 @@ export function awaitingPaymentDeadlineRemainingLabel(
   return `còn khoảng ${minutes} phút để thanh toán`;
 }
 
+/** #171: urgent warning when the provider QR payment deadline is
+ *  almost up (≤5 minutes left). A transfer started now but completed
+ *  after the deadline is the hardest manual-reconciliation case, so
+ *  the traveller is told to finish before the deadline — or not pay
+ *  at all once it passes. Only for a validated provider QR with a
+ *  pending, parseable deadline: no QR, no/invalid deadline, more
+ *  than 5 minutes left or already passed (that state keeps its own
+ *  do-not-pay alert) yields null. Support channel comes from
+ *  SystemConfig at render time. */
+export const AWAITING_PAYMENT_DEADLINE_URGENT_MS = 5 * 60_000;
+export function awaitingPaymentDeadlineUrgentNotice(
+  view: Pick<AwaitingPaymentPanelView,
+    "deadlineIso" | "deadlineState" | "qrCodeUrl">,
+  now: Date = new Date(),
+): string | null {
+  if (view.qrCodeUrl === null || view.deadlineState !== "pending" ||
+      view.deadlineIso === null) {
+    return null;
+  }
+  const remainingMs = Date.parse(view.deadlineIso) - now.getTime();
+  if (Number.isNaN(remainingMs) || remainingMs <= 0 ||
+      remainingMs > AWAITING_PAYMENT_DEADLINE_URGENT_MS) {
+    return null;
+  }
+  return "Sắp hết hạn thanh toán — vui lòng hoàn tất chuyển khoản " +
+    "trước hạn ở trên. Nếu không kịp, đừng thanh toán sau khi hết " +
+    "hạn; liên hệ hỗ trợ kèm mã đơn để được kiểm tra.";
+}
+
 export function orderTrackingView(order: {
   status: string;
   holdCode?: string | null;

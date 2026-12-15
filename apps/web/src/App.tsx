@@ -80,6 +80,7 @@ import {
   AWAITING_PAYMENT_QR_IMAGE_ERROR_NOTICE, AWAITING_PAYMENT_QR_NOTICE,
   AWAITING_PAYMENT_QR_REMAINDER_NOTICE, AWAITING_PAYMENT_QR_SCAN_NOTICE,
   awaitingPaymentDeadlinePending, awaitingPaymentDeadlineRemainingLabel,
+  awaitingPaymentDeadlineUrgentNotice,
   awaitingPaymentPanelView,
   awaitingPaymentRecheckLabel,
   awaitingPaymentQrCopyFields,
@@ -2734,6 +2735,18 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
                 })()}
               </dd></div>
             </dl>
+            {(() => {
+              const urgent = awaitingPaymentDeadlineUrgentNotice(
+                awaitingPanel, new Date(nowMs));
+              return urgent ? (
+                <p className="alert error" role="alert">
+                  <strong>{urgent}</strong>{" "}
+                  Liên hệ {p.config.supportChannelLabel}
+                  {p.config.supportPhone ? ` · ${p.config.supportPhone}` : ""}
+                  {p.config.supportEmail ? ` · ${p.config.supportEmail}` : ""}.
+                </p>
+              ) : null;
+            })()}
             {awaitingPanel.qrCodeUrl &&
               awaitingPanel.deadlineState !== "passed" && (
               <div>

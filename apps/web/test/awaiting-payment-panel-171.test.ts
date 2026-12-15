@@ -4,6 +4,7 @@ import {
   AWAITING_PAYMENT_QR_IMAGE_ERROR_NOTICE, AWAITING_PAYMENT_QR_NOTICE,
   AWAITING_PAYMENT_QR_REMAINDER_NOTICE, AWAITING_PAYMENT_QR_SCAN_NOTICE,
   awaitingPaymentDeadlinePending, awaitingPaymentDeadlineRemainingLabel,
+  awaitingPaymentDeadlineUrgentNotice,
   awaitingPaymentPanelView,
   awaitingPaymentRecheckLabel,
   awaitingPaymentQrCopyFields,
@@ -342,6 +343,36 @@ describe("awaitingPaymentPanelView (#171)", () => {
     expect(at("not-a-date")).toBeNull();
     expect(at("2026-12-16T00:10:00+07:00")).toBeNull();
     expect(at("2026-12-15T23:10:00+07:00")).toBeNull();
+  });
+
+  it("urgent notice only within 5 minutes of a QR deadline", () => {
+    const withQr = { ...draft, providerPaymentInstructions: instructions };
+    const at = (payBy?: string, order = withQr) =>
+      awaitingPaymentDeadlineUrgentNotice(
+        awaitingPaymentPanelView({ ...order, payBy }, now), now);
+    // now = 2026-12-16T00:10+07:00; exactly 5 minutes and under a
+    // minute left both warn.
+    expect(at("2026-12-16T00:15:00+07:00")).toContain("Sắp hết hạn");
+    expect(at("2026-12-16T00:15:00+07:00"))
+      .toContain("đừng thanh toán sau khi hết hạn");
+    expect(at("2026-12-16T00:10:30+07:00")).toContain("Sắp hết hạn");
+    // More than 5 minutes left: remaining-time label is enough.
+    expect(at("2026-12-16T00:15:01+07:00")).toBeNull();
+    expect(at("2026-12-16T01:10:00+07:00")).toBeNull();
+    // At/past the deadline the do-not-pay alert owns the message.
+    expect(at("2026-12-16T00:10:00+07:00")).toBeNull();
+    expect(at("2026-12-15T23:10:00+07:00")).toBeNull();
+    // No/invalid deadline is never invented; no QR, no warning.
+    expect(at()).toBeNull();
+    expect(at("not-a-date")).toBeNull();
+    expect(at("2026-12-16T00:12:00+07:00", draft)).toBeNull();
+  });
+
+  it("App shows the urgent notice as an alert with support channel", () => {
+    const app = readFileSync(
+      new URL("../src/App.tsx", import.meta.url), "utf8");
+    expect(app).toContain("awaitingPaymentDeadlineUrgentNotice(");
+    expect(app).toContain("awaitingPanel, new Date(nowMs))");
   });
 
   it("App shows the remaining-time label beside the deadline", () => {
