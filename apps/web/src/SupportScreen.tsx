@@ -479,7 +479,7 @@ export default function SupportScreen(p: { onExit: () => void }) {
               {detail.passengers.length > 0 && (
                 <>
                   <h4>Hành khách (đã che)</h4>
-                  <ul>
+                  <ul className="support-passengers">
                     {detail.passengers.map((x, i) => (
                       <li key={i}>{x.nameMasked} — {PASSENGER_LABEL[x.type] ?? x.type}</li>
                     ))}
@@ -489,7 +489,7 @@ export default function SupportScreen(p: { onExit: () => void }) {
               {detail.legs.length > 0 && (
                 <>
                   <h4>Chặng bay</h4>
-                  <ul>
+                  <ul className="support-legs">
                     {detail.legs.map((leg) => (
                       <li key={leg.direction}>
                         {leg.direction === "return" ? "Chiều về" : "Chiều đi"}: {leg.status}

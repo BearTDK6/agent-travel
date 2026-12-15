@@ -2670,3 +2670,27 @@ input[type="date"]::-webkit-datetime-edit { text-align: left; }
     overflow-wrap: anywhere; min-width: 0;
   }
 }
+
+/* #170 slice 51: hành khách (đã che) + chặng bay trong chi tiết
+   ca hỗ trợ mobile. Trước đây là hai ul trần chữ mặc định dính
+   nhau, trong khi timeline/ghi chú/facts đã polish slice 36/37;
+   nay <=767px mỗi mục là thẻ inset bo 16, chữ 15/1.6 tabular
+   cho PNR che/giờ khởi hành, nội dung dài xuống dòng không cắt.
+   Chỉ CSS mobile + class support-passengers/support-legs; nội
+   dung đã che, thứ tự và desktop >=768px giữ nguyên. */
+@media (max-width: 767px) {
+  .support-grid .support-passengers,
+  .support-grid .support-legs {
+    list-style: none; margin: 0 0 12px; padding: 0;
+    display: grid; gap: 10px;
+  }
+  .support-grid .support-passengers li,
+  .support-grid .support-legs li {
+    background: var(--bg); border: 1px solid var(--border);
+    border-left: 5px solid var(--primary);
+    border-radius: 16px; padding: 12px 14px;
+    font-size: 15px; line-height: 1.6;
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere; min-width: 0;
+  }
+}
