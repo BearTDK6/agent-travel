@@ -77,7 +77,8 @@ import {
   CHECKOUT_HOLD_NOTICE, HELD_NOT_PAID_NOT_TICKETED_NOTICE,
   PROVIDER_PAID_CANCEL_REFUND_NOTICE, PROVIDER_PAID_NOT_TICKETED_NOTICE,
   isProviderPaid, serviceFeeNote,
-  AWAITING_PAYMENT_QR_NOTICE, AWAITING_PAYMENT_QR_SCAN_NOTICE,
+  AWAITING_PAYMENT_QR_NOTICE, AWAITING_PAYMENT_QR_REMAINDER_NOTICE,
+  AWAITING_PAYMENT_QR_SCAN_NOTICE,
   awaitingPaymentPanelView,
   confirmationDocumentRows, confirmationView,
   isFakeGatewayRedirect, orderPollDelayMs, orderStatusGuidance, orderTrackingView,
@@ -2709,6 +2710,10 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
                     <div><dt>Số tiền trên mã QR (số tiền cần chuyển khoản)</dt>
                       <dd>{formatVnd(awaitingPanel.qrAmountVnd)}</dd></div>
                   )}
+                  {awaitingPanel.amountOutsideQrVnd !== null && (
+                    <div><dt>Phần còn lại ngoài mã QR</dt>
+                      <dd>{formatVnd(awaitingPanel.amountOutsideQrVnd)}</dd></div>
+                  )}
                   {awaitingPanel.bankCode && (
                     <div><dt>Ngân hàng</dt><dd>{awaitingPanel.bankCode}</dd></div>
                   )}
@@ -2737,7 +2742,10 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
             ) : (
               <p>{awaitingPanel.qrCodeUrl
                 ? AWAITING_PAYMENT_QR_SCAN_NOTICE
-                : AWAITING_PAYMENT_QR_NOTICE} Cần hỗ trợ, liên hệ{" "}
+                : AWAITING_PAYMENT_QR_NOTICE}
+                {awaitingPanel.amountOutsideQrVnd !== null &&
+                  ` ${AWAITING_PAYMENT_QR_REMAINDER_NOTICE}`}
+                {" "}Cần hỗ trợ, liên hệ{" "}
                 {p.config.supportChannelLabel}
                 {p.config.supportPhone ? ` · ${p.config.supportPhone}` : ""}
                 {p.config.supportEmail ? ` · ${p.config.supportEmail}` : ""}.</p>

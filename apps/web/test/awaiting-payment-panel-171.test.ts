@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
-  AWAITING_PAYMENT_QR_NOTICE, AWAITING_PAYMENT_QR_SCAN_NOTICE,
+  AWAITING_PAYMENT_QR_NOTICE, AWAITING_PAYMENT_QR_REMAINDER_NOTICE,
+  AWAITING_PAYMENT_QR_SCAN_NOTICE,
   awaitingPaymentPanelView,
 } from "../src/logic.js";
 
@@ -108,6 +109,38 @@ describe("awaitingPaymentPanelView (#171)", () => {
     expect(AWAITING_PAYMENT_QR_SCAN_NOTICE).toContain("nguồn khác");
     // Never claims the QR amount includes the service fee.
     expect(AWAITING_PAYMENT_QR_SCAN_NOTICE).not.toContain("phí dịch vụ");
+  });
+
+  it("remainder outside QR = total - QR amount, only when positive", () => {
+    const v = awaitingPaymentPanelView(
+      { ...draft, providerPaymentInstructions: instructions }, now);
+    expect(v.amountOutsideQrVnd).toBe(50_000);
+    // Equal or QR higher: no remainder is invented.
+    expect(awaitingPaymentPanelView(
+      { ...draft, bookedTotalPriceVnd: 1_890_362,
+        providerPaymentInstructions: instructions }, now,
+    ).amountOutsideQrVnd).toBeNull();
+    expect(awaitingPaymentPanelView(
+      { ...draft, bookedTotalPriceVnd: 1_800_000,
+        providerPaymentInstructions: instructions }, now,
+    ).amountOutsideQrVnd).toBeNull();
+    // Unknown total or no valid QR: null.
+    expect(awaitingPaymentPanelView(
+      { orderId: "ord_test_1", providerPaymentInstructions: instructions },
+      now).amountOutsideQrVnd).toBeNull();
+    expect(awaitingPaymentPanelView(draft, now).amountOutsideQrVnd).toBeNull();
+    expect(awaitingPaymentPanelView(
+      { ...draft, providerPaymentInstructions:
+        { ...instructions, paymentAmountVnd: 0 } }, now,
+    ).amountOutsideQrVnd).toBeNull();
+  });
+
+  it("remainder notice: not in this QR, do not top up the transfer", () => {
+    expect(AWAITING_PAYMENT_QR_REMAINDER_NOTICE)
+      .toContain("chưa gồm trong mã QR");
+    expect(AWAITING_PAYMENT_QR_REMAINDER_NOTICE)
+      .toContain("không tự cộng thêm");
+    expect(AWAITING_PAYMENT_QR_REMAINDER_NOTICE).toContain("Hỗ trợ");
   });
 
   it("QR notice says no QR is shown here and warns off other sources", () => {

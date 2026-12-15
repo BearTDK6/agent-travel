@@ -691,6 +691,12 @@ export interface AwaitingPaymentPanelView {
   bankAccountName: string | null;
   paymentCode: string | null;
   qrAmountVnd: number | null;
+  /** #171: order total minus the QR amount when both are known, the
+   *  QR validated and the difference is positive (verified on dev:
+   *  the provider QR is the fare only, our service fee sits outside
+   *  it). Null when equal, QR higher, total unknown or no valid QR —
+   *  the page never invents a remainder. */
+  amountOutsideQrVnd: number | null;
 }
 export function awaitingPaymentPanelView(order: {
   orderCode?: string | null; orderId?: string | null;
@@ -726,6 +732,9 @@ export function awaitingPaymentPanelView(order: {
   }
   const qrText = (v: string | null | undefined): string | null =>
     qrCodeUrl === null ? null : (v?.trim() || null);
+  const qrAmountVnd = qrCodeUrl === null || !instructions
+    ? null
+    : Math.round(instructions.paymentAmountVnd);
   return {
     amountVnd: amount,
     orderCode: order.orderCode?.trim() || order.orderId?.trim() || null,
@@ -738,9 +747,11 @@ export function awaitingPaymentPanelView(order: {
     bankAccountNo: qrText(instructions?.bankAccountNo),
     bankAccountName: qrText(instructions?.bankAccountName),
     paymentCode: qrText(instructions?.paymentCode),
-    qrAmountVnd: qrCodeUrl === null || !instructions
-      ? null
-      : Math.round(instructions.paymentAmountVnd),
+    qrAmountVnd,
+    amountOutsideQrVnd: amount !== null && qrAmountVnd !== null &&
+        amount - qrAmountVnd > 0
+      ? amount - qrAmountVnd
+      : null,
   };
 }
 export const AWAITING_PAYMENT_QR_NOTICE =
@@ -756,6 +767,16 @@ export const AWAITING_PAYMENT_QR_SCAN_NOTICE =
   "kiểm tra đúng số tiền trên mã QR — đó là số tiền cần chuyển khoản " +
   "cho hãng — và đúng nội dung chuyển khoản ở trên; không chuyển " +
   "khoản theo mã QR hay thông tin nhận được từ nguồn khác.";
+
+/** #171: shown when the order total exceeds the QR amount. The
+ *  remainder (e.g. service fee) is not in this QR; adding it to the
+ *  QR transfer would break provider reconciliation, so the page
+ *  tells the traveller not to top it up and to let support guide
+ *  the remainder. Support channel comes from SystemConfig. */
+export const AWAITING_PAYMENT_QR_REMAINDER_NOTICE =
+  "Phần còn lại ngoài mã QR chưa gồm trong mã QR này — vui lòng " +
+  "không tự cộng thêm vào khoản chuyển khoản QR. Hỗ trợ sẽ hướng " +
+  "dẫn phần còn lại; quét mã QR chỉ thanh toán đúng số tiền trên mã.";
 
 export function orderTrackingView(order: {
   status: string;
