@@ -1681,3 +1681,36 @@ input[type="date"]::-webkit-datetime-edit { text-align: left; }
 @media (max-width: 767px) and (prefers-reduced-motion: reduce) {
   .skeleton-bar, .search-skeleton p::before { animation: none; }
 }
+
+/* #170 slice 30: đường bay trực quan trên thẻ chuyến mobile.
+   Slice 25 mới nâng giờ/mã sân bay/pill stops; đường nối vẫn là
+   gạch xám 2px + máy bay nhỏ ở đầu phải. Nay <=767px: đường
+   gradient primary→accent (SystemConfig), chấm tròn hai đầu,
+   máy bay nằm giữa đường trên nền thẻ. Chỉ CSS mobile; markup,
+   aria-hidden, nghiệp vụ và desktop >=768px giữ nguyên. */
+@media (max-width: 767px) {
+  .duration .line {
+    height: 12px; margin: 5px 6px; border-radius: var(--radius-pill);
+    /* Chấm điểm đến (phải, accent) vẽ bằng radial-gradient lớp trên,
+       đường gradient 3px căn giữa lớp dưới. */
+    background:
+      radial-gradient(circle, var(--surface) 0 2px, var(--accent) 3px 5px,
+        transparent 6px) right center / 12px 12px no-repeat,
+      linear-gradient(90deg, var(--primary), var(--accent))
+        center / 100% 3px no-repeat;
+  }
+  /* Chấm điểm đi (trái, primary) — ::before chưa dùng ở base. */
+  .duration .line::before {
+    content: ""; position: absolute; left: -6px; top: 50%;
+    width: 9px; height: 9px; border-radius: 50%;
+    background: var(--surface); border: 3px solid var(--primary);
+    transform: translateY(-50%);
+  }
+  /* Máy bay giữa đường, nền thẻ che đoạn gradient phía sau. */
+  .duration .line::after {
+    right: auto; left: 50%; top: 50%;
+    transform: translate(-50%, -50%);
+    padding: 0 5px; background: var(--surface);
+    color: var(--primary); font-size: 16px; line-height: 1;
+  }
+}
