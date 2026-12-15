@@ -996,3 +996,67 @@ input[type="date"]::-webkit-datetime-edit { text-align: left; }
   .card.order .payment-box { border-radius: 16px; }
   .card.order .payment-box .btn { width: 100%; min-height: 52px; }
 }
+
+/* #170 slice 14: màn Bàn hỗ trợ mobile app-like. Hàng chờ chip cuộn
+   ngang, thẻ ca/chi tiết dạng thẻ, timeline dọc, control lớn dễ chạm.
+   Chỉ CSS mobile; desktop và nghiệp vụ hỗ trợ giữ nguyên. */
+@media (max-width: 767px) {
+  .summary-bar .btn { flex: 1 1 100%; min-height: 52px; }
+  #support-token { min-height: 56px; font-size: 16px; }
+  .support-queues {
+    flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none;
+    padding-bottom: 2px; -webkit-overflow-scrolling: touch;
+  }
+  .support-queues::-webkit-scrollbar { display: none; }
+  .support-queues .btn {
+    flex: none; min-height: var(--touch-target); white-space: nowrap;
+    border-radius: var(--radius-pill); padding: 8px 16px;
+  }
+  .support-filters .field input, .support-filters .field select {
+    min-height: 52px; font-size: 16px;
+  }
+  .support-filters > .btn { min-height: 52px; }
+  .support-case {
+    border-radius: 16px; padding: 14px; gap: 4px; min-height: 64px;
+    transition: transform .12s ease;
+  }
+  .support-case:active:not(:disabled) { transform: scale(.99); }
+  .support-case-head strong { font-size: 17px; overflow-wrap: anywhere; }
+  .support-case .badge { white-space: nowrap; }
+  .support-grid .order-facts { grid-template-columns: 1fr 1fr; gap: 10px; }
+  .support-grid .order-facts > div {
+    background: var(--bg); border: 1px solid var(--border);
+    border-radius: 14px; padding: 10px 12px; min-width: 0;
+  }
+  .support-grid .order-facts dd {
+    font-size: 16px; overflow-wrap: anywhere; word-break: normal; line-height: 1.4;
+  }
+  .support-timeline { list-style: none; padding-left: 0; gap: 0; }
+  .support-timeline li { position: relative; padding: 8px 0 8px 30px; }
+  .support-timeline li::before {
+    content: ""; position: absolute; left: 4px; top: 14px;
+    width: 12px; height: 12px; border-radius: 50%;
+    border: 2px solid var(--primary); background: var(--surface);
+  }
+  .support-timeline li:not(:last-child)::after {
+    content: ""; position: absolute; left: 9px; top: 30px; bottom: -4px;
+    width: 2px; background: var(--border);
+  }
+  .support-notes li { border-radius: 14px; padding: 12px 14px; }
+  #support-note { min-height: 96px; font-size: 16px; }
+  .support-ops-form { border-radius: 16px; }
+  .support-ops-form .field input, .support-ops-form .field select {
+    min-height: 52px; font-size: 16px;
+  }
+  .support-ops-form .btn { width: 100%; min-height: 52px; }
+  /* Nút hành động chi tiết ca: hàng wrap 2 cột thay vì cột full-width
+     dài (modal-actions mobile mặc định xếp cột cho modal). */
+  .support-grid .modal-actions { flex-direction: row; align-items: stretch; }
+  .support-grid .modal-actions .btn {
+    flex: 1 1 140px; width: auto; min-height: 52px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .support-case { transition: none; }
+  .support-case:active:not(:disabled) { transform: none; }
+}
