@@ -360,8 +360,8 @@ select:focus-visible, textarea:focus-visible, [tabindex]:focus-visible {
 .header-inner { flex-wrap: wrap; }
 .header-inner .btn { min-height: var(--touch-target); }
 @media (max-width: 640px) {
-  .support-label { order: 3; width: 100%; white-space: normal; }
-  .header-inner .btn { flex: 1 1 auto; }
+  /* #170 slice 1: header một hàng gọn ở cuối file (support-label ẩn,
+     nút compact) — không còn hàng full-width riêng. */
   .card { padding: var(--space-4); }
   .modal { padding: 18px; max-height: calc(100dvh - 32px); overflow-y: auto; }
   .modal-actions { flex-direction: column; align-items: stretch; }
@@ -488,4 +488,46 @@ input:-webkit-autofill {
   fieldset { padding: 12px; }
   .compare-table th, .compare-table td { padding: 8px; }
   .price-table { font-size: 13px; }
+}
+
+/* #170 slice 1: 6 lỗi quan sát trên thiết bị thật (2026-12-15).
+   Header mobile một hàng gọn (không còn support-label full-width
+   trùng lặp, nút Hỗ trợ nội bộ không thành hàng riêng); thanh bước
+   4 pill vừa màn hình thay vì cuộn ngang cắt bước 3/4; logo vùng
+   chạm >=44px, không double-tap zoom (demo-mode ấn 5 lần giữ nguyên). */
+.brand {
+  min-width: var(--touch-target); min-height: var(--touch-target);
+  touch-action: manipulation; -webkit-tap-highlight-color: transparent;
+  user-select: none; -webkit-user-select: none;
+}
+.steps {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+  overflow: visible; white-space: normal;
+}
+.steps li { justify-content: center; text-align: center; min-width: 0; }
+.step-num { flex: none; }
+.step-label { min-width: 0; overflow-wrap: anywhere; }
+/* #168 kiểm chứng lại: iOS Safari căn giữa giá trị ô ngày qua
+   pseudo-element riêng, text-align trên input là chưa đủ. */
+input[type="date"]::-webkit-date-and-time-value { text-align: left; }
+input[type="date"]::-webkit-datetime-edit { text-align: left; }
+@media (max-width: 640px) {
+  .header-inner { flex-wrap: nowrap; gap: 6px; padding-top: 8px; padding-bottom: 8px; }
+  /* Support label trùng với footer/link hỗ trợ: ẩn ở mobile thay vì
+     thành dòng trơ full-width dưới header (vẫn hiện ở desktop). */
+  .support-label { display: none; }
+  .brand { flex: 1 1 auto; gap: 6px; padding: 2px; }
+  .brand > span:last-child { min-width: 0; }
+  .brand-mark { width: 36px; height: 36px; font-size: 18px; }
+  .brand small { display: none; }
+  .brand strong {
+    font-size: 15px; white-space: nowrap; overflow: hidden;
+    text-overflow: ellipsis; overflow-wrap: normal;
+  }
+  .header-inner .btn {
+    flex: 0 0 auto; min-height: var(--touch-target);
+    padding: 8px 9px; font-size: 13px; white-space: nowrap;
+  }
+  .steps { gap: 4px; font-size: 12px; margin: 12px 0 10px; }
+  .steps li { flex-direction: column; gap: 3px; padding: 6px 2px; border-radius: 12px; }
 }

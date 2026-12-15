@@ -397,10 +397,10 @@ export default function App() {
       </header>
       <main className="container" id="noi-dung" ref={mainRef} tabIndex={-1}>
         <ol className="steps" aria-label="Các bước đặt vé">
-          {["Tìm chuyến", "Chọn chuyến & gói cước", "Hành khách", "Giữ chỗ"].map((label, i) => (
+          {["Tìm chuyến", "Chuyến & gói", "Hành khách", "Giữ chỗ"].map((label, i) => (
             <li key={label} className={i === stepIdx ? "active" : i < stepIdx ? "done" : ""}
               aria-current={i === stepIdx ? "step" : undefined}>
-              <span className="step-num">{i + 1}</span> {label}
+              <span className="step-num">{i + 1}</span><span className="step-label">{label}</span>
             </li>
           ))}
         </ol>
@@ -477,9 +477,9 @@ export default function App() {
         {config.brandName}{demoMode ? " · Bản demo dữ liệu giả lập" : ""} ·{" "}
         {termsUrl ? (
           <a href={termsUrl} target="_blank" rel="noopener noreferrer">
-            Điều khoản phiên bản {config.termsVersion}</a>
+            {`Điều khoản phiên bản ${config.termsVersion}`}</a>
         ) : (
-          <>Điều khoản phiên bản {config.termsVersion}</>
+          <>{`Điều khoản phiên bản ${config.termsVersion}`}</>
         )}
         {supportUrl && (
           <> · <a href={supportUrl} target="_blank" rel="noopener noreferrer">
@@ -704,7 +704,7 @@ function SearchScreen(p: {
         </label>
       </div>
       <fieldset className="passengers">
-        <legend>Hành khách ({total} khách)</legend>
+        <legend>{`Hành khách (${total} khách)`}</legend>
         <Counter label="Người lớn" hint="Từ 12 tuổi" value={p.counts.adults} min={1} max={9}
           onChange={(v) => p.setCounts({ ...p.counts, adults: v, infants: Math.min(p.counts.infants, v) })} />
         <Counter label="Trẻ em" hint="2 – dưới 12 tuổi" value={p.counts.children} min={0}
@@ -1379,14 +1379,14 @@ function CheckoutScreen(p: {
               <input id="terms-accepted" type="checkbox" disabled={quoteExpired}
                 checked={acceptedForQuote === currentQuoteKey}
                 onChange={(e) => setAcceptedForQuote(e.target.checked ? currentQuoteKey : null)} />
-              <span>Tôi đã đọc và chấp thuận điều khoản đặt vé (phiên bản {p.config.termsVersion}) cùng điều kiện của gói cước đã chọn,
+              <span>Tôi đã đọc và chấp thuận điều khoản đặt vé {`(phiên bản ${p.config.termsVersion}) cùng`} điều kiện của gói cước đã chọn,
                 với tổng {formatVnd(p.quote.totalPriceVnd)} cho {totalPassengers(p.counts)} khách như rà soát ở trên.
                 Đây là bản demo dữ liệu giả lập, không phát sinh đặt vé thật.</span>
             </label>
             {checkoutTermsUrl && (
               <p className="muted">
                 <a href={checkoutTermsUrl} target="_blank" rel="noopener noreferrer">
-                  Đọc điều khoản đặt vé (phiên bản {p.config.termsVersion})</a>
+                  {`Đọc điều khoản đặt vé (phiên bản ${p.config.termsVersion})`}</a>
               </p>
             )}
             {submitError && (
@@ -1482,7 +1482,7 @@ function CheckoutScreen(p: {
           <p className="muted">Hạn giữ giá của báo giá: {formatDateTimeVi(p.quote.expiresAt)}
             {quoteExpired ? " (đã hết hạn)" :
               ` (còn ${Math.floor(remainSec / 60)} phút ${String(remainSec % 60).padStart(2, "0")} giây)`}.
-            Điều khoản phiên bản {p.config.termsVersion}.
+            {`Điều khoản phiên bản ${p.config.termsVersion}.`}
             Hạn giữ giá này chưa phải hạn giữ chỗ/thanh toán.</p>
         </div>
         {summaryCard}

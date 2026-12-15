@@ -15,9 +15,28 @@
     <meta name="description" content="Tìm vé máy bay nội địa Việt Nam: so sánh chuyến bay và gói cước, xem điều kiện vé và giữ chỗ khi dịch vụ mở bán." />
     <meta name="robots" content="index, follow" />
     <title>Vé máy bay nội địa</title>
+    <!-- #170 slice 1: first-load skeleton, brand-free (brand comes
+         from SystemConfig at runtime). React replaces #root content
+         on mount; until the bundle loads the user sees this instead
+         of a blank background. -->
+    <style>
+      .app-boot { min-height: 100dvh; background: #f7f5f0; padding: 16px; box-sizing: border-box; }
+      .app-boot-bar, .app-boot-card { background: #e3e8e4; border-radius: 12px; }
+      .app-boot-bar { height: 48px; max-width: 1100px; margin: 0 auto 16px; }
+      .app-boot-card { height: 220px; max-width: 1100px; margin: 0 auto; }
+      @media (prefers-reduced-motion: no-preference) {
+        .app-boot-bar, .app-boot-card { animation: app-boot-pulse 1.4s ease-in-out infinite; }
+        @keyframes app-boot-pulse { 50% { opacity: .55; } }
+      }
+    </style>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div class="app-boot" role="status" aria-label="Đang tải trang">
+        <div class="app-boot-bar" aria-hidden="true"></div>
+        <div class="app-boot-card" aria-hidden="true"></div>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
