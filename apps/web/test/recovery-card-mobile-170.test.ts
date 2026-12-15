@@ -36,7 +36,7 @@ describe("#170 slice 42 thẻ khôi phục lỗi mobile", () => {
     expect(slice).toContain("flex-direction: column; gap: 10px;");
     expect(slice).toContain("main .card.recovery-card .btn {");
     expect(slice).toContain("width: 100%; min-height: 56px; border-radius: 14px;");
-    expect(slice).toContain(".recovery-card .modal-actions .btn { margin-top: 0; }");
+    expect(slice).toContain("main .card.recovery-card .modal-actions .btn { margin-top: 0; }");
   });
 
   it("không ellipsis/màu cứng trong slice, nội dung dài anywhere", () => {

@@ -2290,5 +2290,6 @@ input[type="date"]::-webkit-datetime-edit { text-align: left; }
     width: 100%; min-height: 56px; border-radius: 14px;
     font-size: 16px; margin-top: 18px; overflow-wrap: anywhere;
   }
-  .recovery-card .modal-actions .btn { margin-top: 0; }
+  /* Specificity thắng rule .btn ở trên (margin-top 18px). */
+  main .card.recovery-card .modal-actions .btn { margin-top: 0; }
 }
