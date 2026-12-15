@@ -9,7 +9,7 @@
  */
 import { hostname } from "node:os";
 import { Pool } from "pg";
-import { processOnce, type Db } from "./hold.js";
+import { holdProviderFromEnv, processOnce, type Db, type HoldProvider } from "./hold.js";
 import {
   assertItineraryLinkConfigured,
   assertPiiKeyConfigured,
@@ -91,6 +91,7 @@ export async function runWorker(
   db: Db,
   shouldStop: () => boolean,
   sender: NotificationSender = senderFromEnv(),
+  provider: HoldProvider = holdProviderFromEnv(),
 ): Promise<void> {
   let failures = 0;
   const id = workerId();
@@ -124,7 +125,7 @@ export async function runWorker(
           );
         });
       }
-      const outcome = await processOnce(db);
+      const outcome = await processOnce(db, new Date(), provider);
       // OTA-041: drain one OTP + one notification per poll and queue
       // reminders entering their window. Logs carry ids/kind/status
       // only — never destination, OTP or order code.
@@ -168,9 +169,9 @@ export async function runWorker(
 }
 
 async function main(): Promise<void> {
-  // OTA-006: only the FakeFlightProvider exists; production+fake
-  // without the explicit demo opt-in (or an unsupported
-  // PROVIDER_MODE) fails fast before polling hold commands.
+  // OTA-006/#162: production+fake without the explicit demo opt-in,
+  // an unsupported PROVIDER_MODE, or airdata-dev without key/dev
+  // host fails fast before polling hold commands.
   resolveProviderMode();
   // OTA-057: fail fast when production has no itinerary-link
   // signing secret (or a malformed TTL/base URL) instead of

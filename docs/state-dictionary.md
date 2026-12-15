@@ -52,6 +52,7 @@ Báo giá có hạn 15 phút (`expiresAt`).
 | `PARTIAL` | Chỉ một chiều được giữ, chiều còn lại bị từ chối (multi-PNR). `paymentBlocked=true`, `payBy=null`. | `CONTACT_SUPPORT` | Không thu tiền cho nửa hành trình, không đặt lại; bộ phận hỗ trợ xử lý (đặt lại/hoàn). |
 | `SUPPORT_REVIEW` | Đối soát nhiều lần vẫn không kết luận được; đơn đã chuyển cho bộ phận hỗ trợ (`supportEscalatedAt`), khóa thanh toán đã thả. | `CONTACT_SUPPORT` | Không đặt lại; hướng khách tới kênh hỗ trợ trong SystemConfig. |
 | `EXPIRED` | Hạn giữ/khóa thanh toán đã qua mà chưa thanh toán. | `SEARCH_AGAIN` | Tìm và đặt lại nếu khách còn muốn đi. |
+| `AWAITING_PAYMENT` | Airdata dev đã tạo đơn nháp chờ thanh toán (#162): có `providerBookingCode`, chưa có `pnr`/`holdCode`/`holdUntil`/`payBy`, `paymentBlocked=true`. | `CONTACT_SUPPORT` | Không đặt lại, không thu tiền qua luồng của ta; hỗ trợ liên hệ về bước thanh toán phía hãng. |
 | `TICKETED` | Chứng từ vé đã xuất và kiểm chứng đủ cho mọi hành khách mọi chiều. Trạng thái cuối: không hạ cấp, không thu tiền lại (`paymentBlocked=true`). | *(rỗng)* | Hiển thị xác nhận + chứng từ đã che (`confirmation.documents`). |
 
 Chuyển trạng thái chính:
@@ -82,6 +83,7 @@ chiều, mỗi leg có `pnr`/giờ bay riêng.
 | `HELD` | Chiều này đã giữ chỗ (có `pnr` của leg). |
 | `REJECTED` | Nhà cung cấp từ chối chiều này; `reason` là mã lý do máy đọc được. |
 | `UNKNOWN` | Mất phản hồi cho chiều này; chờ đối soát, không đặt lại. |
+| `AWAITING_PAYMENT` | Chiều này nằm trong đơn nháp Airdata chờ thanh toán; chưa có `pnr` của leg. |
 
 `scheduleChanged=true` ở leg (kèm `previousDepartureAt`) nghĩa là hãng đã
 đổi giờ khởi hành: đơn bị khóa thanh toán tới khi khách/hỗ trợ xác nhận
@@ -93,7 +95,7 @@ Ba cờ boolean máy chủ suy ra; bất kỳ cờ nào bật cũng không đư�
 
 | Cờ | Khi nào bật | Hệ quả |
 |---|---|---|
-| `paymentBlocked` | Đơn `PARTIAL`/`TICKETED`, đổi lịch chờ xác nhận, hoặc lệch giá sau giữ chỗ. | `payBy=null`; client không mở thanh toán. |
+| `paymentBlocked` | Đơn `PARTIAL`/`TICKETED`/`AWAITING_PAYMENT`, đổi lịch chờ xác nhận, hoặc lệch giá sau giữ chỗ. | `payBy=null`; client không mở thanh toán. |
 | `scheduleChanged` | Hãng đổi giờ khởi hành của ít nhất một leg. | `actions=["CONTACT_SUPPORT"]` khi đang `HELD`. |
 | `priceMismatch` | `bookedTotalPriceVnd` khác tổng đã chấp thuận (`priceDeltaVnd != 0`). | Không thu ở cả hai mức giá; hỗ trợ xử lý chênh lệch với khách. |
 

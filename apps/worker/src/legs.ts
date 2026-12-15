@@ -45,7 +45,7 @@ export interface ProviderLeg {
   departureOffsetMinutes?: number;
 }
 
-export type AggregateLegStatus = "HELD" | "PARTIAL" | "REJECTED" | "UNKNOWN" | "PENDING";
+export type AggregateLegStatus = "HELD" | "PARTIAL" | "REJECTED" | "UNKNOWN" | "PENDING" | "AWAITING_PAYMENT";
 
 /**
  * Aggregate leg statuses into the order-level outcome:
@@ -65,6 +65,8 @@ export function aggregateLegStatus(
   const has = (status: LegStatus) => legs.some((l) => l.status === status);
   if (has("HELD") && (has("REJECTED") || has("UNKNOWN"))) return "PARTIAL";
   if (legs.every((l) => l.status === "HELD")) return "HELD";
+  // #162: Airdata draft legs awaiting payment (no PNR/hold yet).
+  if (legs.every((l) => l.status === "AWAITING_PAYMENT")) return "AWAITING_PAYMENT";
   if (legs.every((l) => l.status === "REJECTED")) return "REJECTED";
   if (has("UNKNOWN")) return "UNKNOWN";
   return "PENDING";
@@ -80,5 +82,6 @@ export function paymentBlockedFor(
   status: string,
   legs: readonly { scheduleChanged: boolean }[],
 ): boolean {
-  return status === "PARTIAL" || legs.some((l) => l.scheduleChanged);
+  return status === "PARTIAL" || status === "AWAITING_PAYMENT" ||
+    legs.some((l) => l.scheduleChanged);
 }

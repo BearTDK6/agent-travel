@@ -2264,6 +2264,18 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
               {p.config.supportEmail ? ` · ${p.config.supportEmail}` : ""} kèm mã đơn.</p>
           </div>
         )}
+        {tracking.category === "awaiting-payment" && (
+          <div className="status-banner info">
+            <h2>Đang chờ thanh toán — chưa có mã đặt chỗ</h2>
+            <p><strong>Vui lòng không đặt lại.</strong> Hãng đã nhận yêu cầu đặt vé
+              nhưng chưa cấp mã đặt chỗ (PNR) và chưa giữ chỗ; vé chỉ được xử lý
+              sau bước thanh toán.</p>
+            {order.providerBookingCode && (
+              <p>Mã đơn phía hãng: <strong className="hold-code">{order.providerBookingCode}</strong></p>
+            )}
+            {order.nextStep && <p>{order.nextStep}</p>}
+          </div>
+        )}
         {tracking.category === "unknown" && order.status !== "UNKNOWN" && order.status !== "SUPPORT_REVIEW" && (
           <div className="status-banner info">
             <h2>Đang kiểm tra đặt chỗ</h2>

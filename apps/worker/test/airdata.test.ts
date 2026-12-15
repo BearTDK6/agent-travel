@@ -1,0 +1,317 @@
+/* eslint-disable @typescript-eslint/no-explicit-any -- test JSON bodies */
+/**
+ * #162: Airdata dev book/retrieve in the worker — sanitized
+ * fixtures + mock fetch/DB only (no real key/fareValue, no network).
+ */
+import { describe, expect, it } from "vitest";
+import {
+  AirdataDevBookProvider,
+  buildBookRequest,
+  parseBookingResponse,
+  type AirdataBookInput,
+} from "../src/airdata.js";
+import {
+  airdataHoldProvider,
+  processOnce,
+  type Db,
+  type DbClient,
+} from "../src/hold.js";
+import { resolveAirdataConfig } from "../src/provider-mode.js";
+
+const CONFIG = resolveAirdataConfig({
+  PROVIDER_MODE: "airdata-dev",
+  AIRDATA_API_KEY: "test-key-not-real",
+  AIRDATA_ORIGIN: "https://example.test",
+  AIRDATA_REFERER: "https://example.test/",
+});
+
+const SNAPSHOT = {
+  provider: "airdata-dev",
+  flightType: "RT",
+  fareTotalVnd: 1940362,
+  itineraries: [
+    {
+      source: "9G", clientId: "SPA", airline: "9G", itineraryId: "1",
+      fareBreakdowns: [{
+        paxType: "ADULT", netFare: 349000, tax: 621181, total: 970181,
+        fareValue: "test-fare-token-not-real",
+      }],
+      segments: [{
+        leg: 1, airline: "9G", departure: "HAN", arrival: "SGN",
+        departureTime: "2026-12-21T01:30:00.000Z",
+        arrivalTime: "2026-12-21T03:40:00.000Z",
+        flightNumber: "855", bookingClass: "A", segmentValue: "seg-1",
+        status: "NN",
+      }],
+      paxssr: [], paxSeat: [],
+    },
+    {
+      source: "9G", clientId: "SPA", airline: "9G", itineraryId: "2",
+      fareBreakdowns: [{
+        paxType: "ADULT", netFare: 349000, tax: 621181, total: 970181,
+        fareValue: "test-fare-token-not-real",
+      }],
+      segments: [{
+        leg: 1, airline: "9G", departure: "SGN", arrival: "HAN",
+        departureTime: "2026-12-24T02:25:00.000Z",
+        arrivalTime: "2026-12-24T04:35:00.000Z",
+        flightNumber: "824", bookingClass: "A", segmentValue: "seg-2",
+        status: "NN",
+      }],
+      paxssr: [], paxSeat: [],
+    },
+  ],
+};
+
+const INPUT: AirdataBookInput = {
+  snapshot: SNAPSHOT,
+  passengers: [{
+    type: "ADT", firstName: "Van A", lastName: "Nguyen",
+    dateOfBirth: "1990-01-01", associatedAdultIndex: null,
+  }],
+  contact: { name: "Nguyen Van A", email: "a@example.com", phone: "0900000000" },
+  orderTotalVnd: 1940362 + 50000,
+  serviceFeeVnd: 50000,
+};
+
+const DRAFT_RESPONSE = {
+  bookingCode: "DRAFT-TEST1",
+  status: "DRAFT",
+  paymentStatus: "PENDING_PAYMENT",
+  paymentAmount: 1940362,
+  timeHold: null,
+  supplierPNRs: null,
+  recordLocatorBookingCode: null,
+  pricingInfo: { netFare: 698000, tax: 1242362, total: 1940362 },
+  paxLists: [{ firstName: "Van A", lastName: "Nguyen", title: "MR", paxType: "ADULT" }],
+  itineraries: [
+    { segments: [{ flightNumber: "855", status: "NN" }] },
+    { segments: [{ flightNumber: "824", status: "NN" }] },
+  ],
+};
+
+describe("buildBookRequest (#162)", () => {
+  it("builds BOOKING payload from snapshot + passengers/contact", () => {
+    const body = buildBookRequest(INPUT) as any;
+    expect(body.flightType).toBe("RT");
+    expect(body.type).toBe("BOOKING");
+    expect(body.itineraries).toHaveLength(2);
+    expect(body.itineraries[0].paxssr).toEqual([]);
+    expect(body.paxLists[0]).toMatchObject({
+      title: "MR", paxType: "ADULT", birthday: "1990-01-01",
+      pricingInfo: { currency: "VND", netFare: 698000, tax: 1242362, total: 1940362 },
+    });
+    expect(body.paxContactInfo).toMatchObject({
+      gender: "MR", fullName: "Nguyen Van A", phoneNumber: "0900000000",
+    });
+    expect(body.paymentType).toBeUndefined();
+  });
+
+  it("refuses a missing/foreign snapshot", () => {
+    expect(() => buildBookRequest({ ...INPUT, snapshot: null })).toThrow();
+    expect(() => buildBookRequest({ ...INPUT, snapshot: { provider: "fake" } })).toThrow();
+  });
+});
+
+describe("AirdataDevBookProvider (#162)", () => {
+  it("book draft -> awaiting-payment, no invented PNR/hold", async () => {
+    const calls: any[] = [];
+    const fetchFn = (async (url: string, init: any) => {
+      calls.push({ url, init });
+      return { ok: true, status: 200, json: async () => DRAFT_RESPONSE };
+    }) as unknown as typeof fetch;
+    const provider = new AirdataDevBookProvider(CONFIG, fetchFn);
+    const result = await provider.book(INPUT);
+    expect(result).toMatchObject({
+      kind: "awaiting-payment",
+      bookingCode: "DRAFT-TEST1",
+      pnr: null,
+      holdUntil: null,
+      bookedTotalVnd: 1940362 + 50000,
+      priceDeltaVnd: 0,
+    });
+    expect(calls[0].url).toContain("/flights/book");
+    expect(calls[0].init.headers.Origin).toBe("https://example.test");
+    expect(calls[0].init.headers.Referer).toBe("https://example.test/");
+    expect(calls[0].init.headers["ad-api-key"]).toBe("test-key-not-real");
+    expect(calls[0].init.headers["User-Agent"]).toContain("MuseTravel");
+  });
+
+  it("clear 4xx -> rejected; lost response / 5xx -> unknown (never re-send)", async () => {
+    const rejected = new AirdataDevBookProvider(CONFIG, (async () => ({
+      ok: false, status: 400, json: async () => ({ message: "bad" }),
+    })) as unknown as typeof fetch);
+    expect(await rejected.book(INPUT)).toMatchObject({ kind: "rejected" });
+    const lost = new AirdataDevBookProvider(CONFIG, (async () => {
+      throw new Error("socket hang up");
+    }) as unknown as typeof fetch);
+    expect(await lost.book(INPUT)).toMatchObject({ kind: "unknown" });
+    const fivexx = new AirdataDevBookProvider(CONFIG, (async () => ({
+      ok: false, status: 503, json: async () => ({}),
+    })) as unknown as typeof fetch);
+    expect(await fivexx.book(INPUT)).toMatchObject({ kind: "unknown" });
+  });
+
+  it("retrieve draft cross-checks passengers/flights/total", async () => {
+    const calls: string[] = [];
+    const provider = new AirdataDevBookProvider(CONFIG, (async (url: string) => {
+      calls.push(url);
+      return { ok: true, status: 200, json: async () => DRAFT_RESPONSE };
+    }) as unknown as typeof fetch);
+    const result = await provider.retrieve("DRAFT-TEST1", {
+      orderTotalVnd: INPUT.orderTotalVnd,
+      serviceFeeVnd: INPUT.serviceFeeVnd,
+      expectedPassengerCount: 1,
+      expectedFlightNumbers: ["855", "824"],
+    });
+    expect(calls[0]).toContain("/flights/booking/DRAFT-TEST1?source=BOOKING");
+    expect(result).toMatchObject({
+      found: true, kind: "awaiting-payment",
+      bookedTotalVnd: 1940362 + 50000, priceDeltaVnd: 0,
+    });
+    const mismatch = await provider.retrieve("DRAFT-TEST1", {
+      orderTotalVnd: INPUT.orderTotalVnd,
+      serviceFeeVnd: INPUT.serviceFeeVnd,
+      expectedPassengerCount: 2,
+    });
+    expect(mismatch).toMatchObject({ found: false, kind: "inconclusive" });
+  });
+
+  it("parseBookingResponse tolerates nested booking shape", () => {
+    const parsed = parseBookingResponse({ booking: DRAFT_RESPONSE });
+    expect(parsed?.bookingCode).toBe("DRAFT-TEST1");
+    expect(parsed?.fareTotalVnd).toBe(1940362);
+    expect(parseBookingResponse({})).toBeNull();
+  });
+});
+
+/** Minimal DB stand-in for the airdata dispatch/retrieve paths. */
+class FakeDb implements Db {
+  queries: { sql: string; params: any[] }[] = [];
+  orderStatus = "PENDING";
+  retrievePending = false;
+  async connect(): Promise<DbClient> {
+    const query = async (sql: string, params: any[] = []) => {
+        this.queries.push({ sql, params });
+        const rows = (r: any[]) => ({ rows: r, rowCount: r.length });
+        if (["BEGIN", "COMMIT", "ROLLBACK"].includes(sql)) return rows([]);
+        if (sql.includes("payment_lock_expires_at <=")) return rows([]);
+        if (sql.includes("status = 'UNKNOWN'")) return rows([]);
+        if (sql.includes("FROM retrieve_requests")) {
+          return this.retrievePending
+            ? rows([{
+                id: "ret-1", order_id: "order-1", session_id: "s1",
+                status: "PENDING", outcome: null, source_version: null,
+                note: "", created_at: new Date(), updated_at: new Date(),
+              }])
+            : rows([]);
+        }
+        if (sql.includes("LEFT JOIN hold_commands")) {
+          return rows([{
+            id: "order-1", status: this.orderStatus, scenario: "success",
+            total_price_vnd: INPUT.orderTotalVnd, service_fee_vnd: 50000,
+            retrieve_version: 0, command_id: "cmd-1", client_ref: "ota-ref-1",
+            command_status: "DONE", command_updated_at: new Date(Date.now() - 60_000),
+            passenger_count: 1, departure_at: "2026-12-21T08:30:00+07:00",
+            offer: {
+              tripType: "RT",
+              legs: [
+                { direction: "outbound", departureAt: "2026-12-21T08:30:00+07:00" },
+                { direction: "return", departureAt: "2026-12-24T09:25:00+07:00" },
+              ],
+              selectedPackage: {
+                directionPrices: [
+                  { direction: "outbound", totalPriceVnd: 970181 },
+                  { direction: "return", totalPriceVnd: 970181 },
+                ],
+              },
+            },
+            hold_until: null, pay_by: null,
+            provider_booking_code: "DRAFT-TEST1",
+            provider_snapshot: SNAPSHOT,
+            contact: INPUT.contact,
+            schedule_changed_at: null, price_delta_vnd: 0, price_mismatch_at: null,
+          }]);
+        }
+        if (sql.includes("status = 'PENDING'") && sql.includes("hold_commands")) {
+          return rows([{
+            id: "cmd-1", order_id: "order-1", client_ref: "ota-ref-1",
+            scenario: "success", status: "PENDING", attempts: 0,
+            reconcile_attempts: 0,
+          }]);
+        }
+        if (sql.includes("provider_snapshot, provider_booking_code, contact")) {
+          return rows([{
+            provider_snapshot: SNAPSHOT,
+            provider_booking_code: this.orderStatus === "AWAITING_PAYMENT"
+              ? "DRAFT-TEST1" : null,
+            contact: INPUT.contact,
+          }]);
+        }
+        if (sql.includes("associated_adult_index") && !sql.includes("passenger_count")) {
+          return rows([{
+            type: "ADT", first_name: "Van A", last_name: "Nguyen",
+            date_of_birth: "1990-01-01", associated_adult_index: null,
+          }]);
+        }
+        if (sql.includes("passenger_count") && sql.includes("FROM orders")) {
+          return rows([{
+            total_price_vnd: INPUT.orderTotalVnd, service_fee_vnd: 50000,
+            passenger_count: 1, departure_at: "2026-12-21T08:30:00+07:00",
+            offer: {
+              tripType: "RT",
+              legs: [
+                { direction: "outbound", departureAt: "2026-12-21T08:30:00+07:00" },
+                { direction: "return", departureAt: "2026-12-24T09:25:00+07:00" },
+              ],
+              selectedPackage: {
+                directionPrices: [
+                  { direction: "outbound", totalPriceVnd: 970181 },
+                  { direction: "return", totalPriceVnd: 970181 },
+                ],
+              },
+            },
+            hold_until: null, pay_by: null,
+          }]);
+        }
+        return { rows: [], rowCount: 1 };
+    };
+    return { release() {}, query };
+  }
+}
+
+describe("processOnce with Airdata provider (#162)", () => {
+  const provider = () => airdataHoldProvider(new AirdataDevBookProvider(
+    CONFIG,
+    (async () => ({ ok: true, status: 200, json: async () => DRAFT_RESPONSE })) as unknown as typeof fetch,
+  ));
+
+  it("dispatch books once and parks the order AWAITING_PAYMENT", async () => {
+    const db = new FakeDb();
+    const outcome = await processOnce(db, new Date(), provider());
+    expect(outcome).toMatchObject({ action: "awaiting-payment", orderId: "order-1" });
+    const awaiting = db.queries.find((q) => q.sql.includes("SET status = 'AWAITING_PAYMENT'"));
+    expect(awaiting?.params).toContain("DRAFT-TEST1");
+    expect(awaiting?.sql).toContain("hold_until = NULL");
+    expect(awaiting?.sql).toContain("pay_by = NULL");
+    const legs = db.queries.filter((q) => q.sql.includes("INSERT INTO order_pnrs"));
+    expect(legs).toHaveLength(2);
+    expect(legs.every((q) => q.params[2] === "AWAITING_PAYMENT")).toBe(true);
+    expect(legs.every((q) => q.params[3] === null)).toBe(true); // no PNR
+    const events = db.queries.filter((q) => q.sql.includes("INSERT INTO order_events"));
+    expect(events.some((q) => q.params[1] === "BOOK_AWAITING_PAYMENT")).toBe(true);
+  });
+
+  it("retrieve applies the draft comparison (versioned)", async () => {
+    const db = new FakeDb();
+    db.orderStatus = "AWAITING_PAYMENT";
+    db.retrievePending = true;
+    const outcome = await processOnce(db, new Date(), provider());
+    expect(outcome).toMatchObject({ action: "retrieved", orderId: "order-1" });
+    const applied = db.queries.find((q) =>
+      q.sql.includes("SET status = 'AWAITING_PAYMENT'") &&
+      q.sql.includes("retrieve_version"));
+    expect(applied).toBeTruthy();
+    expect(applied?.params).toContain("DRAFT-TEST1");
+  });
+});

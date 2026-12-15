@@ -50,7 +50,9 @@
  */
 import { createHash } from "node:crypto";
 import { aggregateLegStatus, paymentBlockedFor, type ProviderLeg } from "./legs.js";
-import { enqueueNotification } from "./notify.js";
+import { decryptField, enqueueNotification } from "./notify.js";
+import { AirdataDevBookProvider, type AirdataBookInput } from "./airdata.js";
+import { resolveAirdataConfig, resolveProviderMode } from "./provider-mode.js";
 
 export type { LegDirection, LegStatus, ProviderLeg } from "./legs.js";
 
@@ -103,6 +105,8 @@ export type ProcessOutcome =
   | {
       action:
         | "held"
+        /** #162: Airdata draft order created, awaiting payment. */
+        | "awaiting-payment"
         /** OTA-043: some legs held, some refused — payment blocked. */
         | "partial"
         | "unknown"
@@ -188,7 +192,11 @@ function roundToThousand(vnd: number): number {
 export const PRICE_CHANGE_FACTOR = 1.08;
 
 export interface ConfirmHoldResult {
-  outcome: "held" | "rejected" | "unknown" | "partial";
+  outcome: "held" | "rejected" | "unknown" | "partial" | "awaiting-payment";
+  /** #162: provider draft booking code (awaiting-payment). */
+  providerBookingCode?: string | null;
+  /** #162: provider hold deadline when actually held by Airdata. */
+  holdUntil?: string | null;
   /** Provider booking reference (PNR). Only for held outcomes. */
   pnr: string | null;
   /** Total the provider confirmed. Only for held outcomes. */
@@ -471,7 +479,9 @@ export interface RetrieveBookingResult {
   found: boolean;
   /** Provider-side status of the booking right now. "UNKNOWN" only
    *  with found=false (OTA-032: reference not conclusive yet). */
-  status: "HELD" | "REJECTED" | "UNKNOWN" | "PARTIAL";
+  status: "HELD" | "REJECTED" | "UNKNOWN" | "PARTIAL" | "AWAITING_PAYMENT";
+  providerBookingCode?: string | null;
+  holdUntil?: string | null;
   /** Provider booking reference (PNR). Only for held outcomes. */
   pnr: string | null;
   /** Total the provider confirms. Only for held outcomes. */
@@ -582,7 +592,8 @@ export interface ReferenceLookupResult {
    * inconclusive = provider cannot confirm or deny the reference yet
    * (OTA-032) — retry the LOOKUP with backoff, never re-send Book.
    */
-  outcome: "held" | "rejected" | "inconclusive" | "partial";
+  outcome: "held" | "rejected" | "inconclusive" | "partial" | "awaiting-payment";
+  providerBookingCode?: string | null;
   pnr: string | null;
   confirmedTotalVnd: number | null;
   priceDeltaVnd: number | null;
@@ -643,6 +654,243 @@ export function lookupByReference(
     reason: null,
     legs,
   };
+}
+
+
+/* ------------------------------------------------------------------ */
+/* #162: provider seam. The hold state machine below talks to a        */
+/* HoldProvider; fake wraps the scenario functions above (unchanged    */
+/* behaviour), airdata-dev calls the real Airdata dev API. Book is     */
+/* sent once per order either way — UNKNOWN never re-sends.            */
+/* ------------------------------------------------------------------ */
+
+export interface ProviderCallContext {
+  clientRef: string;
+  scenario: string | null;
+  orderTotalVnd: number;
+  serviceFeeVnd: number;
+  trip: HoldTripContext;
+  /** Airdata only: server snapshot + stored passengers/contact. */
+  booking: AirdataBookInput | null;
+  /** Airdata only: draft booking code once known (retrieve key). */
+  providerBookingCode: string | null;
+}
+
+export interface HoldProvider {
+  /** True when the worker must load snapshot/passengers/contact. */
+  needsBookingInput: boolean;
+  book(ctx: ProviderCallContext): Promise<ConfirmHoldResult>;
+  lookup(ctx: ProviderCallContext): Promise<ReferenceLookupResult>;
+  retrieve(
+    ctx: ProviderCallContext & { sourceVersion: number },
+  ): Promise<RetrieveBookingResult>;
+}
+
+export const fakeHoldProvider: HoldProvider = {
+  needsBookingInput: false,
+  async book(ctx) {
+    return confirmHold(ctx.clientRef, ctx.scenario, ctx.orderTotalVnd, ctx.serviceFeeVnd, ctx.trip);
+  },
+  async lookup(ctx) {
+    return lookupByReference(ctx.clientRef, ctx.scenario, ctx.orderTotalVnd, ctx.serviceFeeVnd, ctx.trip);
+  },
+  async retrieve(ctx) {
+    return retrieveBooking(
+      ctx.clientRef, ctx.scenario, ctx.orderTotalVnd, ctx.serviceFeeVnd,
+      ctx.sourceVersion, ctx.trip,
+    );
+  },
+};
+
+function airdataLegs(
+  ctx: ProviderCallContext,
+  status: ProviderLeg["status"],
+  reason: string | null = null,
+): ProviderLeg[] {
+  return directionsFor(null, ctx.trip).map((direction) => ({
+    direction,
+    status,
+    pnr: null,
+    holdCode: null,
+    totalPriceVnd: directionTotalVnd(direction, ctx.orderTotalVnd, ctx.serviceFeeVnd, ctx.trip),
+    departureAt: ctx.trip.legs?.find((l) => l.direction === direction)?.departureAt ?? null,
+    reason,
+    scheduleChanged: false,
+  }));
+}
+
+function expectedFlightNumbers(booking: AirdataBookInput | null): string[] {
+  const snap = booking?.snapshot as { itineraries?: unknown } | null;
+  if (!snap || !Array.isArray(snap.itineraries)) return [];
+  const numbers: string[] = [];
+  for (const it of snap.itineraries as Record<string, unknown>[]) {
+    const segments = Array.isArray(it.segments) ? it.segments : [];
+    for (const seg of segments as Record<string, unknown>[]) {
+      if (typeof seg.flightNumber === "string") numbers.push(seg.flightNumber);
+    }
+  }
+  return numbers;
+}
+
+/** Airdata dev provider (#162): book creates a draft awaiting
+ *  payment; lookup/retrieve read it back by bookingCode. Without a
+ *  known bookingCode a lookup is inconclusive — Airdata takes no
+ *  client reference of ours, so a lost book response can only be
+ *  resolved by support/partner, never by re-sending Book. */
+export function airdataHoldProvider(
+  client: AirdataDevBookProvider,
+): HoldProvider {
+  const retrieveCtx = (ctx: ProviderCallContext) => ({
+    orderTotalVnd: ctx.orderTotalVnd,
+    serviceFeeVnd: ctx.serviceFeeVnd,
+    expectedPassengerCount: ctx.booking?.passengers.length,
+    expectedFlightNumbers: expectedFlightNumbers(ctx.booking),
+  });
+  return {
+    needsBookingInput: true,
+    async book(ctx) {
+      if (!ctx.booking) {
+        return {
+          outcome: "unknown", pnr: null, confirmedTotalVnd: null,
+          priceDeltaVnd: null, reason: "MISSING_PROVIDER_SNAPSHOT",
+          legs: airdataLegs(ctx, "UNKNOWN", "MISSING_PROVIDER_SNAPSHOT"),
+        };
+      }
+      const result = await client.book(ctx.booking);
+      if (result.kind === "rejected") {
+        return {
+          outcome: "rejected", pnr: null, confirmedTotalVnd: null,
+          priceDeltaVnd: null, reason: result.reason,
+          legs: airdataLegs(ctx, "REJECTED", result.reason),
+        };
+      }
+      if (result.kind === "unknown") {
+        return {
+          outcome: "unknown", pnr: null, confirmedTotalVnd: null,
+          priceDeltaVnd: null, reason: result.reason,
+          legs: airdataLegs(ctx, "UNKNOWN", result.reason),
+        };
+      }
+      const held = result.kind === "held";
+      const legs = airdataLegs(ctx, held ? "HELD" : "AWAITING_PAYMENT");
+      if (held) {
+        for (const leg of legs) {
+          leg.pnr = result.pnr;
+          leg.holdCode = result.bookingCode;
+        }
+      }
+      return {
+        outcome: held ? "held" : "awaiting-payment",
+        pnr: result.pnr,
+        providerBookingCode: result.bookingCode,
+        holdUntil: result.holdUntil,
+        confirmedTotalVnd: result.bookedTotalVnd,
+        priceDeltaVnd: result.priceDeltaVnd,
+        reason: null,
+        legs,
+      };
+    },
+    async lookup(ctx) {
+      if (!ctx.providerBookingCode) {
+        return {
+          outcome: "inconclusive", pnr: null, confirmedTotalVnd: null,
+          priceDeltaVnd: null, reason: "REFERENCE_INCONCLUSIVE",
+          legs: airdataLegs(ctx, "UNKNOWN", "REFERENCE_INCONCLUSIVE"),
+        };
+      }
+      const result = await client.retrieve(ctx.providerBookingCode, retrieveCtx(ctx));
+      if (!result.found || result.kind === "inconclusive") {
+        return {
+          outcome: "inconclusive", pnr: null, confirmedTotalVnd: null,
+          priceDeltaVnd: null, reason: result.reason ?? "REFERENCE_INCONCLUSIVE",
+          legs: airdataLegs(ctx, "UNKNOWN", result.reason),
+        };
+      }
+      if (result.kind === "rejected") {
+        return {
+          outcome: "rejected", pnr: null, confirmedTotalVnd: null,
+          priceDeltaVnd: null, reason: result.reason,
+          legs: airdataLegs(ctx, "REJECTED", result.reason),
+        };
+      }
+      const held = result.kind === "held";
+      const legs = airdataLegs(ctx, held ? "HELD" : "AWAITING_PAYMENT");
+      if (held) {
+        for (const leg of legs) {
+          leg.pnr = result.pnr;
+          leg.holdCode = result.bookingCode;
+        }
+      }
+      return {
+        outcome: held ? "held" : "awaiting-payment",
+        pnr: result.pnr,
+        providerBookingCode: result.bookingCode,
+        confirmedTotalVnd: result.bookedTotalVnd,
+        priceDeltaVnd: result.priceDeltaVnd,
+        reason: null,
+        legs,
+      };
+    },
+    async retrieve(ctx) {
+      if (!ctx.providerBookingCode) {
+        return {
+          found: false, status: "UNKNOWN", pnr: null,
+          confirmedTotalVnd: null, priceDeltaVnd: null,
+          reason: "REFERENCE_INCONCLUSIVE", sourceVersion: ctx.sourceVersion,
+          legs: airdataLegs(ctx, "UNKNOWN", "REFERENCE_INCONCLUSIVE"),
+        };
+      }
+      const result = await client.retrieve(ctx.providerBookingCode, retrieveCtx(ctx));
+      if (!result.found || result.kind === "inconclusive") {
+        return {
+          found: false, status: "UNKNOWN", pnr: null,
+          confirmedTotalVnd: null, priceDeltaVnd: null,
+          reason: result.reason ?? "REFERENCE_INCONCLUSIVE",
+          // Live read failed: keep the caller's version so the
+          // stale guard semantics stay with the stored state.
+          sourceVersion: ctx.sourceVersion,
+          legs: airdataLegs(ctx, "UNKNOWN", result.reason),
+        };
+      }
+      if (result.kind === "rejected") {
+        return {
+          found: true, status: "REJECTED", pnr: null,
+          confirmedTotalVnd: null, priceDeltaVnd: null,
+          reason: result.reason, sourceVersion: result.sourceVersion,
+          legs: airdataLegs(ctx, "REJECTED", result.reason),
+        };
+      }
+      const held = result.kind === "held";
+      const legs = airdataLegs(ctx, held ? "HELD" : "AWAITING_PAYMENT");
+      if (held) {
+        for (const leg of legs) {
+          leg.pnr = result.pnr;
+          leg.holdCode = result.bookingCode;
+        }
+      }
+      return {
+        found: true,
+        status: held ? "HELD" : "AWAITING_PAYMENT",
+        pnr: result.pnr,
+        providerBookingCode: result.bookingCode,
+        holdUntil: result.holdUntil,
+        confirmedTotalVnd: result.bookedTotalVnd,
+        priceDeltaVnd: result.priceDeltaVnd,
+        reason: null,
+        sourceVersion: result.sourceVersion,
+        legs,
+      };
+    },
+  };
+}
+
+/** Provider for the current environment (fail-fast on bad config). */
+export function holdProviderFromEnv(
+  env: NodeJS.ProcessEnv = process.env,
+): HoldProvider {
+  return resolveProviderMode(env) === "airdata-dev"
+    ? airdataHoldProvider(new AirdataDevBookProvider(resolveAirdataConfig(env)))
+    : fakeHoldProvider;
 }
 
 const RECONCILE_CANDIDATE_SQL = `
@@ -866,6 +1114,110 @@ async function upsertLegs(
   }
 }
 
+
+/** #162: load the Airdata book input (server snapshot + decrypted
+ *  passengers/contact) — only called when the provider needs it, so
+ *  the fake path issues exactly the SQL it always did. */
+async function loadBookingInput(
+  client: DbClient,
+  orderId: string,
+  pricing: OrderPricing,
+): Promise<{ booking: AirdataBookInput; providerBookingCode: string | null }> {
+  const { rows } = await client.query<{
+    provider_snapshot: unknown;
+    provider_booking_code: string | null;
+    contact: { name: string; email: string; phone: string };
+  }>(
+    "SELECT provider_snapshot, provider_booking_code, contact FROM orders WHERE id = $1",
+    [orderId],
+  );
+  const pax = await client.query<{
+    type: string; first_name: string; last_name: string;
+    date_of_birth: string; associated_adult_index: number | null;
+  }>(
+    `SELECT type, first_name, last_name, date_of_birth, associated_adult_index
+     FROM order_passengers WHERE order_id = $1 ORDER BY id`,
+    [orderId],
+  );
+  const dec = (v: string): string =>
+    typeof v === "string" && v.startsWith("enc:v1:") ? decryptField(v) : v;
+  const contact = rows[0]?.contact ?? { name: "", email: "", phone: "" };
+  return {
+    providerBookingCode: rows[0]?.provider_booking_code ?? null,
+    booking: {
+      snapshot: rows[0]?.provider_snapshot ?? null,
+      passengers: pax.rows.map((r) => ({
+        type: r.type as "ADT" | "CHD" | "INF",
+        firstName: dec(r.first_name),
+        lastName: dec(r.last_name),
+        dateOfBirth: dec(r.date_of_birth),
+        associatedAdultIndex: r.associated_adult_index ?? null,
+      })),
+      contact: {
+        name: dec(contact.name), email: dec(contact.email), phone: dec(contact.phone),
+      },
+      orderTotalVnd: pricing.totalPriceVnd,
+      serviceFeeVnd: pricing.serviceFeeVnd,
+    },
+  };
+}
+
+/** #162: Airdata draft order awaiting payment. No PNR, no hold code,
+ *  no deadlines, payment lock released — the order is explicitly NOT
+ *  held and NOT payable through our flow. Caller commits. */
+const MARK_ORDER_AWAITING_PAYMENT_SQL = `
+  UPDATE orders
+  SET status = 'AWAITING_PAYMENT',
+      provider_booking_code = COALESCE(provider_booking_code, $2),
+      booked_total_price_vnd = COALESCE(booked_total_price_vnd, $3),
+      price_delta_vnd = COALESCE(price_delta_vnd, $4),
+      hold_code = NULL,
+      hold_until = NULL,
+      pay_by = NULL,
+      payment_lock_expires_at = NULL,
+      updated_at = $1::timestamptz
+  WHERE id = $5 AND status NOT IN ('HELD', 'TICKETED')`;
+
+async function applyAwaitingPayment(
+  client: DbClient,
+  input: {
+    now: Date; orderId: string; commandId: string;
+    scenario: string | null; legs: ProviderLeg[];
+    providerBookingCode: string | null;
+    bookedTotalVnd: number | null; priceDeltaVnd: number | null;
+    pricing: OrderPricing;
+  },
+): Promise<void> {
+  await client.query(MARK_ORDER_AWAITING_PAYMENT_SQL, [
+    input.now, input.providerBookingCode, input.bookedTotalVnd,
+    input.priceDeltaVnd, input.orderId,
+  ]);
+  await client.query(
+    "UPDATE hold_commands SET status = 'DONE', updated_at = $1::timestamptz WHERE id = $2",
+    [input.now, input.commandId],
+  );
+  await upsertLegs(client, input.orderId, input.legs, input.pricing, input.now);
+  await client.query(INSERT_EVENT_SQL, [
+    input.orderId,
+    "BOOK_AWAITING_PAYMENT",
+    JSON.stringify({ commandId: input.commandId, scenario: input.scenario }),
+  ]);
+  await client.query(INSERT_RECONCILIATION_SQL, [
+    input.orderId,
+    input.commandId,
+    "AWAITING_PAYMENT",
+    referenceHash(input.providerBookingCode ?? input.commandId),
+    input.priceDeltaVnd,
+    "Airdata dev đã tạo đơn nháp chờ thanh toán — chưa có PNR/hạn giữ chỗ.",
+  ]);
+  if (isPriceMismatch(input.priceDeltaVnd)) {
+    await applyPriceMismatch(client, {
+      now: input.now, orderId: input.orderId, commandId: input.commandId,
+      scenario: input.scenario, priceDeltaVnd: input.priceDeltaVnd as number,
+    });
+  }
+}
+
 /**
  * OTA-043: partial hold — outbound PNR kept on the order, payment
  * stopped (pay_by + lock cleared), support owns it from now. The
@@ -1077,6 +1429,7 @@ const SELECT_RETRIEVE_ORDER_SQL = `
          (SELECT count(*) FROM order_passengers WHERE order_id = o.id) AS passenger_count,
          o.offer->>'departureAt' AS departure_at,
          o.offer, o.hold_until, o.pay_by,
+         o.provider_booking_code, o.provider_snapshot, o.contact,
          h.id AS command_id, h.client_ref,
          h.status AS command_status, h.updated_at AS command_updated_at
   FROM orders o
@@ -1150,6 +1503,23 @@ const APPLY_RETRIEVED_PARTIAL_SQL = `
       updated_at = $5::timestamptz
   WHERE id = $1 AND status NOT IN ('HELD', 'TICKETED', 'EXPIRED') AND retrieve_version < $6`;
 
+/** #162: retrieve confirms the Airdata draft still awaits payment —
+ *  same version guard; no PNR/deadlines are invented. */
+const APPLY_RETRIEVED_AWAITING_SQL = `
+  UPDATE orders
+  SET status = 'AWAITING_PAYMENT',
+      provider_booking_code = COALESCE(provider_booking_code, $2),
+      booked_total_price_vnd = COALESCE(booked_total_price_vnd, $3),
+      price_delta_vnd = COALESCE(price_delta_vnd, $4),
+      hold_code = NULL,
+      hold_until = NULL,
+      pay_by = NULL,
+      payment_lock_expires_at = NULL,
+      retrieve_version = $5,
+      last_retrieved_at = $6::timestamptz,
+      updated_at = $6::timestamptz
+  WHERE id = $1 AND status NOT IN ('HELD', 'TICKETED', 'EXPIRED') AND retrieve_version < $5`;
+
 const MARK_COMMAND_DONE_KEEP_VERSION_SQL = `
   UPDATE hold_commands SET status = 'DONE' WHERE id = $1`;
 
@@ -1194,6 +1564,9 @@ interface RetrieveOrderRow {
   offer?: unknown;
   hold_until?: Date | string | null;
   pay_by?: Date | string | null;
+  provider_booking_code?: string | null;
+  provider_snapshot?: unknown;
+  contact?: { name: string; email: string; phone: string };
 }
 
 /**
@@ -1209,7 +1582,7 @@ interface RetrieveOrderRow {
  *     RETRIEVE_APPLIED, reconciliation row only when the status actually
  *     changed, hold command DONE (version clock untouched).
  */
-async function processRetrieve(client: DbClient, now: Date): Promise<ProcessOutcome | null> {
+async function processRetrieve(client: DbClient, now: Date, provider: HoldProvider): Promise<ProcessOutcome | null> {
   const claimed = await client.query<RetrieveRequestRow>(CLAIM_RETRIEVE_SQL);
   if (claimed.rows.length === 0) return null;
   const req = claimed.rows[0];
@@ -1283,9 +1656,39 @@ async function processRetrieve(client: DbClient, now: Date): Promise<ProcessOutc
   const storedVersion = Number(order.retrieve_version);
   const totalPriceVnd = Number(order.total_price_vnd);
   const serviceFeeVnd = Number(order.service_fee_vnd);
-  const sourceVersion = order.command_updated_at
+  const candidateVersion = order.command_updated_at
     ? new Date(order.command_updated_at).getTime()
     : 0;
+  const trip = tripContextFromOffer(order.offer);
+  // #162: the provider seam decides the effective version — fake
+  // echoes the command clock (stale guard below unchanged), Airdata
+  // live retrieve versions by read time so each re-read applies a
+  // fresh comparison. The HTTP call runs inside this transaction
+  // (row locks held, bounded by AIRDATA_TIMEOUT_MS) — accepted v1
+  // trade-off, see docs/airdata-adapter.md §10.
+  const pricingForBooking: OrderPricing = {
+    totalPriceVnd, serviceFeeVnd,
+    passengerCount: Number(order.passenger_count ?? 0),
+    departureAt: order.departure_at ?? null,
+    trip,
+    holdUntil: toDateOrNull(order.hold_until),
+    payBy: toDateOrNull(order.pay_by),
+  };
+  const bookingInput = provider.needsBookingInput
+    ? await loadBookingInput(client, order.id, pricingForBooking)
+    : null;
+  const providerResult = await provider.retrieve({
+    clientRef: order.client_ref,
+    scenario: order.scenario,
+    orderTotalVnd: totalPriceVnd,
+    serviceFeeVnd,
+    trip,
+    booking: bookingInput?.booking ?? null,
+    providerBookingCode:
+      bookingInput?.providerBookingCode ?? order.provider_booking_code ?? null,
+    sourceVersion: candidateVersion,
+  });
+  const sourceVersion = providerResult.sourceVersion;
   if (sourceVersion <= storedVersion) {
     const reason = sourceVersion === storedVersion ? "ALREADY_CURRENT" : "STALE";
     const outcome = await stale(
@@ -1298,16 +1701,8 @@ async function processRetrieve(client: DbClient, now: Date): Promise<ProcessOutc
     );
     return { ...outcome, scenario: order.scenario };
   }
-  const trip = tripContextFromOffer(order.offer);
-  const provider = retrieveBooking(
-    order.client_ref,
-    order.scenario,
-    totalPriceVnd,
-    serviceFeeVnd,
-    sourceVersion,
-    trip,
-  );
-  if (!provider.found) {
+  const providerState = providerResult;
+  if (!providerState.found) {
     // OTA-032: reference inconclusive — never guess HELD/REJECTED.
     // The bounded reconcile worker / support escalation owns this
     // order; a manual retrieve just reports not-ready.
@@ -1323,7 +1718,7 @@ async function processRetrieve(client: DbClient, now: Date): Promise<ProcessOutc
     holdUntil: toDateOrNull(order.hold_until),
     payBy: toDateOrNull(order.pay_by),
   };
-  if ((provider.status === "REJECTED" || provider.status === "PARTIAL") && order.status === "HELD") {
+  if ((providerState.status === "REJECTED" || providerState.status === "PARTIAL" || providerState.status === "AWAITING_PAYMENT") && order.status === "HELD") {
     // A hold that exists must never be erased by a late rejection —
     // same guard as the worker's own rejection path (OTA-030).
     const outcome = await stale(
@@ -1334,16 +1729,18 @@ async function processRetrieve(client: DbClient, now: Date): Promise<ProcessOutc
     );
     return { ...outcome, scenario: order.scenario };
   }
-  const statusChanged = provider.status !== order.status;
-  if (provider.status === "HELD") {
+  const statusChanged = providerState.status !== order.status;
+  if (providerState.status === "HELD") {
     const applied = await client.query(APPLY_RETRIEVED_SQL, [
       order.id,
       "HELD",
-      outboundHoldCode(provider.legs, order.client_ref),
-      new Date(now.getTime() + HOLD_DURATION_MS),
-      provider.pnr,
-      provider.confirmedTotalVnd,
-      provider.priceDeltaVnd,
+      outboundHoldCode(providerState.legs, order.client_ref),
+      providerState.holdUntil
+        ? new Date(providerState.holdUntil)
+        : new Date(now.getTime() + HOLD_DURATION_MS),
+      providerState.pnr,
+      providerState.confirmedTotalVnd,
+      providerState.priceDeltaVnd,
       sourceVersion,
       now,
     ]);
@@ -1374,35 +1771,35 @@ async function processRetrieve(client: DbClient, now: Date): Promise<ProcessOutc
         order.id,
         order.command_id,
         "RECONCILED",
-        referenceHash(provider.pnr ?? order.client_ref),
-        provider.priceDeltaVnd,
+        referenceHash(providerState.pnr ?? order.client_ref),
+        providerState.priceDeltaVnd,
         "Đọc lại từ hãng: hãng đã giữ chỗ.",
       ]);
     }
-    await upsertLegs(client, order.id, provider.legs, legPricing, now, {
+    await upsertLegs(client, order.id, providerState.legs, legPricing, now, {
       // OTA-RT-01: no leg payment deadline while payment is blocked.
-      payBy: isPriceMismatch(provider.priceDeltaVnd) ||
+      payBy: isPriceMismatch(providerState.priceDeltaVnd) ||
           isPriceMismatch(storedPriceDeltaVnd)
         ? null
         : legPricing.payBy ?? legPricing.holdUntil ??
           new Date(now.getTime() + HOLD_DURATION_MS),
     });
-    if (paymentBlockedFor("HELD", provider.legs) && !order.schedule_changed_at) {
+    if (paymentBlockedFor("HELD", providerState.legs) && !order.schedule_changed_at) {
       // OTA-043: departure moved — stop payment, tell the customer.
       await applyScheduleChanged(client, {
         now, orderId: order.id, commandId: order.command_id, scenario: order.scenario,
       });
     }
-    if (isPriceMismatch(provider.priceDeltaVnd)) {
+    if (isPriceMismatch(providerState.priceDeltaVnd)) {
       // OTA-044: confirmed total differs from the accepted total —
       // stop payment, escalate to support (idempotent on re-apply).
       await applyPriceMismatch(client, {
         now, orderId: order.id, commandId: order.command_id,
-        scenario: order.scenario, priceDeltaVnd: provider.priceDeltaVnd as number,
+        scenario: order.scenario, priceDeltaVnd: providerState.priceDeltaVnd as number,
       });
     }
-    if (paymentBlockedFor("HELD", provider.legs) ||
-        isPriceMismatch(provider.priceDeltaVnd) ||
+    if (paymentBlockedFor("HELD", providerState.legs) ||
+        isPriceMismatch(providerState.priceDeltaVnd) ||
         isPriceMismatch(storedPriceDeltaVnd)) {
       // OTA-044: APPLY_RETRIEVED_SQL COALESCEs pay_by / payment lock
       // back in; when payment is blocked (schedule change or price
@@ -1420,13 +1817,13 @@ async function processRetrieve(client: DbClient, now: Date): Promise<ProcessOutc
     );
     return { action: "retrieved", retrieveId: req.id, orderId: req.order_id, scenario: order.scenario };
   }
-  if (provider.status === "PARTIAL") {
+  if (providerState.status === "PARTIAL") {
     // OTA-043: half-held trip found on re-read — payment blocked.
     const applied = await client.query(APPLY_RETRIEVED_PARTIAL_SQL, [
       order.id,
-      outboundHoldCode(provider.legs, order.client_ref),
+      outboundHoldCode(providerState.legs, order.client_ref),
       new Date(now.getTime() + HOLD_DURATION_MS),
-      provider.pnr,
+      providerState.pnr,
       now,
       sourceVersion,
     ]);
@@ -1440,7 +1837,7 @@ async function processRetrieve(client: DbClient, now: Date): Promise<ProcessOutc
       return { ...outcome, scenario: order.scenario };
     }
     await client.query(MARK_COMMAND_DONE_KEEP_VERSION_SQL, [order.command_id]);
-    await upsertLegs(client, order.id, provider.legs, legPricing, now);
+    await upsertLegs(client, order.id, providerState.legs, legPricing, now);
     await client.query(INSERT_EVENT_SQL, [
       order.id,
       "RETRIEVE_APPLIED",
@@ -1456,7 +1853,7 @@ async function processRetrieve(client: DbClient, now: Date): Promise<ProcessOutc
         order.id,
         order.command_id,
         "PARTIAL",
-        referenceHash(provider.pnr ?? order.client_ref),
+        referenceHash(providerState.pnr ?? order.client_ref),
         null,
         "Đọc lại từ hãng: chỉ một chiều được giữ chỗ — dừng thanh toán, chuyển hỗ trợ.",
       ]);
@@ -1467,6 +1864,65 @@ async function processRetrieve(client: DbClient, now: Date): Promise<ProcessOutc
       sourceVersion,
       statusChanged
         ? "Đọc lại từ hãng: đơn chỉ giữ được một chiều."
+        : "Đã đồng bộ, trạng thái không đổi.",
+    );
+    return { action: "retrieved", retrieveId: req.id, orderId: req.order_id, scenario: order.scenario };
+  }
+  if (providerState.status === "AWAITING_PAYMENT") {
+    // #162: Airdata draft confirmed by retrieve — comparison facts
+    // (booked total, legs, lastRetrievedAt) refresh; still no PNR,
+    // no hold deadline, not payable.
+    const applied = await client.query(APPLY_RETRIEVED_AWAITING_SQL, [
+      order.id,
+      providerState.providerBookingCode ?? null,
+      providerState.confirmedTotalVnd,
+      providerState.priceDeltaVnd,
+      sourceVersion,
+      now,
+    ]);
+    if (applied.rowCount !== 1) {
+      const outcome = await stale(
+        sourceVersion,
+        storedVersion,
+        "RACE",
+        "Đã có đồng bộ mới hơn ghi trước — bỏ qua.",
+      );
+      return { ...outcome, scenario: order.scenario };
+    }
+    await client.query(MARK_COMMAND_DONE_KEEP_VERSION_SQL, [order.command_id]);
+    await upsertLegs(client, order.id, providerState.legs, legPricing, now);
+    await client.query(INSERT_EVENT_SQL, [
+      order.id,
+      "RETRIEVE_APPLIED",
+      JSON.stringify({
+        retrieveId: req.id,
+        sourceVersion,
+        previousStatus: order.status,
+        status: "AWAITING_PAYMENT",
+      }),
+    ]);
+    if (statusChanged) {
+      await client.query(INSERT_RECONCILIATION_SQL, [
+        order.id,
+        order.command_id,
+        "AWAITING_PAYMENT",
+        referenceHash(providerState.providerBookingCode ?? order.client_ref),
+        providerState.priceDeltaVnd,
+        "Đọc lại từ Airdata dev: đơn nháp đang chờ thanh toán, chưa có PNR/hạn giữ.",
+      ]);
+    }
+    if (isPriceMismatch(providerState.priceDeltaVnd)) {
+      await applyPriceMismatch(client, {
+        now, orderId: order.id, commandId: order.command_id,
+        scenario: order.scenario,
+        priceDeltaVnd: providerState.priceDeltaVnd as number,
+      });
+    }
+    await done(
+      "APPLIED",
+      sourceVersion,
+      statusChanged
+        ? "Đọc lại từ Airdata dev: đơn đang chờ thanh toán."
         : "Đã đồng bộ, trạng thái không đổi.",
     );
     return { action: "retrieved", retrieveId: req.id, orderId: req.order_id, scenario: order.scenario };
@@ -1483,7 +1939,7 @@ async function processRetrieve(client: DbClient, now: Date): Promise<ProcessOutc
     return { ...outcome, scenario: order.scenario };
   }
   await client.query(MARK_COMMAND_DONE_KEEP_VERSION_SQL, [order.command_id]);
-  await upsertLegs(client, order.id, provider.legs, legPricing, now);
+  await upsertLegs(client, order.id, providerState.legs, legPricing, now);
   await client.query(INSERT_EVENT_SQL, [
     order.id,
     "RETRIEVE_APPLIED",
@@ -1501,7 +1957,7 @@ async function processRetrieve(client: DbClient, now: Date): Promise<ProcessOutc
       "REJECTED",
       referenceHash(order.client_ref),
       null,
-      provider.reason ?? "PROVIDER_REJECTED",
+      providerState.reason ?? "PROVIDER_REJECTED",
     ]);
   }
   await done(
@@ -1520,7 +1976,11 @@ async function processRetrieve(client: DbClient, now: Date): Promise<ProcessOutc
  * back to the previous durable state; after it (#125) the command
  * stays DISPATCHING and stale-reconcile owns it — never re-dispatched.
  */
-export async function processOnce(db: Db, now: Date = new Date()): Promise<ProcessOutcome> {
+export async function processOnce(
+  db: Db,
+  now: Date = new Date(),
+  provider: HoldProvider = holdProviderFromEnv(),
+): Promise<ProcessOutcome> {
   const client = await db.connect();
   try {
     await client.query("BEGIN");
@@ -1583,8 +2043,20 @@ export async function processOnce(db: Db, now: Date = new Date()): Promise<Proce
       const pricing = await readOrderPricing(client, cmd.order_id);
       // OTA-032: look the reference up — never re-send Book. A worker
       // that died after sending lands here too (stale DISPATCHING),
-      // with attempts (Book sends) untouched.
-      const lookup = lookupByReference(cmd.client_ref, cmd.scenario, pricing.totalPriceVnd, pricing.serviceFeeVnd, pricing.trip);
+      // with attempts (Book sends) untouched. #162: Airdata lookup
+      // is retrieve-by-bookingCode (inconclusive without a code).
+      const lookupInput = provider.needsBookingInput
+        ? await loadBookingInput(client, cmd.order_id, pricing)
+        : null;
+      const lookup = await provider.lookup({
+        clientRef: cmd.client_ref,
+        scenario: cmd.scenario,
+        orderTotalVnd: pricing.totalPriceVnd,
+        serviceFeeVnd: pricing.serviceFeeVnd,
+        trip: pricing.trip,
+        booking: lookupInput?.booking ?? null,
+        providerBookingCode: lookupInput?.providerBookingCode ?? null,
+      });
       if (lookup.outcome === "inconclusive") {
         const reconcileAttempts = (cmd.reconcile_attempts ?? 0) + 1;
         if (reconcileAttempts >= MAX_RECONCILE_ATTEMPTS) {
@@ -1671,6 +2143,25 @@ export async function processOnce(db: Db, now: Date = new Date()): Promise<Proce
         await client.query("COMMIT");
         return {
           action: "rejected",
+          commandId: cmd.id,
+          orderId: cmd.order_id,
+          scenario: cmd.scenario,
+          attempts: cmd.attempts,
+        };
+      }
+      if (lookup.outcome === "awaiting-payment") {
+        // #162: reconcile found the Airdata draft — awaiting payment.
+        await applyAwaitingPayment(client, {
+          now, orderId: cmd.order_id, commandId: cmd.id,
+          scenario: cmd.scenario, legs: lookup.legs,
+          providerBookingCode: lookup.providerBookingCode ?? null,
+          bookedTotalVnd: lookup.confirmedTotalVnd,
+          priceDeltaVnd: lookup.priceDeltaVnd,
+          pricing,
+        });
+        await client.query("COMMIT");
+        return {
+          action: "awaiting-payment",
           commandId: cmd.id,
           orderId: cmd.order_id,
           scenario: cmd.scenario,
@@ -1766,7 +2257,7 @@ export async function processOnce(db: Db, now: Date = new Date()): Promise<Proce
     // work — the customer (or support) explicitly asked for the current
     // provider state. The reconcile branch above already ran first, so
     // a due UNKNOWN is reconciled by the normal path before retrieve.
-    const retrieved = await processRetrieve(client, now);
+    const retrieved = await processRetrieve(client, now, provider);
     if (retrieved) {
       await client.query("COMMIT");
       return retrieved;
@@ -1796,16 +2287,29 @@ export async function processOnce(db: Db, now: Date = new Date()): Promise<Proce
     ]);
 
     const pricing = await readOrderPricing(client, cmd.order_id);
+    // #162: Airdata book input is read inside phase 1 so the
+    // provider call itself stays outside any transaction.
+    const bookingInput = provider.needsBookingInput
+      ? await loadBookingInput(client, cmd.order_id, pricing)
+      : null;
 
     // #125 phase 1 ends: commit the DISPATCHING claim (+ attempts +
     // payment lock) BEFORE calling the provider. From here a crash
     // cannot roll the command back to PENDING.
     await client.query("COMMIT");
 
-    // OTA-030: the provider confirmation (fake semantics by
-    // scenario), outside any transaction; client_ref is the
-    // idempotency key a real adapter sends with Book.
-    const confirm = confirmHold(cmd.client_ref, cmd.scenario, pricing.totalPriceVnd, pricing.serviceFeeVnd, pricing.trip);
+    // OTA-030/#162: the provider confirmation (fake scenario or
+    // Airdata dev book), outside any transaction. Sent exactly once
+    // for this order; a lost response parks in UNKNOWN below.
+    const confirm = await provider.book({
+      clientRef: cmd.client_ref,
+      scenario: cmd.scenario,
+      orderTotalVnd: pricing.totalPriceVnd,
+      serviceFeeVnd: pricing.serviceFeeVnd,
+      trip: pricing.trip,
+      booking: bookingInput?.booking ?? null,
+      providerBookingCode: bookingInput?.providerBookingCode ?? null,
+    });
 
     // #125 phase 2: record the outcome in its own transaction. If
     // this fails, the command stays DISPATCHING and the
@@ -1882,6 +2386,27 @@ export async function processOnce(db: Db, now: Date = new Date()): Promise<Proce
       };
     }
 
+    if (confirm.outcome === "awaiting-payment") {
+      // #162: Airdata draft order created — awaiting payment, no
+      // PNR/hold deadline invented, payment lock released.
+      await applyAwaitingPayment(client, {
+        now, orderId: cmd.order_id, commandId: cmd.id,
+        scenario: cmd.scenario, legs: confirm.legs,
+        providerBookingCode: confirm.providerBookingCode ?? null,
+        bookedTotalVnd: confirm.confirmedTotalVnd,
+        priceDeltaVnd: confirm.priceDeltaVnd,
+        pricing,
+      });
+      await client.query("COMMIT");
+      return {
+        action: "awaiting-payment",
+        commandId: cmd.id,
+        orderId: cmd.order_id,
+        scenario: cmd.scenario,
+        attempts,
+      };
+    }
+
     if (confirm.outcome === "partial") {
       // OTA-043: outbound held, return refused — payment blocked,
       // support owns the order, no held/reminder notification.
@@ -1900,16 +2425,24 @@ export async function processOnce(db: Db, now: Date = new Date()): Promise<Proce
       };
     }
 
-    // Held: fake provider confirms the hold (possibly at a changed price).
+    // Held: provider confirms the hold (possibly at a changed price).
     await client.query(MARK_ORDER_BOOKED_SQL, [
       now,
       outboundHoldCode(confirm.legs, cmd.client_ref),
-      new Date(now.getTime() + HOLD_DURATION_MS),
+      confirm.holdUntil
+        ? new Date(confirm.holdUntil)
+        : new Date(now.getTime() + HOLD_DURATION_MS),
       confirm.pnr,
       confirm.confirmedTotalVnd,
       confirm.priceDeltaVnd,
       cmd.order_id,
     ]);
+    if (confirm.providerBookingCode) {
+      await client.query(
+        "UPDATE orders SET provider_booking_code = COALESCE(provider_booking_code, $2) WHERE id = $1",
+        [cmd.order_id, confirm.providerBookingCode],
+      );
+    }
     await client.query(
       "UPDATE hold_commands SET status = 'DONE', updated_at = $1::timestamptz WHERE id = $2",
       [now, cmd.id],

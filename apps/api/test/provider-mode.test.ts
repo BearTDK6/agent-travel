@@ -22,13 +22,39 @@ describe("resolveProviderMode (OTA-006)", () => {
   });
 
   it("unsupported values refuse instead of labelling fake data as a real source", () => {
-    for (const mode of ["airdata-dev", "bgt", "FAKE", "real", "fake "]) {
+    for (const mode of ["bgt", "FAKE", "real", "fake "]) {
       // "fake " trims to fake and is accepted; the rest must throw.
       if (mode === "fake ") {
         expect(resolveProviderMode({ PROVIDER_MODE: mode })).toBe("fake");
       } else {
         expect(() => resolveProviderMode({ PROVIDER_MODE: mode })).toThrow(/not supported/);
       }
+    }
+  });
+
+  it("airdata-dev requires a key and a dev host (#162)", () => {
+    expect(() => resolveProviderMode({ PROVIDER_MODE: "airdata-dev" }))
+      .toThrow(/AIRDATA_API_KEY/);
+    expect(resolveProviderMode({
+      PROVIDER_MODE: "airdata-dev", AIRDATA_API_KEY: "test-key",
+    })).toBe("airdata-dev");
+    // Production + airdata-dev is the compose-server case: allowed
+    // with a key because the base URL is still the DEV api.
+    expect(resolveProviderMode({
+      NODE_ENV: "production", PROVIDER_MODE: "airdata-dev",
+      AIRDATA_API_KEY: "test-key",
+    })).toBe("airdata-dev");
+    // Non-dev hosts are refused even with a key.
+    for (const base of [
+      "https://api.airdata.site/retail/api",
+      "https://example.com/retail/api",
+      "http://api-dev.airdata.site/retail/api",
+      "not-a-url",
+    ]) {
+      expect(() => resolveProviderMode({
+        PROVIDER_MODE: "airdata-dev", AIRDATA_API_KEY: "test-key",
+        AIRDATA_BASE_URL: base,
+      })).toThrow(/AIRDATA_BASE_URL/);
     }
   });
 
@@ -64,7 +90,7 @@ describe("createApp startup guard (OTA-006)", () => {
   const saved = { ...process.env };
   afterEach(() => {
     for (const k of ["NODE_ENV", "PROVIDER_MODE", "ALLOW_FAKE_FLIGHT_PROVIDER_DEMO",
-      "SESSION_SECRET", "PII_ENCRYPTION_KEY"]) {
+      "SESSION_SECRET", "PII_ENCRYPTION_KEY", "AIRDATA_API_KEY", "AIRDATA_BASE_URL"]) {
       if (saved[k] === undefined) delete process.env[k];
       else process.env[k] = saved[k];
     }
@@ -83,8 +109,15 @@ describe("createApp startup guard (OTA-006)", () => {
 
   it("unsupported PROVIDER_MODE fails fast at createApp", () => {
     delete process.env.NODE_ENV;
-    process.env.PROVIDER_MODE = "airdata-dev";
+    process.env.PROVIDER_MODE = "bgt";
     expect(() => createApp(new InMemoryStore())).toThrow(/not supported/);
+  });
+
+  it("airdata-dev without key fails fast at createApp (#162)", () => {
+    delete process.env.NODE_ENV;
+    process.env.PROVIDER_MODE = "airdata-dev";
+    delete process.env.AIRDATA_API_KEY;
+    expect(() => createApp(new InMemoryStore())).toThrow(/AIRDATA_API_KEY/);
   });
 });
 

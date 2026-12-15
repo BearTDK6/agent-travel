@@ -593,6 +593,7 @@ export type OrderTrackingCategory =
   | "unknown" // UNKNOWN / SUPPORT_REVIEW / unrecognised status
   | "expired" // EXPIRED: hold / payment-lock deadline passed
   | "ticketed" // TICKETED: documents verified for every passenger (OTA-056)
+  | "awaiting-payment" // AWAITING_PAYMENT: Airdata draft, no PNR/hold yet (#162)
   | "failed"; // REJECTED: definite provider refusal
 
 export interface OrderTrackingView {
@@ -645,6 +646,10 @@ export function orderTrackingView(order: {
       }
       return { ...base, category: "held", showPayment: true };
     }
+    case "AWAITING_PAYMENT":
+      // #162: provider draft awaiting payment — not held, no PNR,
+      // never payable here, never re-book.
+      return { ...base, category: "awaiting-payment", doNotRebook: true };
     case "TICKETED":
       // OTA-056: issued and verified — no payment, no polling, and
       // never a second booking for the same trip.
@@ -806,6 +811,7 @@ export const SUPPORT_STATUSES: { id: string; label: string }[] = [
   { id: "EXPIRED", label: "Hết hạn giữ" },
   { id: "PARTIAL", label: "Giữ một phần" },
   { id: "TICKETED", label: "Đã xuất vé" },
+  { id: "AWAITING_PAYMENT", label: "Chờ thanh toán (chưa có PNR)" },
 ];
 export function supportStatusLabel(status: string): string {
   return SUPPORT_STATUSES.find((s) => s.id === status)?.label ?? status;
@@ -1201,6 +1207,10 @@ export function orderStatusGuidance(order: {
     expired: {
       label: "Hạn giữ chỗ đã hết",
       nextStep: "Hạn giữ chỗ / thanh toán đã hết nên chỗ không còn được giữ và chưa có vé cho đơn này. Vui lòng tìm chuyến và đặt lại; nếu bạn đã thanh toán, đừng thanh toán lại — liên hệ hỗ trợ kèm mã đơn để đối soát.",
+    },
+    "awaiting-payment": {
+      label: "Đang chờ thanh toán — chưa có mã đặt chỗ",
+      nextStep: "Hãng đã nhận yêu cầu đặt vé và đang chờ thanh toán — chưa có mã đặt chỗ (PNR), chưa giữ chỗ và chưa có vé. Vui lòng không đặt lại; bộ phận hỗ trợ sẽ liên hệ về bước thanh toán.",
     },
     failed: {
       label: "Giữ chỗ không thành công",

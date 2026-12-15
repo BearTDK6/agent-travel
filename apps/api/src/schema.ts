@@ -44,6 +44,10 @@ ALTER TABLE flight_searches ADD COLUMN IF NOT EXISTS fee_version INTEGER;
 -- OTA-RT-01 (#160): backfill for databases created before RT search.
 ALTER TABLE flight_searches ADD COLUMN IF NOT EXISTS trip_type TEXT;
 ALTER TABLE flight_searches ADD COLUMN IF NOT EXISTS return_date TEXT;
+-- #162: server-only provider book snapshot (Airdata fareValue etc.).
+-- NEVER returned to the FE; copied search -> quote -> order so the
+-- worker books from the server snapshot, not from client prices.
+ALTER TABLE flight_searches ADD COLUMN IF NOT EXISTS provider_snapshot JSONB;
 CREATE TABLE IF NOT EXISTS quotes (
   quote_id UUID PRIMARY KEY,
   search_id UUID NOT NULL REFERENCES flight_searches(search_id),
@@ -84,6 +88,11 @@ CREATE INDEX IF NOT EXISTS orders_session_idx ON orders(session_id);
 -- "rebuilt from the stored offer" (store.snapshotFromRow), never a
 -- recorded acceptance.
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS price_snapshot JSONB;
+-- #162: provider snapshot copies + Airdata draft booking code
+-- (while AWAITING_PAYMENT; not a PNR, not a hold code).
+ALTER TABLE quotes ADD COLUMN IF NOT EXISTS provider_snapshot JSONB;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS provider_snapshot JSONB;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS provider_booking_code TEXT;
 -- OTA-030: what the provider confirmed at book time (see
 -- docs/booking-reconciliation.md). NULL until the worker records a hold
 -- outcome: pnr is the provider booking reference, booked_total_price_vnd

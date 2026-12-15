@@ -1942,7 +1942,8 @@
           "PENDING",
           "HELD",
           "REJECTED",
-          "UNKNOWN"
+          "UNKNOWN",
+          "AWAITING_PAYMENT"
         ],
         "description": "Trạng thái một chiều theo nhà cung cấp."
       },
@@ -2056,7 +2057,8 @@
           "SUPPORT_REVIEW",
           "EXPIRED",
           "PARTIAL",
-          "TICKETED"
+          "TICKETED",
+          "AWAITING_PAYMENT"
         ],
         "description": "Trạng thái đơn; ý nghĩa + chuyển trạng thái xem docs/state-dictionary.md."
       },
@@ -2430,6 +2432,13 @@
               "null"
             ],
             "description": "Mã đặt chỗ nhà cung cấp xác nhận khi giữ chỗ; null tới khi worker ghi nhận kết quả. Không đoán/không log."
+          },
+          "providerBookingCode": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Mã đơn nháp phía Airdata dev khi AWAITING_PAYMENT (#162) — không phải PNR/mã giữ chỗ."
           },
           "bookedTotalPriceVnd": {
             "type": [

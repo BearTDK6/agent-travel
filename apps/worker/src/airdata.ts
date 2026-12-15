@@ -1,0 +1,352 @@
+/**
+ * #162: Airdata dev provider — worker side (book draft + retrieve).
+ *
+ * Verified on dev 2026-12-14 (docs/airdata-adapter.md §10):
+ * POST /flights/book creates a DRAFT order awaiting payment
+ * (bookingCode DRAFT-XXXX, paymentStatus PENDING_PAYMENT, no PNR,
+ * no timeHold) — Airdata is pay-first, hold/issue happens after
+ * payment (partner confirmation still open in #3/#98). This module
+ * maps that honestly to AWAITING_PAYMENT; it never invents a PNR
+ * or hold deadline, never charges, never issues tickets.
+ *
+ * Book is sent exactly once per order by the hold state machine
+ * (idempotency/UNKNOWN rules in hold.ts): a lost response is
+ * UNKNOWN and is reconciled by retrieve-by-bookingCode only when
+ * the code is known — Airdata accepts no client reference of ours,
+ * so an unknown code stays inconclusive until support/partner
+ * lookup. The API key and fareValue are never logged.
+ */
+import type { AirdataConfig } from "./provider-mode.js";
+
+export const AIRDATA_USER_AGENT = "MuseTravel/1.0 (agent-travel; airdata-dev)";
+
+type Rec = Record<string, unknown>;
+const isRec = (v: unknown): v is Rec =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+const str = (v: unknown): string => (typeof v === "string" ? v : "");
+const num = (v: unknown): number =>
+  typeof v === "number" && Number.isFinite(v) ? v : 0;
+
+export interface AirdataBookPassenger {
+  type: "ADT" | "CHD" | "INF";
+  firstName: string;
+  lastName: string;
+  dateOfBirth: string;
+  associatedAdultIndex: number | null;
+}
+
+export interface AirdataBookInput {
+  /** Server-only snapshot from the order (search-time itineraries
+   *  incl. fareValue). Shape: { provider, flightType, itineraries,
+   *  fareTotalVnd } — see apps/api/src/airdata.ts. */
+  snapshot: unknown;
+  passengers: AirdataBookPassenger[];
+  contact: { name: string; email: string; phone: string };
+  orderTotalVnd: number;
+  serviceFeeVnd: number;
+}
+
+export type AirdataBookOutcome =
+  | {
+      kind: "awaiting-payment" | "held";
+      bookingCode: string;
+      pnr: string | null;
+      holdUntil: string | null;
+      /** Provider fare total + our service fee (order-total basis). */
+      bookedTotalVnd: number | null;
+      priceDeltaVnd: number | null;
+    }
+  | { kind: "rejected"; reason: string }
+  | { kind: "unknown"; reason: string };
+
+export interface AirdataRetrieveResult {
+  found: boolean;
+  kind: "awaiting-payment" | "held" | "rejected" | "inconclusive";
+  bookingCode: string | null;
+  pnr: string | null;
+  holdUntil: string | null;
+  bookedTotalVnd: number | null;
+  priceDeltaVnd: number | null;
+  reason: string | null;
+  /** Live read: version is the read time (newest by construction). */
+  sourceVersion: number;
+}
+
+const PAX_TYPE: Record<AirdataBookPassenger["type"], string> = {
+  ADT: "ADULT",
+  CHD: "CHILD",
+  INF: "INFANT",
+};
+// Checkout does not collect a title/gender yet; Airdata requires a
+// title enum (MR/MRS/MS/MSTR/MISS, 2026-12-14). Default by passenger
+// type until the form collects it — documented in
+// docs/airdata-adapter.md §10 as a known gap.
+const PAX_TITLE: Record<AirdataBookPassenger["type"], string> = {
+  ADT: "MR",
+  CHD: "MSTR",
+  INF: "MISS",
+};
+
+/** Build the POST /flights/book body from the server snapshot +
+ *  stored passengers/contact. Pure — unit-tested. Throws when the
+ *  snapshot is missing/malformed (caller maps to UNKNOWN: never
+ *  guess an itinerary). */
+export function buildBookRequest(input: AirdataBookInput): Rec {
+  const snap = isRec(input.snapshot) ? input.snapshot : null;
+  const itineraries = snap && Array.isArray(snap.itineraries)
+    ? snap.itineraries.filter(isRec)
+    : [];
+  if (!snap || snap.provider !== "airdata-dev" || itineraries.length === 0) {
+    throw new Error("missing airdata provider snapshot");
+  }
+  const flightType = snap.flightType === "RT" ? "RT" : "OW";
+  // Per-passenger pricing from the snapshot fare breakdowns (server
+  // prices only — nothing here comes from the client).
+  const pricing = new Map<string, { netFare: number; tax: number; total: number }>();
+  for (const it of itineraries) {
+    const breakdowns = Array.isArray(it.fareBreakdowns) ? it.fareBreakdowns : [];
+    for (const b of breakdowns.filter(isRec)) {
+      const key = str(b.paxType);
+      const prev = pricing.get(key) ?? { netFare: 0, tax: 0, total: 0 };
+      prev.netFare += num(b.netFare);
+      prev.tax += num(b.tax);
+      prev.total += num(b.total);
+      pricing.set(key, prev);
+    }
+  }
+  return {
+    flightType,
+    type: "BOOKING",
+    itineraries,
+    paxLists: input.passengers.map((p, i) => ({
+      firstName: p.firstName.trim(),
+      lastName: p.lastName.trim(),
+      title: PAX_TITLE[p.type],
+      paxType: PAX_TYPE[p.type],
+      birthday: p.dateOfBirth,
+      paxId: i + 1,
+      ...(p.type === "INF" && p.associatedAdultIndex !== null
+        ? { parentPaxId: p.associatedAdultIndex + 1 }
+        : {}),
+      pricingInfo: {
+        currency: "VND",
+        ...(pricing.get(PAX_TYPE[p.type]) ?? { netFare: 0, tax: 0, total: 0 }),
+      },
+    })),
+    paxContactInfo: {
+      gender: "MR",
+      fullName: input.contact.name.trim(),
+      phoneNumber: input.contact.phone.trim(),
+      email: input.contact.email.trim(),
+    },
+  };
+}
+
+interface ParsedBooking {
+  bookingCode: string;
+  status: string;
+  paymentStatus: string;
+  pnr: string | null;
+  holdUntil: string | null;
+  fareTotalVnd: number | null;
+  passengerCount: number | null;
+  flightNumbers: string[];
+}
+
+function firstRec(...values: unknown[]): Rec {
+  for (const v of values) if (isRec(v)) return v;
+  return {};
+}
+
+/** Defensive parse of book/retrieve responses (spec leaves them as
+ *  `object`; shape below is the 2026-12-14 runtime shape). */
+export function parseBookingResponse(body: unknown): ParsedBooking | null {
+  if (!isRec(body)) return null;
+  const root = firstRec(body.data, body.booking, body);
+  const booking = firstRec(root.booking, root);
+  const bookingCode =
+    str(booking.bookingCode) || str(root.bookingCode) || str(body.bookingCode);
+  if (!bookingCode) return null;
+  const supplierPnrs = booking.supplierPNRs ?? root.supplierPNRs;
+  const pnr =
+    str(booking.pnr) || str(booking.recordLocatorBookingCode) ||
+    (Array.isArray(supplierPnrs) ? str(supplierPnrs[0]) : "") ||
+    null;
+  const timeHold = str(booking.timeHold) || str(root.timeHold);
+  const holdUntil = timeHold && !Number.isNaN(new Date(timeHold).getTime())
+    ? new Date(timeHold).toISOString()
+    : null;
+  const pricing = firstRec(booking.pricingInfo, root.pricingInfo);
+  const fareTotal =
+    num(booking.paymentAmount) || num(root.paymentAmount) ||
+    num(booking.totalAmountToBePaid) || num(root.totalAmountToBePaid) ||
+    num(pricing.total) || num(booking.priceHold) || 0;
+  const paxLists = Array.isArray(booking.paxLists) ? booking.paxLists
+    : Array.isArray(root.paxLists) ? root.paxLists : null;
+  const itineraries = Array.isArray(booking.itineraries) ? booking.itineraries
+    : Array.isArray(root.itineraries) ? root.itineraries : [];
+  const flightNumbers: string[] = [];
+  for (const it of itineraries.filter(isRec)) {
+    const segments = Array.isArray(it.segments) ? it.segments : [];
+    for (const s of segments.filter(isRec)) {
+      const n = str(s.flightNumber) || str(s.flightNOP);
+      if (n) flightNumbers.push(n.replace(/\D/g, ""));
+    }
+  }
+  return {
+    bookingCode,
+    status: str(booking.status) || str(root.status),
+    paymentStatus: str(booking.paymentStatus) || str(root.paymentStatus),
+    pnr,
+    holdUntil,
+    fareTotalVnd: fareTotal > 0 ? Math.round(fareTotal) : null,
+    passengerCount: paxLists ? paxLists.length : null,
+    flightNumbers,
+  };
+}
+
+export class AirdataDevBookProvider {
+  constructor(
+    private config: AirdataConfig,
+    private fetchFn: typeof fetch = fetch,
+  ) {}
+
+  private async request(
+    path: string,
+    init: RequestInit = {},
+  ): Promise<{ status: number; body: unknown }> {
+    const res = await this.fetchFn(`${this.config.baseUrl}${path}`, {
+      ...init,
+      headers: {
+        Accept: "application/json",
+        "User-Agent": AIRDATA_USER_AGENT,
+        "ad-api-key": this.config.apiKey,
+        // Book requires Origin/Referer (400 "domain must be a
+        // string" without them, 2026-12-14); harmless on retrieve.
+        Origin: this.config.origin,
+        Referer: this.config.referer,
+        ...(init.body ? { "Content-Type": "application/json" } : {}),
+        ...init.headers,
+      },
+      signal: AbortSignal.timeout(this.config.timeoutMs),
+    });
+    let body: unknown;
+    try {
+      body = await res.json();
+    } catch {
+      body = null;
+    }
+    return { status: res.status, body };
+  }
+
+  private totals(
+    parsed: ParsedBooking,
+    input: Pick<AirdataBookInput, "orderTotalVnd" | "serviceFeeVnd">,
+  ): { bookedTotalVnd: number | null; priceDeltaVnd: number | null } {
+    if (parsed.fareTotalVnd === null) {
+      return { bookedTotalVnd: null, priceDeltaVnd: null };
+    }
+    // Provider total is fare-only; order total adds our service fee.
+    const bookedTotalVnd = parsed.fareTotalVnd + input.serviceFeeVnd;
+    return { bookedTotalVnd, priceDeltaVnd: bookedTotalVnd - input.orderTotalVnd };
+  }
+
+  async book(input: AirdataBookInput): Promise<AirdataBookOutcome> {
+    let payload: Rec;
+    try {
+      payload = buildBookRequest(input);
+    } catch {
+      // No snapshot (e.g. order created in fake mode, worker switched
+      // to airdata-dev): never guess an itinerary — UNKNOWN/support.
+      return { kind: "unknown", reason: "MISSING_PROVIDER_SNAPSHOT" };
+    }
+    let status: number;
+    let body: unknown;
+    try {
+      ({ status, body } = await this.request("/flights/book", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }));
+    } catch {
+      // Lost response: the draft may exist. UNKNOWN — never re-send.
+      return { kind: "unknown", reason: "BOOK_RESPONSE_LOST" };
+    }
+    if (status >= 400 && status < 500 && status !== 429) {
+      return { kind: "rejected", reason: `AIRDATA_BOOK_REJECTED_${status}` };
+    }
+    if (status !== 200 && status !== 201) {
+      return { kind: "unknown", reason: `AIRDATA_BOOK_HTTP_${status}` };
+    }
+    const parsed = parseBookingResponse(body);
+    if (!parsed) {
+      return { kind: "unknown", reason: "BOOK_RESPONSE_UNPARSEABLE" };
+    }
+    const held = Boolean(parsed.pnr && parsed.holdUntil);
+    return {
+      kind: held ? "held" : "awaiting-payment",
+      bookingCode: parsed.bookingCode,
+      pnr: parsed.pnr,
+      holdUntil: parsed.holdUntil,
+      ...this.totals(parsed, input),
+    };
+  }
+
+  async retrieve(
+    bookingCode: string,
+    input: Pick<AirdataBookInput, "orderTotalVnd" | "serviceFeeVnd"> & {
+      expectedPassengerCount?: number;
+      expectedFlightNumbers?: string[];
+    },
+  ): Promise<AirdataRetrieveResult> {
+    const sourceVersion = Date.now();
+    const inconclusive = (reason: string): AirdataRetrieveResult => ({
+      found: false, kind: "inconclusive", bookingCode: null, pnr: null,
+      holdUntil: null, bookedTotalVnd: null, priceDeltaVnd: null,
+      reason, sourceVersion,
+    });
+    let status: number;
+    let body: unknown;
+    try {
+      ({ status, body } = await this.request(
+        `/flights/booking/${encodeURIComponent(bookingCode)}?source=BOOKING`,
+      ));
+    } catch {
+      return inconclusive("RETRIEVE_RESPONSE_LOST");
+    }
+    if (status !== 200) return inconclusive(`RETRIEVE_HTTP_${status}`);
+    const parsed = parseBookingResponse(body);
+    if (!parsed) return inconclusive("RETRIEVE_UNPARSEABLE");
+    // Cross-check against what we booked: a mismatch means this is
+    // not (only) our booking — inconclusive, never overwrite.
+    if (input.expectedPassengerCount !== undefined &&
+        parsed.passengerCount !== null &&
+        parsed.passengerCount !== input.expectedPassengerCount) {
+      return inconclusive("RETRIEVE_PASSENGER_MISMATCH");
+    }
+    if (input.expectedFlightNumbers?.length && parsed.flightNumbers.length) {
+      const expected = input.expectedFlightNumbers.map((n) => n.replace(/\D/g, ""));
+      if (!expected.every((n) => parsed.flightNumbers.includes(n))) {
+        return inconclusive("RETRIEVE_FLIGHT_MISMATCH");
+      }
+    }
+    if (/cancel|reject|fail/i.test(`${parsed.status} ${parsed.paymentStatus}`)) {
+      return {
+        found: true, kind: "rejected", bookingCode: parsed.bookingCode,
+        pnr: null, holdUntil: null, bookedTotalVnd: null,
+        priceDeltaVnd: null, reason: "AIRDATA_BOOKING_CANCELLED",
+        sourceVersion,
+      };
+    }
+    const held = Boolean(parsed.pnr && parsed.holdUntil);
+    return {
+      found: true,
+      kind: held ? "held" : "awaiting-payment",
+      bookingCode: parsed.bookingCode,
+      pnr: parsed.pnr,
+      holdUntil: parsed.holdUntil,
+      ...this.totals(parsed, input),
+      reason: null,
+      sourceVersion,
+    };
+  }
+}

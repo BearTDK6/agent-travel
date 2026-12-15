@@ -1,8 +1,8 @@
 # Airdata adapter — nghiên cứu tích hợp (OTA-002 / OTA-016)
 
-> Trạng thái: **nghiên cứu spec, chưa tích hợp, chưa gọi API có auth.**
-> Demo mốc #77 (9h 2026-12-11) vẫn chạy `PROVIDER_MODE=fake` mặc định;
-> tài liệu này không thay đổi hành vi demo và không sửa `apps/*`.
+> Trạng thái: mục 1–9 là nghiên cứu/kiểm chứng runtime; **mục 10 là
+> provider `airdata-dev` đã triển khai (#162)**. Mặc định vẫn
+> `PROVIDER_MODE=fake`; chỉ bật airdata-dev thủ công bằng env.
 > Không có API key nào trong tài liệu này. Key chỉ được cấp qua kho bảo
 > mật/biến môi trường khi PM xác nhận (xem mục 6).
 
@@ -393,3 +393,68 @@ Một `trips[]` = một `FlightOffer`; một `fareOptions[]` = một `FarePackag
    được phép, retrieve/reconcile, kịch bản timeout → `UNKNOWN`.
 4. Chỉ cân nhắc prod khi có hợp đồng, API issue/cancel hoặc quy trình
    vận hành tương đương, và quyết định thanh toán/xuất hóa đơn (S3–S4).
+
+## 10. Provider `airdata-dev` đã triển khai (#162, 2026-12-15)
+
+PO yêu cầu bản build trên server kết nối trực tiếp Airdata **dev**
+thay FakeFlightProvider. Đã triển khai sau đúng contract nội bộ
+`/api/v1` hiện có — FE không biết provider nào đang chạy:
+
+- `PROVIDER_MODE=airdata-dev` (api + worker). Mode lạ khác vẫn
+  fail-fast; `fake` giữ nguyên (kể cả production guard + demo
+  opt-in). Production + `airdata-dev` **được phép** khi có key —
+  server chạy `NODE_ENV=production` qua compose nhưng vẫn gọi
+  Airdata dev — với điều kiện `AIRDATA_BASE_URL` là https trên host
+  `api-dev.*` (mặc định `https://api-dev.airdata.site/retail/api`);
+  host khác/production bị từ chối khởi động.
+- Env: `AIRDATA_API_KEY` bắt buộc (thiếu → fail-fast, không log
+  key), `AIRDATA_BASE_URL`, `AIRDATA_ORIGIN`/`AIRDATA_REFERER`
+  (header book; mặc định `https://api-dev.airdata.site`),
+  `AIRDATA_TIMEOUT_MS` tuỳ chọn. Đặt trong `.env` trên server,
+  không commit. Compose đã truyền các biến này cho api+worker.
+- Search (api, `apps/api/src/airdata.ts`): `POST /flights/search`
+  (sources `[QH,VJ,VU,VN1A,9G]` bắt buộc thực tế) → poll
+  `GET /flights/search/{searchId}` → `GET .../resources/{id}`.
+  Map trips/fareOptions qua `normalize.ts` (một chiều + khứ hồi:
+  chiều về ghép cùng source, rẻ nhất; gói giá ghép cùng
+  bookingClass nếu có). Giá BE tính: tổng fare từng chiều + phí
+  dịch vụ một lần. `fareValue`/`clientId`/`segmentValue` chỉ nằm
+  trong `provider_snapshot` phía server (search → quote → order),
+  không trả FE, không log.
+- Book (worker, `apps/worker/src/airdata.ts` + seam trong
+  `hold.ts`): `POST /flights/book` (`type: BOOKING`, itinerary từ
+  snapshot server, `paxssr: []`/`paxSeat: []`, header
+  Origin/Referer + `Accept`/`User-Agent` thật + `ad-api-key`).
+  Kết quả draft chờ thanh toán map trung thực sang trạng thái nội
+  bộ mới **`AWAITING_PAYMENT`**: `providerBookingCode` = mã draft,
+  `pnr`/`holdCode`/`holdUntil`/`payBy` đều null, thanh toán qua
+  luồng của ta bị khóa. Lỗi 4xx rõ ràng → `REJECTED`; mất phản
+  hồi/5xx/không parse được → `UNKNOWN`, không gửi lại Book
+  (idempotency/UNKNOWN hiện có giữ nguyên; Airdata không nhận
+  clientRef của ta nên UNKNOWN không có mã draft sẽ đối soát
+  inconclusive → escalate hỗ trợ như OTA-032).
+- Retrieve (worker): `GET /flights/booking/{bookingCode}?source=BOOKING`,
+  đối chiếu số khách/chuyến bay/tổng tiền (tổng provider + phí
+  dịch vụ so với tổng đơn; lệch → price-mismatch dừng thanh toán
+  như OTA-044), cập nhật `retrieveComparison` như hiện có.
+- Khóa thanh toán/xuất vé thật **vẫn tắt** (`featureFlags.payment/
+  ticketing=false`, guard HELD-only): không thu tiền thật, không
+  xuất vé thật, không gọi production. Luồng sau thanh toán vẫn chờ
+  đối tác (#3/#98).
+
+Giới hạn đã biết của bản này:
+
+- Checkout chưa thu thập title/giới tính khách; book mặc định
+  title theo loại khách (`MR`/`MSTR`/`MISS`) và contact `MR`.
+  Cần bổ sung form nếu đối tác yêu cầu đúng title.
+- Payload book dựng theo spec `BookingReqItinerary` + phát hiện
+  runtime 2026-12-14; chưa kiểm chứng live bằng key trên server
+  trong lượt code này (test bằng fixture làm sạch + mock fetch).
+  PM/PO kiểm chứng live trên server sau khi đặt key vào `.env`:
+  search HAN→SGN, book draft, retrieve đối chiếu, gửi lại book
+  không trùng.
+- Retrieve/lookup Airdata chạy trong transaction của worker
+  (giữ row lock tối đa `AIRDATA_TIMEOUT_MS`, mặc định 30s) — chấp
+  nhận ở v1; tách hai pha như dispatch nếu cần.
+- Giá CHD/INF thiếu trong fareOption sẽ fallback (CHD = giá ADT,
+  INF = 10% ADT) thay vì 0; cần kiểm chứng khi search có trẻ em.

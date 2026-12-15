@@ -122,7 +122,13 @@ import {
 } from "./analytics.js";
 import type { ItineraryRecord } from "./store.js";
 import { fakeProviderLatencyMsFromEnv } from "./perf.js";
-import { resolveProviderMode } from "./provider-mode.js";
+import { resolveAirdataConfig, resolveProviderMode } from "./provider-mode.js";
+import {
+  AirdataDevSearchProvider,
+  AirdataError,
+  type AirdataSearchProvider,
+  type AirdataSearchSnapshot,
+} from "./airdata.js";
 
 const QUOTE_TTL_MS = 15 * 60_000;
 /** OTA-018: search-cache lifetime. A search older than this is stale:
@@ -313,6 +319,10 @@ function orderPriceMismatch(o: OrderRecord): boolean {
 function orderPaymentBlocked(o: OrderRecord): boolean {
   // OTA-056: a ticketed order must never be paid again (payBy null).
   return o.status === "PARTIAL" || o.status === "TICKETED" ||
+    // #162: Airdata draft awaiting payment — our payment flow must
+    // never charge it (real payment stays locked; pay-first flow is
+    // the provider's, pending partner confirmation #3).
+    o.status === "AWAITING_PAYMENT" ||
     orderScheduleChanged(o) || orderPriceMismatch(o);
 }
 
@@ -343,7 +353,7 @@ function retrieveComparisonView(o: OrderRecord): RetrieveComparison | null {
     status: o.status,
     matched:
       legs.length > 0 &&
-      legs.every((l) => l.status === "HELD") &&
+      legs.every((l) => l.status === "HELD" || l.status === "AWAITING_PAYMENT") &&
       o.bookedTotalPriceVnd !== null &&
       o.bookedTotalPriceVnd === o.totalPriceVnd,
     checkedAt: o.lastRetrievedAt,
@@ -395,6 +405,7 @@ function orderView(o: OrderRecord, confirmation: OrderConfirmationSummary): Orde
     payBy: paymentBlocked ? null : (o.payBy ?? o.holdUntil),
     // OTA-030: provider confirmation (null until the worker books).
     pnr: o.pnr,
+    providerBookingCode: o.providerBookingCode ?? null,
     bookedTotalPriceVnd: o.bookedTotalPriceVnd,
     priceDeltaVnd: o.priceDeltaVnd,
     // OTA-031: versioned sync state — 0 / null means never synced from
@@ -613,7 +624,7 @@ function itineraryView(
 /** OTA-042: every order status support may filter by (contracts). */
 const ORDER_STATUSES: OrderStatus[] = [
   "DRAFT", "PENDING", "HELD", "UNKNOWN", "REJECTED", "SUPPORT_REVIEW", "EXPIRED", "PARTIAL",
-  "TICKETED",
+  "TICKETED", "AWAITING_PAYMENT",
 ];
 const SUPPORT_SEARCH_LIMIT = 50;
 const SUPPORT_NOTE_MAX_CHARS = 2000;
@@ -740,12 +751,23 @@ export function createApp(
     /** OTA-070: injectable for tests; default reads
      *  ANALYTICS_RATE_LIMIT_PER_MIN (per-IP funnel-event cap). */
     analyticsRateLimitPerMin?: number;
+    /** #162: injectable Airdata search provider for tests (mock
+     *  fetch); default builds the real dev client from env when
+     *  PROVIDER_MODE=airdata-dev. */
+    airdataSearchProvider?: AirdataSearchProvider;
   } = {},
 ): Express {
   // OTA-006: only the FakeFlightProvider exists; an unsupported
   // PROVIDER_MODE or production+fake without the explicit demo
   // opt-in fails fast at startup, before serving anything.
   const providerMode = resolveProviderMode();
+  // #162: real Airdata dev search client (only in airdata-dev mode;
+  // resolveProviderMode already validated key + dev host).
+  const airdataSearchProvider: AirdataSearchProvider | null =
+    providerMode === "airdata-dev"
+      ? options.airdataSearchProvider ??
+        new AirdataDevSearchProvider(resolveAirdataConfig())
+      : null;
   // OTA-053: fake payment gateway is opt-in only and refused in
   // production — fail fast at startup, before serving anything.
   const paymentGatewayMode = resolvePaymentGatewayMode(options.paymentGatewayMode);
@@ -1044,24 +1066,62 @@ export function createApp(
     // (FAKE_PROVIDER_LATENCY_MS, default 0 = off). Lets load runs
     // separate provider time from application time; the fake provider
     // is in-process, so without this the "source" would measure ~0.
-    const fakeLatencyMs = fakeProviderLatencyMsFromEnv();
-    if (fakeLatencyMs > 0) {
-      await new Promise((resolve) => setTimeout(resolve, fakeLatencyMs));
-    }
     const searchId = randomUUID();
     // OTA-018: bind the cached result to this session, to the provider's
     // search reference, to a 30-minute expiry, and to the fee-schedule
     // version in force right now (SystemConfig.version).
     const config = await store.getSystemConfig();
     const expiresAt = new Date(Date.now() + SEARCH_TTL_MS).toISOString();
-    const providerRef = `fake-${randomUUID()}`;
-    // OTA-021: filter by the form criteria before caching — the cached
-    // offers are exactly what the customer asked for, so quotes made from
-    // this search can never escape the chosen cabin / direct-only filter.
-    const offers = filterOffersByCriteria(
-      fakeOffers(origin, destination, body.departureDate, passengers, { tripType, returnDate }),
-      { cabinClass, directOnly },
-    );
+    let providerRef: string;
+    let offers;
+    let providerSnapshot: AirdataSearchSnapshot | undefined;
+    if (airdataSearchProvider) {
+      // #162: real Airdata dev search. Scenario is a fake-only demo
+      // knob and has no effect here; the provider snapshot
+      // (fareValue etc.) stays server-side in the search record.
+      let result;
+      try {
+        result = await airdataSearchProvider.search({
+          origin, destination,
+          departureDate: body.departureDate,
+          tripType, returnDate, passengers,
+        });
+      } catch (e) {
+        if (e instanceof AirdataError) {
+          stats.recordProviderError("AIRDATA_SEARCH");
+          return fail(
+            res, 502, "PROVIDER_ERROR",
+            "Hệ thống tìm chuyến của hãng đang gặp sự cố. Vui lòng thử lại sau ít phút.",
+            "RETRY", e.retryable,
+          );
+        }
+        throw e;
+      }
+      providerRef = result.providerRef;
+      providerSnapshot = result.snapshot;
+      offers = filterOffersByCriteria(result.offers, { cabinClass, directOnly });
+      // Snapshot entries for offers filtered out above are dropped
+      // so a quote can never reach a package outside the criteria.
+      const kept = new Set(offers.flatMap((o) => o.farePackages.map((pkg) => pkg.packageId)));
+      for (const id of Object.keys(providerSnapshot.packages)) {
+        if (!kept.has(id)) delete providerSnapshot.packages[id];
+      }
+    } else {
+      // OTA-067: artificial source latency for mock load measurement
+      // (FAKE_PROVIDER_LATENCY_MS, default 0 = off).
+      const fakeLatencyMs = fakeProviderLatencyMsFromEnv();
+      if (fakeLatencyMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, fakeLatencyMs));
+      }
+      providerRef = `fake-${randomUUID()}`;
+      // OTA-021: filter by the form criteria before caching — the cached
+      // offers are exactly what the customer asked for, so quotes made from
+      // this search can never escape the chosen cabin / direct-only filter.
+      offers = filterOffersByCriteria(
+        fakeOffers(origin, destination, body.departureDate, passengers, { tripType, returnDate }),
+        { cabinClass, directOnly },
+      );
+    }
     await store.createSearch({
       searchId, sessionId, origin, destination,
       departureDate: body.departureDate, tripType, returnDate, passengers, scenario,
@@ -1069,6 +1129,7 @@ export function createApp(
       providerRef,
       feeVersion: config.version,
       offers,
+      providerSnapshot,
     });
     // OTA-027: quota watch counts completed searches (per-minute window).
     stats.recordSearch();
@@ -1125,7 +1186,7 @@ export function createApp(
     // OTA-019 (TC-11): the provider reports this package sold out. The
     // flow stops here — no quote is created — and the customer picks
     // another package or re-searches instead of ordering on a dead offer.
-    if (search.scenario === "sold-out") {
+    if (providerMode === "fake" && search.scenario === "sold-out") {
       // OTA-027: provider-side failure counted for the observability snapshot.
       stats.recordProviderError("SOLD_OUT");
       return fail(
@@ -1139,7 +1200,7 @@ export function createApp(
     let totalPriceVnd = pkg.totalPriceVnd;
     let previousTotalPriceVnd: number | null = null;
     let selectedPackage = { ...pkg };
-    if (search.scenario === "price-change") {
+    if (providerMode === "fake" && search.scenario === "price-change") {
       const alreadyQuoted = await store.hasQuoteFor(sessionId, search.searchId, offer.offerId, pkg.packageId);
       // Scale fare lines +8% (fee unchanged) so the invariant
       // totalPriceVnd = sum(priceBreakdown) + serviceFeeVnd still holds.
@@ -1173,6 +1234,12 @@ export function createApp(
       offer: { ...offer, farePackages: [selectedPackage], selectedPackage },
       passengers: search.passengers,
       scenario: search.scenario,
+      // #162: carry the selected package's server-only provider
+      // snapshot into the quote (worker books from it via the
+      // order copy). Missing in airdata mode = stale/foreign search
+      // record — the worker will refuse rather than guess.
+      providerSnapshot: (search.providerSnapshot as AirdataSearchSnapshot | undefined)
+        ?.packages?.[pkg.packageId],
     };
     await store.createQuote(quote);
     res.status(201).json(quoteView(quote));

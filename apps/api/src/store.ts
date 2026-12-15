@@ -150,6 +150,9 @@ export interface SearchRecord {
    *  schedule version the cached prices were computed under. */
   feeVersion: number;
   offers: FlightOffer[];
+  /** #162: server-only provider book snapshot (Airdata fareValue
+   *  etc., keyed by packageId). Never returned to the FE. */
+  providerSnapshot?: unknown;
 }
 export interface QuoteRecord {
   quoteId: string;
@@ -165,6 +168,8 @@ export interface QuoteRecord {
   offer: FlightOffer;
   passengers: PassengerCounts;
   scenario: Scenario;
+  /** #162: selected package's server-only provider snapshot. */
+  providerSnapshot?: unknown;
 }
 export interface OrderRecord {
   orderId: string;
@@ -184,6 +189,10 @@ export interface OrderRecord {
    * confirmed total; priceDeltaVnd = booked − accepted total.
    */
   pnr: string | null;
+  /** #162: Airdata draft booking code while AWAITING_PAYMENT. */
+  providerBookingCode?: string | null;
+  /** #162: server-only provider book snapshot for the worker. */
+  providerSnapshot?: unknown;
   bookedTotalPriceVnd: number | null;
   priceDeltaVnd: number | null;
   passengers: OrderPassenger[];
@@ -326,6 +335,8 @@ export type OrderEventType =
   /** OTA-032: payment lock / hold deadline passed unpaid. */
   | "PAYMENT_LOCK_EXPIRED"
   /** OTA-043: some legs held, some refused — payment blocked. */
+  /** #162: Airdata dev draft order created, awaiting payment. */
+  | "BOOK_AWAITING_PAYMENT"
   | "BOOK_PARTIAL"
   /** OTA-043: the provider moved a departure time. */
   | "SCHEDULE_CHANGED"
@@ -376,7 +387,7 @@ export interface OrderEvent {
  * can be matched against provider records by hashing. priceDeltaVnd is
  * null for outcomes without a confirmed price (UNKNOWN, REJECTED).
  */
-export type ReconciliationOutcome = "HELD" | "REJECTED" | "UNKNOWN" | "RECONCILED" | "ESCALATED" | "EXPIRED" | "PARTIAL";
+export type ReconciliationOutcome = "HELD" | "REJECTED" | "UNKNOWN" | "RECONCILED" | "ESCALATED" | "EXPIRED" | "PARTIAL" | "AWAITING_PAYMENT";
 export interface ReconciliationEntry {
   orderId: string;
   commandId: string;
@@ -1733,6 +1744,10 @@ export class InMemoryStore implements Store {
       contact: input.contact,
       offer: quote.offer,
       scenario: quote.scenario,
+      providerBookingCode: null,
+      providerSnapshot: quote.providerSnapshot
+        ? structuredClone(quote.providerSnapshot)
+        : undefined,
       createdAt: new Date().toISOString(),
       // OTA-028: deep copy — later mutation of the caller's snapshot
       // (or of the quote) must never rewrite the stored acceptance.
@@ -1851,7 +1866,8 @@ export class InMemoryStore implements Store {
   }
   async findOrdersByLookupCode(code: string): Promise<OrderRecord[]> {
     return [...this.orders.values()].filter(
-      (o) => o.orderCode.toUpperCase() === code || (o.pnr ?? "").toUpperCase() === code,
+      (o) => o.orderCode.toUpperCase() === code || (o.pnr ?? "").toUpperCase() === code ||
+        (o.providerBookingCode ?? "").toUpperCase() === code,
     );
   }
   async countRecentLookupChallenges(
@@ -2687,6 +2703,7 @@ function mapQuote(r: Row): QuoteRecord {
     offer: r.offer as FlightOffer,
     passengers: r.passengers as PassengerCounts,
     scenario: r.scenario as Scenario,
+    providerSnapshot: r.provider_snapshot ?? undefined,
   };
 }
 
@@ -2836,12 +2853,13 @@ export class PgStore implements Store {
   }
   async createSearch(rec: SearchRecord): Promise<void> {
     await this.pool.query(
-      `INSERT INTO flight_searches (search_id, session_id, origin, destination, departure_date, passengers, scenario, expires_at, provider_ref, fee_version, trip_type, return_date, offers)
-       VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9,$10,$11,$12,$13::jsonb)`,
+      `INSERT INTO flight_searches (search_id, session_id, origin, destination, departure_date, passengers, scenario, expires_at, provider_ref, fee_version, trip_type, return_date, offers, provider_snapshot)
+       VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9,$10,$11,$12,$13::jsonb,$14::jsonb)`,
       [rec.searchId, rec.sessionId, rec.origin, rec.destination, rec.departureDate,
        JSON.stringify(rec.passengers), rec.scenario, rec.expiresAt, rec.providerRef, rec.feeVersion,
        rec.tripType ?? "OW", rec.returnDate ?? null,
-       JSON.stringify(rec.offers)],
+       JSON.stringify(rec.offers),
+       rec.providerSnapshot ? JSON.stringify(rec.providerSnapshot) : null],
     );
   }
   async getSearch(searchId: string, sessionId: string): Promise<SearchRecord | null> {
@@ -2866,6 +2884,7 @@ export class PgStore implements Store {
       providerRef: String(r.provider_ref ?? ""),
       feeVersion: Number(r.fee_version ?? 0),
       offers: r.offers as FlightOffer[],
+      providerSnapshot: r.provider_snapshot ?? undefined,
     };
   }
   async hasQuoteFor(sessionId: string, searchId: string, offerId: string, packageId: string): Promise<boolean> {
@@ -2878,11 +2897,12 @@ export class PgStore implements Store {
   async createQuote(rec: QuoteRecord): Promise<void> {
     await this.pool.query(
       `INSERT INTO quotes (quote_id, search_id, session_id, offer_id, package_id, status,
-         total_price_vnd, previous_total_price_vnd, service_fee_vnd, expires_at, offer, passengers, scenario)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,$12::jsonb,$13)`,
+         total_price_vnd, previous_total_price_vnd, service_fee_vnd, expires_at, offer, passengers, scenario, provider_snapshot)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,$12::jsonb,$13,$14::jsonb)`,
       [rec.quoteId, rec.searchId, rec.sessionId, rec.offerId, rec.packageId, rec.status,
        rec.totalPriceVnd, rec.previousTotalPriceVnd, rec.serviceFeeVnd, rec.expiresAt,
-       JSON.stringify(rec.offer), JSON.stringify(rec.passengers), rec.scenario],
+       JSON.stringify(rec.offer), JSON.stringify(rec.passengers), rec.scenario,
+       rec.providerSnapshot ? JSON.stringify(rec.providerSnapshot) : null],
     );
   }
   async getQuote(quoteId: string, sessionId: string): Promise<QuoteRecord | null> {
@@ -2955,7 +2975,9 @@ export class PgStore implements Store {
                 ? "REJECTED"
                 : r.status === "UNKNOWN"
                   ? "UNKNOWN"
-                  : "PENDING";
+                  : r.status === "AWAITING_PAYMENT"
+                    ? "AWAITING_PAYMENT"
+                    : "PENDING";
           const held = legStatus === "HELD";
           return {
             direction: "outbound" as const,
@@ -2986,6 +3008,8 @@ export class PgStore implements Store {
       // OTA-030: provider confirmation recorded by the worker; NULL
       // for orders created before OTA-030 or not yet booked.
       pnr: (r.pnr as string | null) ?? null,
+      providerBookingCode: (r.provider_booking_code as string | null) ?? null,
+      providerSnapshot: r.provider_snapshot ?? undefined,
       bookedTotalPriceVnd: r.booked_total_price_vnd === null || r.booked_total_price_vnd === undefined
         ? null
         : Number(r.booked_total_price_vnd),
@@ -3125,11 +3149,12 @@ export class PgStore implements Store {
       try {
         await client.query(
           `INSERT INTO orders (id, order_code, quote_id, session_id, status,
-             total_price_vnd, service_fee_vnd, contact, offer, scenario, price_snapshot)
-           VALUES ($1,$2,$3,$4,'DRAFT',$5,$6,$7::jsonb,$8::jsonb,$9,$10::jsonb)`,
+             total_price_vnd, service_fee_vnd, contact, offer, scenario, price_snapshot, provider_snapshot)
+           VALUES ($1,$2,$3,$4,'DRAFT',$5,$6,$7::jsonb,$8::jsonb,$9,$10::jsonb,$11::jsonb)`,
           [input.orderId, input.orderCode, input.quoteId, input.sessionId,
            quote.totalPriceVnd, quote.serviceFeeVnd, JSON.stringify(encryptContact(input.contact)),
-           JSON.stringify(quote.offer), quote.scenario, JSON.stringify(input.priceSnapshot)],
+           JSON.stringify(quote.offer), quote.scenario, JSON.stringify(input.priceSnapshot),
+           quote.providerSnapshot ? JSON.stringify(quote.providerSnapshot) : null],
         );
       } catch (e) {
         if ((e as { code?: string }).code === "23505") {
@@ -3278,7 +3303,7 @@ export class PgStore implements Store {
 
   async findOrdersByLookupCode(code: string): Promise<OrderRecord[]> {
     const { rows } = await this.pool.query(
-      `SELECT id FROM orders WHERE upper(order_code) = $1 OR upper(pnr) = $1`, [code],
+      `SELECT id FROM orders WHERE upper(order_code) = $1 OR upper(pnr) = $1 OR upper(provider_booking_code) = $1`, [code],
     );
     const orders: OrderRecord[] = [];
     for (const r of rows as Row[]) {

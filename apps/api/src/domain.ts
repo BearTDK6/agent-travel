@@ -462,6 +462,14 @@ export function orderPresentation(
         nextStep: "Chỉ một chiều của chuyến đi được giữ chỗ, chiều còn lại hãng chưa giữ được. Vui lòng chưa thanh toán và không đặt lại — bộ phận hỗ trợ đang xử lý đơn này và sẽ liên hệ với bạn. Đơn này chưa có vé.",
         actions: ["CONTACT_SUPPORT"],
       };
+    case "AWAITING_PAYMENT":
+      // #162: Airdata dev draft order — provider has the booking
+      // request but NO PNR / hold deadline until payment (pay-first
+      // flow). Payment/ticketing locks stay on; never re-book.
+      return {
+        nextStep: "Hãng đã nhận yêu cầu đặt vé và đang chờ thanh toán — chưa có mã đặt chỗ (PNR), chưa giữ chỗ và chưa có vé. Vui lòng không đặt lại; bộ phận hỗ trợ sẽ liên hệ về bước thanh toán.",
+        actions: ["CONTACT_SUPPORT"],
+      };
     case "TICKETED":
       return {
         nextStep: "Vé đã được xuất thành công. Vui lòng giữ lại mã đơn để tra cứu khi cần.",

@@ -17,7 +17,14 @@ describe("resolveProviderMode (worker, OTA-006)", () => {
   });
 
   it("unsupported values refuse", () => {
-    expect(() => resolveProviderMode({ PROVIDER_MODE: "airdata-dev" })).toThrow(/not supported/);
+    expect(() => resolveProviderMode({ PROVIDER_MODE: "airdata-dev" })).toThrow(/AIRDATA_API_KEY/);
+    expect(resolveProviderMode({
+      NODE_ENV: "production", PROVIDER_MODE: "airdata-dev", AIRDATA_API_KEY: "test-key",
+    })).toBe("airdata-dev");
+    expect(() => resolveProviderMode({
+      PROVIDER_MODE: "airdata-dev", AIRDATA_API_KEY: "test-key",
+      AIRDATA_BASE_URL: "https://api.airdata.site/retail/api",
+    })).toThrow(/AIRDATA_BASE_URL/);
     expect(() => resolveProviderMode({ PROVIDER_MODE: "bgt" })).toThrow(/not supported/);
   });
 
@@ -42,7 +49,7 @@ describe("resolveProviderMode (worker, OTA-006)", () => {
 describe("workerStatus provider label (OTA-006)", () => {
   const saved = { ...process.env };
   afterEach(() => {
-    for (const k of ["NODE_ENV", "PROVIDER_MODE", "ALLOW_FAKE_FLIGHT_PROVIDER_DEMO"]) {
+    for (const k of ["NODE_ENV", "PROVIDER_MODE", "ALLOW_FAKE_FLIGHT_PROVIDER_DEMO", "AIRDATA_API_KEY"]) {
       if (saved[k] === undefined) delete process.env[k];
       else process.env[k] = saved[k];
     }
@@ -53,6 +60,9 @@ describe("workerStatus provider label (OTA-006)", () => {
     delete process.env.PROVIDER_MODE;
     expect(workerStatus()).toEqual({ status: "polling", providerMode: "fake" });
     process.env.PROVIDER_MODE = "airdata-dev";
-    expect(() => workerStatus()).toThrow(/not supported/);
+    delete process.env.AIRDATA_API_KEY;
+    expect(() => workerStatus()).toThrow(/AIRDATA_API_KEY/);
+    process.env.AIRDATA_API_KEY = "test-key";
+    expect(workerStatus()).toEqual({ status: "polling", providerMode: "airdata-dev" });
   });
 });

@@ -75,7 +75,12 @@ export type OrderStatus =
   | "PARTIAL"
   /** OTA-056: ticket documents verified for every passenger on every
    *  leg. Terminal for hold/retrieve/expiry — never downgraded. */
-  | "TICKETED";
+  | "TICKETED"
+  /** #162: Airdata dev book created a DRAFT order awaiting payment
+   *  (pay-first flow, verified 2026-12-14): the provider has a
+   *  bookingCode but NO PNR and NO hold deadline yet. Never payable
+   *  through our payment flow and never presented as HELD. */
+  | "AWAITING_PAYMENT";
 
 export interface ApiError {
   code: string;
@@ -273,7 +278,7 @@ export interface OrderPassenger {
  * previousDepartureAt + scheduleChanged record a provider schedule
  * change (payment stays blocked until support/customer accept it).
  */
-export type OrderLegStatus = "PENDING" | "HELD" | "REJECTED" | "UNKNOWN";
+export type OrderLegStatus = "PENDING" | "HELD" | "REJECTED" | "UNKNOWN" | "AWAITING_PAYMENT";
 export interface OrderLeg {
   direction: "outbound" | "return";
   status: OrderLegStatus;
@@ -328,8 +333,9 @@ export interface RetrieveComparisonPassenger {
 export interface RetrieveComparison {
   orderCode: string;
   status: OrderStatus;
-  /** True only when every leg is HELD and
-   *  bookedTotalPriceVnd === totalPriceVnd. */
+  /** True only when every leg is HELD (fake) or AWAITING_PAYMENT
+   *  (Airdata dev draft, #162) and bookedTotalPriceVnd ===
+   *  totalPriceVnd. */
   matched: boolean;
   /** = Order.lastRetrievedAt. */
   checkedAt: string;
@@ -358,6 +364,10 @@ export interface Order {
    * the worker records a hold outcome — a DRAFT/PENDING order has none.
    */
   pnr: string | null;
+  /** #162: provider draft booking code (Airdata dev, e.g. DRAFT-XXXX)
+   *  while the order is AWAITING_PAYMENT — NOT a PNR and NOT a hold
+   *  code. Null in fake mode / before book. */
+  providerBookingCode?: string | null;
   bookedTotalPriceVnd: number | null;
   priceDeltaVnd: number | null;
   passengers: OrderPassenger[];
@@ -415,7 +425,7 @@ export interface Order {
  * records by hashing without leaking a usable booking code. priceDeltaVnd
  * is null for outcomes without a confirmed price (UNKNOWN, REJECTED).
  */
-export type ReconciliationOutcome = "HELD" | "REJECTED" | "UNKNOWN" | "RECONCILED" | "ESCALATED" | "EXPIRED" | "PARTIAL";
+export type ReconciliationOutcome = "HELD" | "REJECTED" | "UNKNOWN" | "RECONCILED" | "ESCALATED" | "EXPIRED" | "PARTIAL" | "AWAITING_PAYMENT";
 export interface ReconciliationEntry {
   orderId: string;
   commandId: string;
