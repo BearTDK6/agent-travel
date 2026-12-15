@@ -77,8 +77,8 @@ import {
   CHECKOUT_HOLD_NOTICE, HELD_NOT_PAID_NOT_TICKETED_NOTICE,
   PROVIDER_PAID_CANCEL_REFUND_NOTICE, PROVIDER_PAID_NOT_TICKETED_NOTICE,
   isProviderPaid, serviceFeeNote,
-  AWAITING_PAYMENT_QR_NOTICE, AWAITING_PAYMENT_QR_REMAINDER_NOTICE,
-  AWAITING_PAYMENT_QR_SCAN_NOTICE,
+  AWAITING_PAYMENT_QR_IMAGE_ERROR_NOTICE, AWAITING_PAYMENT_QR_NOTICE,
+  AWAITING_PAYMENT_QR_REMAINDER_NOTICE, AWAITING_PAYMENT_QR_SCAN_NOTICE,
   awaitingPaymentPanelView,
   confirmationDocumentRows, confirmationView,
   isFakeGatewayRedirect, orderPollDelayMs, orderStatusGuidance, orderTrackingView,
@@ -2452,6 +2452,9 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
   // restart the GET poll so the applied PNR/status shows up.
   const [retrieveBusy, setRetrieveBusy] = useState(false);
   const [retrieveNote, setRetrieveNote] = useState<string | null>(null);
+  // #171: provider QR image that failed to load, keyed by URL so a
+  // refreshed QR from retrieve is tried again instead of staying hidden.
+  const [failedQrUrl, setFailedQrUrl] = useState<string | null>(null);
   async function requestRetrieve() {
     if (retrieveBusy) return;
     setRetrieveBusy(true); setRetrieveNote(null);
@@ -2701,10 +2704,20 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
             {awaitingPanel.qrCodeUrl &&
               awaitingPanel.deadlineState !== "passed" && (
               <div>
-                <p>
-                  <img src={awaitingPanel.qrCodeUrl} width={220} height={220}
-                    alt="Mã QR thanh toán do hãng cấp cho đơn này" />
-                </p>
+                {failedQrUrl === awaitingPanel.qrCodeUrl ? (
+                  <p className="alert error" role="alert">
+                    {AWAITING_PAYMENT_QR_IMAGE_ERROR_NOTICE}{" "}
+                    Liên hệ {p.config.supportChannelLabel}
+                    {p.config.supportPhone ? ` · ${p.config.supportPhone}` : ""}
+                    {p.config.supportEmail ? ` · ${p.config.supportEmail}` : ""}.
+                  </p>
+                ) : (
+                  <p>
+                    <img src={awaitingPanel.qrCodeUrl} width={220} height={220}
+                      alt="Mã QR thanh toán do hãng cấp cho đơn này"
+                      onError={() => setFailedQrUrl(awaitingPanel.qrCodeUrl)} />
+                  </p>
+                )}
                 <dl className="order-facts">
                   {awaitingPanel.qrAmountVnd !== null && (
                     <div><dt>Số tiền trên mã QR (số tiền cần chuyển khoản)</dt>

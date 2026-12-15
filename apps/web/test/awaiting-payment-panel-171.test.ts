@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
 import {
-  AWAITING_PAYMENT_QR_NOTICE, AWAITING_PAYMENT_QR_REMAINDER_NOTICE,
-  AWAITING_PAYMENT_QR_SCAN_NOTICE,
+  AWAITING_PAYMENT_QR_IMAGE_ERROR_NOTICE, AWAITING_PAYMENT_QR_NOTICE,
+  AWAITING_PAYMENT_QR_REMAINDER_NOTICE, AWAITING_PAYMENT_QR_SCAN_NOTICE,
   awaitingPaymentPanelView,
 } from "../src/logic.js";
 
@@ -141,6 +142,26 @@ describe("awaitingPaymentPanelView (#171)", () => {
     expect(AWAITING_PAYMENT_QR_REMAINDER_NOTICE)
       .toContain("không tự cộng thêm");
     expect(AWAITING_PAYMENT_QR_REMAINDER_NOTICE).toContain("Hỗ trợ");
+  });
+
+  it("QR image error notice: reload/support, never another QR source", () => {
+    expect(AWAITING_PAYMENT_QR_IMAGE_ERROR_NOTICE)
+      .toContain("chưa tải được");
+    expect(AWAITING_PAYMENT_QR_IMAGE_ERROR_NOTICE)
+      .toContain("tải lại trang");
+    expect(AWAITING_PAYMENT_QR_IMAGE_ERROR_NOTICE).toContain("mã đơn");
+    expect(AWAITING_PAYMENT_QR_IMAGE_ERROR_NOTICE)
+      .toContain("nguồn khác");
+  });
+
+  it("App hides a failed QR image and retries a refreshed QR URL", () => {
+    const app = readFileSync(
+      new URL("../src/App.tsx", import.meta.url), "utf8");
+    expect(app).toContain("failedQrUrl === awaitingPanel.qrCodeUrl");
+    expect(app).toContain(
+      "onError={() => setFailedQrUrl(awaitingPanel.qrCodeUrl)}");
+    expect(app).toContain("AWAITING_PAYMENT_QR_IMAGE_ERROR_NOTICE");
+    expect(app).toContain('role="alert"');
   });
 
   it("QR notice says no QR is shown here and warns off other sources", () => {

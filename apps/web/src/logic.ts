@@ -773,6 +773,15 @@ export const AWAITING_PAYMENT_QR_SCAN_NOTICE =
  *  QR transfer would break provider reconciliation, so the page
  *  tells the traveller not to top it up and to let support guide
  *  the remainder. Support channel comes from SystemConfig. */
+/** #171: shown when the provider QR image itself fails to load
+ *  (expired URL, network, CDN). The broken image is hidden; the
+ *  traveller reloads or asks support instead of hunting for a QR
+ *  from another source. Support channel comes from SystemConfig. */
+export const AWAITING_PAYMENT_QR_IMAGE_ERROR_NOTICE =
+  "Ảnh mã QR chưa tải được. Vui lòng tải lại trang để thử lại; " +
+  "nếu vẫn không hiện, liên hệ hỗ trợ kèm mã đơn để được kiểm tra. " +
+  "Không thanh toán bằng mã QR nhận được từ nguồn khác.";
+
 export const AWAITING_PAYMENT_QR_REMAINDER_NOTICE =
   "Phần còn lại ngoài mã QR chưa gồm trong mã QR này — vui lòng " +
   "không tự cộng thêm vào khoản chuyển khoản QR. Hỗ trợ sẽ hướng " +
