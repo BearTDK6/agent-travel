@@ -560,12 +560,14 @@ interface OrderNotifyRow {
   offer: { origin?: string; destination?: string; departureAt?: string } | null;
   total_price_vnd: unknown;
   hold_until: string | Date | null;
+  /** #171: provider payment deadline (awaiting-QR payload deadline). */
+  pay_by: string | Date | null;
   /** #171: captured into the payload so paid wording survives queueing. */
   provider_payment_status: string | null;
 }
 
 const SELECT_ORDER_FOR_NOTIFY_SQL = `
-  SELECT order_code, contact, offer, total_price_vnd, hold_until,
+  SELECT order_code, contact, offer, total_price_vnd, hold_until, pay_by,
          provider_payment_status
   FROM orders WHERE id = $1`;
 
@@ -613,7 +615,12 @@ export async function enqueueNotification(
         : "",
     departureAt: row.offer?.departureAt ?? null,
     totalPriceVnd: Number(row.total_price_vnd),
-    holdUntil: holdUntil ? holdUntil.toISOString() : null,
+    // #171: the awaiting-QR email shows the provider payment
+    // deadline (pay_by first, mirroring the lookup page); other
+    // kinds keep the hold deadline.
+    holdUntil: (kind === "AWAITING_PAYMENT_QR"
+      ? (row.pay_by ? new Date(row.pay_by) : holdUntil)
+      : holdUntil)?.toISOString() ?? null,
     providerPaid: isProviderPaidStatus(row.provider_payment_status),
   };
   const inserted = await client.query(INSERT_NOTIFICATION_SQL, [
@@ -733,6 +740,25 @@ export function isAwaitingQrNoticeFresh(
   return now.getTime() - createdMs <= AWAITING_PAYMENT_QR_BACKFILL_MAX_AGE_MS;
 }
 
+/** #171: has the provider payment deadline for the awaiting QR
+ *  already passed? The deadline is pay_by first, then hold_until —
+ *  the same precedence the lookup page uses to hide the QR and tell
+ *  the traveller not to pay (awaitingPaymentPanelView). No recorded
+ *  deadline (or an unparseable one, which the page also treats as
+ *  "none") is not passed: the notice must never invent a deadline,
+ *  and the 48h window above still bounds it. */
+export function isAwaitingQrDeadlinePassed(
+  payBy: string | Date | null | undefined,
+  holdUntil: string | Date | null | undefined,
+  now: Date,
+): boolean {
+  const raw = payBy ?? holdUntil ?? null;
+  if (!raw) return false;
+  const deadlineMs = new Date(raw).getTime();
+  if (Number.isNaN(deadlineMs)) return false;
+  return deadlineMs <= now.getTime();
+}
+
 /**
  * #171: queue the "awaiting QR payment" notice for an order that is
  * (now) AWAITING_PAYMENT, in the same transaction as the state
@@ -750,6 +776,11 @@ export function isAwaitingQrNoticeFresh(
  *  - order older than the notice window: its QR may long be dead
  *    (the backfill bound below) — a late retrieve must not invite
  *    payment on it, and must not burn the dedupe key either;
+ *  - provider payment deadline (pay_by ?? hold_until, as on the
+ *    lookup page) already passed: the page hides the QR and says
+ *    do-not-pay, so queueing would only burn the dedupe key on a
+ *    row the send guard skips — if the provider extends the
+ *    deadline, a later sync can still queue the one notice;
  *  - otherwise queue once — dedupe_key makes dispatch/reconcile/
  *    retrieve re-applies harmless, so callers need not gate on the
  *    status actually changing (an order that entered
@@ -771,9 +802,12 @@ export async function enqueueAwaitingPaymentNotification(
     schedule_changed_at: string | Date | null;
     provider_payment_instructions: unknown;
     created_at: string | Date | null;
+    pay_by: string | Date | null;
+    hold_until: string | Date | null;
   }>(
     `SELECT status, provider_payment_status, price_mismatch_at,
-            schedule_changed_at, provider_payment_instructions, created_at
+            schedule_changed_at, provider_payment_instructions, created_at,
+            pay_by, hold_until
      FROM orders WHERE id = $1`,
     [orderId],
   );
@@ -786,6 +820,9 @@ export async function enqueueAwaitingPaymentNotification(
     return false;
   }
   if (!isAwaitingQrNoticeFresh(row.created_at, now)) return false;
+  if (isAwaitingQrDeadlinePassed(row.pay_by, row.hold_until, now)) {
+    return false;
+  }
   return enqueueNotification(client, orderId, "AWAITING_PAYMENT_QR", now);
 }
 
@@ -807,9 +844,10 @@ export async function enqueueAwaitingPaymentNotification(
  * AWAITING_PAYMENT orders with no such row (entered the state before
  * that kind shipped, or an enqueue was missed): provider-paid,
  * payment-blocked (price mismatch / schedule change) and
- * no-valid-QR orders are excluded in SQL before the LIMIT, and only
+ * no-valid-QR orders are excluded in SQL before the LIMIT, only
  * orders created inside AWAITING_PAYMENT_QR_BACKFILL_MAX_AGE_MS are
- * reached.
+ * reached, and orders whose provider payment deadline
+ * (pay_by ?? hold_until) has passed are excluded the same way.
  */
 export async function enqueueDueReminders(db: Db, now: Date = new Date()): Promise<number> {
   const client = await db.connect();
@@ -853,6 +891,8 @@ export async function enqueueDueReminders(db: Db, now: Date = new Date()): Promi
          AND NOT (${providerPaidSql})
          AND price_mismatch_at IS NULL AND schedule_changed_at IS NULL
          AND created_at >= $1::timestamptz
+         AND (COALESCE(pay_by, hold_until) IS NULL
+              OR COALESCE(pay_by, hold_until) > $2::timestamptz)
          AND jsonb_typeof(provider_payment_instructions -> 'qrCodeUrl') = 'string'
          AND provider_payment_instructions ->> 'qrCodeUrl' LIKE 'https://%'
          AND jsonb_typeof(provider_payment_instructions -> 'paymentAmountVnd') = 'number'
@@ -862,7 +902,7 @@ export async function enqueueDueReminders(db: Db, now: Date = new Date()): Promi
            WHERE n.dedupe_key = 'order:' || orders.id::text || ':AWAITING_PAYMENT_QR'
          )
        ORDER BY created_at ASC LIMIT 20`,
-      [new Date(now.getTime() - AWAITING_PAYMENT_QR_BACKFILL_MAX_AGE_MS)],
+      [new Date(now.getTime() - AWAITING_PAYMENT_QR_BACKFILL_MAX_AGE_MS), now],
     );
     for (const r of awaitingRows) {
       if (await enqueueAwaitingPaymentNotification(client, r.id, now)) queued += 1;
@@ -915,13 +955,17 @@ interface NotificationRow {
   /** #171: order creation time (send-time guard — the awaiting-QR
    *  notice is only sent while the order is inside its window). */
   order_created_at: string | Date | null;
+  /** #171: provider payment deadline (send-time guard — the
+   *  awaiting-QR notice is only sent before pay_by ?? hold_until). */
+  pay_by: string | Date | null;
 }
 
 const CLAIM_NOTIFICATION_SQL = `
   SELECT n.id, n.dedupe_key, n.status, n.order_id, n.kind, n.channel, n.destination_encrypted,
          n.payload, n.attempts, o.status AS order_status, o.hold_until, o.schedule_changed_at, o.price_mismatch_at,
          t.id AS current_ticket_attempt_id, o.provider_payment_status,
-         o.provider_payment_instructions, o.created_at AS order_created_at
+         o.provider_payment_instructions, o.created_at AS order_created_at,
+         o.pay_by
   FROM notification_outbox n
   JOIN orders o ON o.id = n.order_id
   LEFT JOIN LATERAL (
@@ -971,6 +1015,11 @@ export function skipReason(
    *  while the order was fresh must not invite payment on a QR
    *  that may have died while the row waited. */
   orderCreatedAt: string | Date | null = null,
+  /** #171 (AWAITING_PAYMENT_QR): the provider payment deadline —
+   *  pay_by first, then holdUntil, as on the lookup page; once it
+   *  passes the page hides the QR, so the notice must not invite
+   *  payment either. */
+  providerPayBy: string | Date | null = null,
 ): string | null {
   switch (kind) {
     case "AWAITING_PAYMENT_QR":
@@ -984,7 +1033,7 @@ export function skipReason(
       if (orderStatus !== "AWAITING_PAYMENT") {
         return `order is ${orderStatus}, not AWAITING_PAYMENT`;
       }
-      if (holdUntil && holdUntil.getTime() <= now.getTime()) {
+      if (isAwaitingQrDeadlinePassed(providerPayBy, holdUntil, now)) {
         return "provider payment deadline passed";
       }
       // QR removed/invalid after queueing — the lookup page shows
@@ -1107,7 +1156,8 @@ export async function processNotificationOnce(
         },
         row.provider_payment_status ?? null,
         row.provider_payment_instructions ?? null,
-        row.order_created_at ?? null);
+        row.order_created_at ?? null,
+        row.pay_by ?? null);
       if (reason) {
         await client.query(
           `UPDATE notification_outbox

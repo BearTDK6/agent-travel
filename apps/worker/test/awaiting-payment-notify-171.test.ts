@@ -5,6 +5,7 @@ import {
   enqueueAwaitingPaymentNotification,
   hasValidProviderQrInstructions,
   enqueueDueReminders,
+  isAwaitingQrDeadlinePassed,
   isAwaitingQrNoticeFresh,
   renderNotification,
   skipReason,
@@ -45,11 +46,14 @@ interface OrderRow {
   schedule_changed_at: Date | null;
   provider_payment_instructions: unknown;
   created_at: Date | string | null;
+  pay_by: Date | string | null;
+  hold_until: Date | string | null;
 }
 
 /** Mock client: helper gate row + enqueueNotification order row. */
 function mockClient(row: Partial<OrderRow>) {
   const kinds: string[] = [];
+  const payloads: Record<string, unknown>[] = [];
   const gate: OrderRow = {
     status: "AWAITING_PAYMENT",
     provider_payment_status: "PENDING_PAYMENT",
@@ -57,6 +61,8 @@ function mockClient(row: Partial<OrderRow>) {
     schedule_changed_at: null,
     provider_payment_instructions: VALID_QR,
     created_at: new Date(NOW.getTime() - 60 * 60 * 1000),
+    pay_by: null,
+    hold_until: null,
     ...row,
   };
   const client = {
@@ -71,7 +77,8 @@ function mockClient(row: Partial<OrderRow>) {
             contact: { email: "enc:v1:test" },
             offer: { origin: "HAN", destination: "SGN", departureAt: payload.departureAt },
             total_price_vnd: payload.totalPriceVnd,
-            hold_until: null,
+            hold_until: gate.hold_until,
+            pay_by: gate.pay_by,
             provider_payment_status: gate.provider_payment_status,
           }],
           rowCount: 1,
@@ -79,13 +86,14 @@ function mockClient(row: Partial<OrderRow>) {
       }
       if (text.includes("INSERT INTO notification_outbox")) {
         kinds.push(String(params?.[2]));
+        payloads.push(JSON.parse(String(params?.[5])));
         return { rows: [], rowCount: 1 };
       }
       return { rows: [], rowCount: 0 };
     },
     release: () => undefined,
   } as unknown as DbClient;
-  return { client, kinds };
+  return { client, kinds, payloads };
 }
 
 describe("enqueueAwaitingPaymentNotification (#171)", () => {
@@ -172,6 +180,33 @@ describe("enqueueAwaitingPaymentNotification (#171)", () => {
     // ISO string from pg is accepted the same as a Date.
     expect(isAwaitingQrNoticeFresh(justInside.toISOString(), NOW)).toBe(true);
   });
+
+  it("provider deadline passed (pay_by first): nothing queued, dedupe not burned", async () => {
+    const past = new Date(NOW.getTime() - 60 * 1000);
+    const future = new Date(NOW.getTime() + 60 * 60 * 1000);
+    // pay_by passed wins over a future hold_until (lookup-page rule).
+    for (const row of [
+      { pay_by: past, hold_until: future },
+      { pay_by: NOW, hold_until: null },
+      { pay_by: null, hold_until: past },
+    ]) {
+      const m = mockClient(row);
+      expect(await enqueueAwaitingPaymentNotification(m.client, "o-1", NOW))
+        .toBe(false);
+      expect(m.kinds).toEqual([]);
+    }
+    expect(isAwaitingQrDeadlinePassed(past, future, NOW)).toBe(true);
+    expect(isAwaitingQrDeadlinePassed(null, past, NOW)).toBe(true);
+    // No deadline recorded / unparseable: not passed, never invented.
+    expect(isAwaitingQrDeadlinePassed(null, null, NOW)).toBe(false);
+    expect(isAwaitingQrDeadlinePassed("not-a-date", past, NOW)).toBe(false);
+    // Deadline still ahead: queued, and the email payload carries
+    // pay_by (not hold_until) as the provider deadline.
+    const ok = mockClient({ pay_by: future, hold_until: past });
+    expect(await enqueueAwaitingPaymentNotification(ok.client, "o-1", NOW))
+      .toBe(true);
+    expect(ok.payloads[0].holdUntil).toBe(future.toISOString());
+  });
 });
 
 describe("AWAITING_PAYMENT_QR template + send guard (#171)", () => {
@@ -236,6 +271,13 @@ describe("AWAITING_PAYMENT_QR template + send guard (#171)", () => {
       NOW.getTime() - AWAITING_PAYMENT_QR_BACKFILL_MAX_AGE_MS);
     expect(skipReason("AWAITING_PAYMENT_QR", "AWAITING_PAYMENT", null, NOW, null, null, undefined, "PENDING_PAYMENT", VALID_QR, boundary))
       .toBeNull();
+    // pay_by is the provider deadline (lookup-page precedence): once
+    // it passes, a future/absent hold_until must not let the notice
+    // invite payment on a QR the page already hides.
+    expect(skipReason("AWAITING_PAYMENT_QR", "AWAITING_PAYMENT", future, NOW, null, null, undefined, "PENDING_PAYMENT", VALID_QR, NOW, past))
+      .toMatch(/deadline passed/);
+    expect(skipReason("AWAITING_PAYMENT_QR", "AWAITING_PAYMENT", past, NOW, null, null, undefined, "PENDING_PAYMENT", VALID_QR, NOW, future))
+      .toBeNull();
   });
 });
 
@@ -260,6 +302,8 @@ describe("enqueueDueReminders awaiting-QR backfill (#171)", () => {
               schedule_changed_at: null,
               provider_payment_instructions: VALID_QR,
               created_at: new Date(NOW.getTime() - 60 * 60 * 1000),
+              pay_by: null,
+              hold_until: null,
             }],
             rowCount: 1,
           };
@@ -296,6 +340,8 @@ describe("enqueueDueReminders awaiting-QR backfill (#171)", () => {
     expect(backfillSql).toContain("price_mismatch_at IS NULL");
     expect(backfillSql).toContain("schedule_changed_at IS NULL");
     expect(backfillSql).toContain("created_at >= $1::timestamptz");
+    expect(backfillSql).toContain("COALESCE(pay_by, hold_until) > $2::timestamptz");
+    expect(paramsSeen[idx][1]).toEqual(NOW);
     expect(backfillSql).toContain("provider_payment_instructions ->> 'qrCodeUrl' LIKE 'https://%'");
     expect(backfillSql).toContain("(provider_payment_instructions ->> 'paymentAmountVnd')::numeric > 0");
     expect(backfillSql).toContain("LIMIT 20");
