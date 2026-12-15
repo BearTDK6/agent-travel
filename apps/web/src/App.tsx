@@ -1632,7 +1632,7 @@ function CheckoutScreen(p: {
       <aside className="card summary-card">
         <h2>Tóm tắt chuyến bay</h2>
         <OfferSummary offer={p.offer} />
-        <p><strong>Gói {p.pkg.name}</strong> · Hạng {p.pkg.bookingClass}<br />
+        <p className="summary-package"><strong>Gói {p.pkg.name}</strong> · Hạng {p.pkg.bookingClass}<br />
           Xách tay {p.pkg.cabinBaggageKg}kg · Ký gửi {p.pkg.baggageKg > 0 ? `${p.pkg.baggageKg}kg` : "không gồm"}<br />
           {p.pkg.conditions.refundable ? "Hoàn vé được" : "Không hoàn vé"} · {p.pkg.conditions.changeable ? "Đổi lịch được" : "Không đổi lịch"}
           {p.pkg.conditions.description && <><br /><span className="muted">{p.pkg.conditions.description}</span></>}

@@ -2995,3 +2995,34 @@ input[type="date"]::-webkit-datetime-edit { text-align: left; }
     overflow-wrap: anywhere; min-width: 0;
   }
 }
+
+/* #170 slice 62: thẻ tóm tắt chuyến bay mobile app-like.
+   Slice 19 mới đưa thẻ tới bo 16/padding 16, h2 20px; thẻ rà
+   soát + form lân cận đã lên bo 20/padding 18, h2 23px primary
+   (slice 60-61) nên thẻ chứa tổng tiền trông lạc hệ trên màn
+   hẹp, đoạn gói cước + đoạn muted trực tiếp vẫn chữ trần. Nay
+   <=767px thẻ cùng hệ đó, hai loại đoạn trên thành hàng inset
+   bo 14 nền --bg chữ 15/1.6 tabular, nội dung dài xuống dòng
+   không cắt. Breakdown/fee-line slice 55, total-line, cảnh
+   báo slice 49, tick đồng ý, CTA và desktop giữ nguyên. Chỉ
+   CSS mobile + class định danh; giá, phí, nghiệp vụ giữ
+   nguyên. Màu theo token. */
+@media (max-width: 767px) {
+  .checkout-grid .summary-card {
+    border-radius: 20px; padding: 18px;
+    box-shadow: var(--shadow-card);
+  }
+  .checkout-grid .summary-card > h2 {
+    font-size: 23px; line-height: 1.3; margin: 0 0 4px;
+    color: var(--primary); overflow-wrap: anywhere;
+  }
+  .summary-card > .summary-package,
+  .summary-card > p.muted {
+    background: var(--bg); border: 1px solid var(--border);
+    border-radius: 14px; padding: 12px 14px; margin: 12px 0 0;
+    font-size: 15px; line-height: 1.6;
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere; min-width: 0;
+  }
+  .summary-card > .summary-package strong { font-weight: 800; }
+}
