@@ -541,6 +541,39 @@ describe("AirdataDevBookProvider (#162)", () => {
       bookingCode: "DRAFT-TEST1", timeHold: "2028-02-29T00:00:00.000Z",
     })?.holdUntil).toBe("2028-02-29T00:00:00.000Z");
   });
+
+  it("body-level status/paymentStatus/PNR never hidden by wrapper (#171)", () => {
+    // PAID + PNR at body level behind a data wrapper: dropping them
+    // would re-invite QR payment and miss the held state.
+    const paid = parseBookingResponse({
+      status: "HELD", paymentStatus: "PAID", pnr: "ABC123",
+      data: { booking: { bookingCode: "DRAFT-TEST1" } },
+    });
+    expect(paid?.status).toBe("HELD");
+    expect(paid?.paymentStatus).toBe("PAID");
+    expect(paid?.pnr).toBe("ABC123");
+    // CANCELLED at body level behind a booking wrapper, PNR via
+    // supplierPNRs; blank body candidates stay no-data.
+    const cancelled = parseBookingResponse({
+      status: "CANCELLED", supplierPNRs: [" ", "XYZ789"],
+      booking: { bookingCode: "DRAFT-TEST1", status: " ", paymentStatus: "" },
+      paymentStatus: "PENDING_PAYMENT",
+    });
+    expect(cancelled?.status).toBe("CANCELLED");
+    expect(cancelled?.paymentStatus).toBe("PENDING_PAYMENT");
+    expect(cancelled?.pnr).toBe("XYZ789");
+    // Booking/root still win over body when they carry real values.
+    const inner = parseBookingResponse({
+      status: "CANCELLED", paymentStatus: "PAID", pnr: "OUTER1",
+      data: {
+        status: "HELD", paymentStatus: "PENDING_PAYMENT",
+        booking: { bookingCode: "DRAFT-TEST1", pnr: "INNER1" },
+      },
+    });
+    expect(inner?.status).toBe("HELD");
+    expect(inner?.paymentStatus).toBe("PENDING_PAYMENT");
+    expect(inner?.pnr).toBe("INNER1");
+  });
 });
 
 /** Minimal DB stand-in for the airdata dispatch/retrieve paths. */

@@ -304,11 +304,18 @@ export function parseBookingResponse(body: unknown): ParsedBooking | null {
   // to the next source instead of reporting held (and storing
   // blanks) on a padded/empty locator, or missing a real root PNR
   // behind blank booking candidates.
+  // #171: body is the last fallback for bookingCode/orderId/
+  // timeHold; status/paymentStatus/PNR must consult it too — a
+  // PAID/CANCELLED/PNR sitting at body level behind a data/booking
+  // wrapper was dropped, inviting a second QR payment or missing
+  // the held state.
   const pnrCandidates: unknown[] = [
     booking.pnr, booking.recordLocatorBookingCode,
     ...(Array.isArray(booking.supplierPNRs) ? booking.supplierPNRs : []),
     root.pnr, root.recordLocatorBookingCode,
     ...(Array.isArray(root.supplierPNRs) ? root.supplierPNRs : []),
+    body.pnr, body.recordLocatorBookingCode,
+    ...(Array.isArray(body.supplierPNRs) ? body.supplierPNRs : []),
   ];
   const pnr = pnrCandidates
     .map((c) => str(c).trim())
@@ -377,8 +384,9 @@ export function parseBookingResponse(body: unknown): ParsedBooking | null {
   }
   return {
     bookingCode,
-    status: firstNonBlank(booking.status, root.status),
-    paymentStatus: firstNonBlank(booking.paymentStatus, root.paymentStatus),
+    status: firstNonBlank(booking.status, root.status, body.status),
+    paymentStatus: firstNonBlank(
+      booking.paymentStatus, root.paymentStatus, body.paymentStatus),
     paymentInstructions: parsePaymentInstructions(body),
     orderId,
     pnr,
