@@ -563,3 +563,25 @@ input[type="date"]::-webkit-datetime-edit { text-align: left; }
     stroke-linecap: round; stroke-linejoin: round;
   }
 }
+
+/* #170 slice 3: skeleton khi tìm chuyến (search thật ~10s). Thẻ giả
+   lập kết quả, pulse nhẹ; reduced-motion tắt animation. */
+.search-skeleton { margin-top: var(--space-4); }
+.search-skeleton p { margin: 0 0 var(--space-3); font-weight: 600; }
+.skeleton-card {
+  border: 1px solid var(--border); border-radius: var(--radius-lg);
+  padding: var(--space-4); margin-bottom: var(--space-3);
+  display: flex; flex-direction: column; gap: 10px; background: var(--surface);
+}
+.skeleton-bar {
+  display: block; height: 16px; border-radius: var(--radius-pill);
+  background: var(--border); max-width: 100%;
+  animation: skeleton-pulse 1.2s ease-in-out infinite;
+}
+.skeleton-bar.w40 { width: 40%; }
+.skeleton-bar.w60 { width: 60%; }
+.skeleton-bar.w80 { width: 80%; height: 24px; }
+@keyframes skeleton-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .45; } }
+@media (prefers-reduced-motion: reduce) {
+  .skeleton-bar { animation: none; }
+}

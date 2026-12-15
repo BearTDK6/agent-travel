@@ -675,7 +675,7 @@ function SearchScreen(p: {
   const enabled = p.config.passengerTypesEnabled;
   const total = totalPassengers(p.counts);
   return (
-    <section className="card hero">
+    <section className="card hero" aria-busy={p.searching}>
       <h1>Tìm vé máy bay nội địa</h1>
       <p className="muted">{p.tripType === "RT" ? "Khứ hồi" : "Một chiều"} · giá hiển thị là tổng cho cả nhóm khách · giữ chỗ trước, thanh toán sau{p.demoMode ? " (demo)" : ""}.</p>
       {/* OTA-RT-01: trip type as a real radio group (keyboard/screen
@@ -775,6 +775,24 @@ function SearchScreen(p: {
       <button type="button" className="btn primary big" disabled={p.searching} onClick={p.onSearch}>
         {p.searching ? "Đang tìm chuyến…" : `Tìm chuyến ${p.origin.code} → ${p.destination.code}`}
       </button>
+      {/* #170 slice 3: search thật có thể chờ ~10s — skeleton thẻ
+          chuyến bay + trạng thái rõ thay màn hình đứng yên. Skeleton
+          chỉ trang trí (aria-hidden), screen reader nghe role=status. */}
+      {p.searching && (
+        <div className="search-skeleton" role="status"
+          aria-label={`Đang tìm chuyến ${p.origin.code} đến ${p.destination.code}, vui lòng chờ`}>
+          <p className="muted">{`Đang tìm chuyến ${p.origin.code} → ${p.destination.code}…`}</p>
+          <div aria-hidden="true">
+            {[0, 1, 2].map((i) => (
+              <div className="skeleton-card" key={i}>
+                <span className="skeleton-bar w40" />
+                <span className="skeleton-bar w80" />
+                <span className="skeleton-bar w60" />
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
     </section>
   );
 }
