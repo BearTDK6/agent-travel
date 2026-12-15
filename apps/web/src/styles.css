@@ -2804,3 +2804,26 @@ input[type="date"]::-webkit-datetime-edit { text-align: left; }
     overflow-wrap: anywhere;
   }
 }
+
+/* #170 slice 56: đoạn xác nhận tiền/hoàn trong confirmation-box
+   mobile. Timeline (slice 45) và chứng từ vé (slice 52) đã
+   app-like, nhưng nhãn + chi tiết trạng thái, số tiền máy chủ
+   ghi nhận, số tiền đã hoàn và đoạn chứng từ đã gửi qua kênh
+   liên hệ vẫn là chữ trần lẫn nhau. Nay <=767px mỗi đoạn
+   thường là hàng inset bo 14 nền --bg, chữ 15/1.6 tabular,
+   nội dung dài xuống dòng không cắt. Loại trừ .alert (slice
+   49), .muted và .visually-hidden (aria-live giữ nguyên).
+   Chỉ CSS mobile; nội dung, số tiền, aria và desktop
+   >=768px giữ nguyên. Màu theo token/SystemConfig. */
+@media (max-width: 767px) {
+  .confirmation-box > p:not(.alert):not(.muted):not(.visually-hidden) {
+    background: var(--bg); border: 1px solid var(--border);
+    border-radius: 14px; padding: 12px 14px; margin: 12px 0 0;
+    font-size: 15px; line-height: 1.6;
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere; min-width: 0;
+  }
+  .confirmation-box > p:not(.alert):not(.muted):not(.visually-hidden) strong {
+    font-weight: 800; font-variant-numeric: tabular-nums;
+  }
+}
