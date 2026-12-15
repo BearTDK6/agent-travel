@@ -75,7 +75,8 @@ import {
   maskLookupContactInput, nextShownCount, normalizeLookupOtpInput, passengerReviewRows, secondsUntil,
   validateLookupRequest,
   CHECKOUT_HOLD_NOTICE, HELD_NOT_PAID_NOT_TICKETED_NOTICE,
-  PROVIDER_PAID_NOT_TICKETED_NOTICE, isProviderPaid, serviceFeeNote,
+  PROVIDER_PAID_CANCEL_REFUND_NOTICE, PROVIDER_PAID_NOT_TICKETED_NOTICE,
+  isProviderPaid, serviceFeeNote,
   AWAITING_PAYMENT_QR_NOTICE, awaitingPaymentPanelView,
   confirmationDocumentRows, confirmationView,
   isFakeGatewayRedirect, orderPollDelayMs, orderStatusGuidance, orderTrackingView,
@@ -2571,6 +2572,12 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
             <p>{isProviderPaid(order)
               ? "Vé đang được xử lý xuất — trạng thái sẽ tự cập nhật tại đây."
               : order.nextStep ?? "Vui lòng thanh toán trước hạn giữ để xuất vé (bản demo không thu tiền thật)."}</p>
+            {isProviderPaid(order) && (
+              <p>{PROVIDER_PAID_CANCEL_REFUND_NOTICE}{" "}
+                {p.config.supportChannelLabel}
+                {p.config.supportPhone ? ` · ${p.config.supportPhone}` : ""}
+                {p.config.supportEmail ? ` · ${p.config.supportEmail}` : ""}.</p>
+            )}
           </div>
         )}
                 {tracking.category === "ticketed" && (
@@ -2910,6 +2917,12 @@ function LookupScreen(p: { config: SystemConfig; onNewBooking: () => void }) {
             <p><strong>{isProviderPaid(order)
               ? PROVIDER_PAID_NOT_TICKETED_NOTICE
               : HELD_NOT_PAID_NOT_TICKETED_NOTICE}</strong></p>
+          )}
+          {order.status === "HELD" && isProviderPaid(order) && (
+            <p>{PROVIDER_PAID_CANCEL_REFUND_NOTICE}{" "}
+              {p.config.supportChannelLabel}
+              {p.config.supportPhone ? ` · ${p.config.supportPhone}` : ""}
+              {p.config.supportEmail ? ` · ${p.config.supportEmail}` : ""}.</p>
           )}
         </div>
         {(order.paymentBlocked || order.scheduleChanged || order.priceMismatch) && (

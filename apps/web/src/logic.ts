@@ -651,6 +651,19 @@ export function isProviderPaid(order: {
 export const PROVIDER_PAID_NOT_TICKETED_NOTICE =
   "Đã ghi nhận thanh toán — vui lòng không thanh toán lại và không " +
   "đặt lại. Vé chưa được xuất; chứng từ sẽ gửi qua kênh liên hệ đã đăng ký.";
+/** #171: cancel/refund for provider-paid (Airdata QR) orders is a
+ *  manual agency flow — the partner has no cancel/refund API and the
+ *  money sits with the agency/airline, not the OTA gateway. The page
+ *  must say so plainly instead of implying an in-page automatic
+ *  refund, and must never promise a refund amount or timeline: both
+ *  depend on the fare conditions and the agency's handling. The
+ *  support channel itself comes from SystemConfig at render time. */
+export const PROVIDER_PAID_CANCEL_REFUND_NOTICE =
+  "Nếu cần hủy hoặc hoàn tiền: khoản đã trả đang do hãng/agency giữ, " +
+  "việc hủy/hoàn được xử lý thủ công qua agency theo điều kiện gói cước " +
+  "của hãng — không hủy/hoàn tự động trên trang này. Vui lòng liên hệ " +
+  "hỗ trợ kèm mã đơn để được hướng dẫn; số tiền và thời gian hoàn (nếu " +
+  "được hoàn) do hãng/agency xác nhận theo từng trường hợp.";
 
 /** #171: AWAITING_PAYMENT QR panel facts. The QR image/payload source
  *  from the provider is not verified yet, so the panel shows only what
