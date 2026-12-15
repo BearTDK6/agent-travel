@@ -585,3 +585,30 @@ input[type="date"]::-webkit-datetime-edit { text-align: left; }
 @media (prefers-reduced-motion: reduce) {
   .skeleton-bar { animation: none; }
 }
+
+/* #170 slice 4: thanh tổng tiền + CTA sticky ở checkout mobile.
+   Chỉ hiện <=640px (bottom nav vốn ẩn ở checkout nên không chồng);
+   checkout chừa padding đáy để nội dung không bị thanh che. */
+.checkout-sticky { display: none; }
+@media (max-width: 640px) {
+  .checkout-grid { padding-bottom: calc(96px + env(safe-area-inset-bottom)); }
+  .checkout-sticky {
+    position: fixed; left: 0; right: 0; bottom: 0; z-index: 15;
+    display: flex; align-items: center; gap: var(--space-3);
+    background: var(--surface); border-top: 1px solid var(--border);
+    padding: 10px max(16px, env(safe-area-inset-left)) calc(10px + env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-right));
+    box-shadow: 0 -4px 16px rgb(26 36 33 / 8%);
+  }
+  .checkout-sticky-total { display: flex; flex-direction: column; min-width: 0; }
+  .checkout-sticky-total small { color: var(--muted); font-size: 12px; white-space: nowrap; }
+  .checkout-sticky-total strong {
+    font-size: var(--text-xl); color: var(--accent-text);
+    font-variant-numeric: tabular-nums; white-space: nowrap;
+  }
+  .checkout-sticky .btn {
+    flex: 1 1 auto; min-height: 52px; min-width: 0;
+    touch-action: manipulation; -webkit-tap-highlight-color: transparent;
+    transition: transform .12s ease;
+  }
+  .checkout-sticky .btn:active { transform: scale(.98); }
+}

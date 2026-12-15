@@ -1469,10 +1469,33 @@ function CheckoutScreen(p: {
         )}
       </aside>
   );
+  // #170 slice 4: thanh tổng tiền + CTA sticky đáy màn hình ở mobile
+  // (CSS chỉ hiện <=640px). Dùng lại đúng handler/disabled của CTA
+  // trong thẻ tóm tắt — không đường tắt bỏ qua tick đồng ý/khóa bán.
+  const stickyBar = (
+    <div className="checkout-sticky">
+      <div className="checkout-sticky-total">
+        <small>{`Tổng cho ${totalPassengers(p.counts)} khách`}</small>
+        <strong>{formatVnd(p.quote.totalPriceVnd)}</strong>
+      </div>
+      {phase === "form" ? (
+        <button type="button" className="btn primary" disabled={submitting} onClick={goReview}>
+          Rà soát trước khi giữ chỗ
+        </button>
+      ) : (
+        <button type="button" className="btn primary"
+          disabled={submitting || !consentValid || !holdSales.enabled} onClick={hold}>
+          {submitting ? "Đang gửi yêu cầu giữ chỗ…"
+            : holdSales.enabled ? "Giữ chỗ ngay" : "Chưa mở bán giữ chỗ"}
+        </button>
+      )}
+    </div>
+  );
   if (phase === "review") {
     const rows = passengerReviewRows(passengers, p.pkg);
     const remainSec = Math.max(0, Math.floor((new Date(p.quote.expiresAt).getTime() - nowMs) / 1000));
     return (
+      <>
       <section className="checkout-grid">
         <div className="card">
           <h2>Rà soát cuối trước khi giữ chỗ</h2>
@@ -1541,9 +1564,12 @@ function CheckoutScreen(p: {
         </div>
         {summaryCard}
       </section>
+      {stickyBar}
+      </>
     );
   }
   return (
+    <>
     <section className="checkout-grid">
       <div>
         <div className="card">
@@ -1649,6 +1675,8 @@ function CheckoutScreen(p: {
       </div>
       {summaryCard}
     </section>
+    {stickyBar}
+    </>
   );
 }
 
