@@ -1411,7 +1411,7 @@ function ResultsScreen(p: {
               <div className="package" key={pkg.packageId}>
                 <div className="package-info">
                   <strong>{pkg.name}</strong> <span className="code">Hạng {pkg.bookingClass}</span>
-                  <ul>
+                  <ul className="package-conditions">
                     <li>Xách tay {pkg.cabinBaggageKg}kg · Ký gửi {pkg.baggageKg > 0 ? `${pkg.baggageKg}kg` : "không gồm"}</li>
                     <li>{pkg.conditions.refundable ? "Hoàn vé được" : "Không hoàn vé"} · {pkg.conditions.changeable ? "Đổi lịch được" : "Không đổi lịch"}</li>
                     {pkg.conditions.description && <li className="muted">{pkg.conditions.description}</li>}

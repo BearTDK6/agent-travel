@@ -2726,3 +2726,26 @@ input[type="date"]::-webkit-datetime-edit { text-align: left; }
     letter-spacing: 1px; overflow-wrap: anywhere;
   }
 }
+
+/* #170 slice 53: điều kiện gói cước mobile. Trước đây là ul trần
+   bullet chữ nhỏ trong thẻ gói (slice 15 mới polish thẻ/giá/CTA/
+   bảng so sánh), trong khi các danh sách khác đã là thẻ inset
+   (slice 50-52); nay <=767px mỗi điều kiện hành lý/hoàn/đổi là
+   hàng inset bo 14, chữ 15/1.6 tabular cho số kg, mô tả dài
+   xuống dòng không cắt. Chỉ CSS mobile + class
+   package-conditions; nội dung, thứ tự, breakdown giá và desktop
+   >=768px giữ nguyên. */
+@media (max-width: 767px) {
+  .package .package-conditions {
+    list-style: none; margin: 12px 0 0; padding: 0;
+    display: grid; gap: 8px;
+  }
+  .package .package-conditions li {
+    background: var(--bg); border: 1px solid var(--border);
+    border-left: 5px solid var(--primary);
+    border-radius: 14px; padding: 10px 14px; margin-bottom: 0;
+    font-size: 15px; line-height: 1.6;
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere; min-width: 0;
+  }
+}
