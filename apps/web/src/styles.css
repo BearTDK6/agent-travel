@@ -1191,3 +1191,42 @@ input[type="date"]::-webkit-datetime-edit { text-align: left; }
   .hero .trip-type .scenario, .hero .swap { transition: none; }
   .hero .trip-type .scenario:active, .hero .swap:active { transform: none; }
 }
+
+/* #170 slice 17: khung chung mobile (footer, banner demo, alert,
+   thẻ trạng thái/lỗi). Các phần này chưa qua slice nào: link footer
+   và nút trong alert nhỏ hơn vùng chạm 44px trên điện thoại.
+   Chỉ CSS mobile; desktop và nghiệp vụ giữ nguyên. */
+@media (max-width: 767px) {
+  .demo-banner {
+    padding: 10px max(16px, env(safe-area-inset-left)) 10px max(16px, env(safe-area-inset-right));
+    font-size: 14px; line-height: 1.5;
+  }
+  .alert {
+    border-radius: 14px; padding: 14px 16px;
+    font-size: 15px; line-height: 1.55;
+  }
+  .alert .btn {
+    display: flex; width: 100%; min-height: 48px;
+    align-items: center; justify-content: center;
+    margin-top: 10px; font-size: 15px;
+  }
+  /* Thẻ trạng thái/lỗi toàn màn (session, not-found, đang tải):
+     nút hành động chính dễ chạm, không dính mép thẻ. */
+  main .card[role="alert"] .btn, main .card[role="status"] .btn {
+    display: flex; width: 100%; min-height: 52px;
+    align-items: center; justify-content: center; font-size: 16px;
+  }
+  main .card[role="alert"], main .card[role="status"] {
+    border-radius: 16px; padding: 18px 16px; line-height: 1.55;
+  }
+  .footer {
+    font-size: 14px; line-height: 1.6;
+    padding-top: 16px;
+    padding-bottom: calc(24px + env(safe-area-inset-bottom));
+  }
+  .footer a {
+    display: inline-flex; align-items: center;
+    min-height: 44px; padding: 6px 8px;
+    touch-action: manipulation;
+  }
+}
