@@ -2373,7 +2373,7 @@ function OrderLegsPanel(p: {
                 {" · "}{formatDateTimeVi(r.flight.departureAt)} – {formatTime(r.flight.arrivalAt)}</>
             )}
             {r.status && <> · trạng thái: {r.status}</>}
-            {r.pnr && <> · PNR: <strong className="hold-code">{r.pnr}</strong></>}
+            {r.pnr?.trim() && <> · PNR: <strong className="hold-code">{r.pnr.trim()}</strong></>}
             {r.holdCode && <> · mã giữ chỗ: <strong className="hold-code">{r.holdCode}</strong></>}
             {r.totalPriceVnd !== null && <> · tiền vé chiều này: {formatVnd(r.totalPriceVnd)}</>}
             {r.holdUntil && <> · hạn giữ: {formatDateTimeVi(r.holdUntil)}</>}
@@ -2410,7 +2410,7 @@ function RetrieveComparisonPanel(p: { order: Order }) {
         {view.legs.map((leg) => (
           <li key={leg.direction}>
             <strong>{leg.label}</strong> · trạng thái: {leg.status}
-            {leg.pnr && <> · PNR: <strong className="hold-code">{leg.pnr}</strong></>}
+            {leg.pnr?.trim() && <> · PNR: <strong className="hold-code">{leg.pnr.trim()}</strong></>}
             {leg.holdCode && <> · mã giữ chỗ: <strong className="hold-code">{leg.holdCode}</strong></>}
             {leg.totalPriceVnd !== null && <> · tiền vé chiều này: {formatVnd(leg.totalPriceVnd)}</>}
             {leg.departureAt && <> · khởi hành {formatDateTimeVi(leg.departureAt)}</>}
@@ -2577,8 +2577,8 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
               ? "✓ Đã ghi nhận thanh toán — đang chờ xuất vé"
               : "✓ Đã giữ chỗ thành công"}</h2>
             <p>Mã giữ chỗ: <strong className="hold-code">{order.holdCode ?? "—"}</strong></p>
-            {order.pnr && (
-              <p>Mã đặt chỗ (PNR): <strong className="hold-code">{order.pnr}</strong></p>
+            {order.pnr?.trim() && (
+              <p>Mã đặt chỗ (PNR): <strong className="hold-code">{order.pnr.trim()}</strong></p>
             )}
             {isProviderPaid(order) ? (
               <p>Thanh toán qua QR đã được hãng ghi nhận
@@ -2618,8 +2618,8 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
                 {tracking.category === "ticketed" && (
           <div className="status-banner success">
             <h2>✓ Đã có vé</h2>
-            {order.pnr && (
-              <p>Mã đặt chỗ (PNR): <strong className="hold-code">{order.pnr}</strong></p>
+            {order.pnr?.trim() && (
+              <p>Mã đặt chỗ (PNR): <strong className="hold-code">{order.pnr.trim()}</strong></p>
             )}
             <p>Chứng từ từng chặng/khách ở mục xác nhận bên dưới; bản hành trình
               được gửi qua kênh liên hệ đã đăng ký (không có liên kết công khai).</p>
@@ -2643,7 +2643,7 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
               hệ thống đang đối soát
               {polling ? "…" : ", bạn có thể bấm “Tải lại trạng thái” để kiểm tra lại."}</p>
             {order.holdCode && <p>Mã giữ chỗ: <strong className="hold-code">{order.holdCode}</strong></p>}
-            {order.pnr && <p>Mã đặt chỗ (PNR): <strong className="hold-code">{order.pnr}</strong></p>}
+            {order.pnr?.trim() && <p>Mã đặt chỗ (PNR): <strong className="hold-code">{order.pnr.trim()}</strong></p>}
             <p>Nếu cần hỗ trợ, liên hệ {p.config.supportChannelLabel}
               {p.config.supportPhone ? ` · ${p.config.supportPhone}` : ""}
               {p.config.supportEmail ? ` · ${p.config.supportEmail}` : ""} và cung cấp mã đơn bên dưới.</p>
@@ -3094,7 +3094,7 @@ function LookupScreen(p: { config: SystemConfig; onNewBooking: () => void }) {
         <dl className="order-facts">
           <div><dt>Mã đơn</dt><dd>{order.orderCode}</dd></div>
           <div><dt>Trạng thái</dt><dd>{order.status}</dd></div>
-          {order.pnr && <div><dt>Mã đặt chỗ (PNR)</dt><dd>{order.pnr}</dd></div>}
+          {order.pnr?.trim() && <div><dt>Mã đặt chỗ (PNR)</dt><dd>{order.pnr.trim()}</dd></div>}
           <div><dt>Tổng tiền</dt><dd>{formatVnd(order.totalPriceVnd)}</dd></div>
           {serviceFeeNote(p.config.serviceFeeDisplay, order.serviceFeeVnd) && (
             <div><dt>{p.config.serviceFeeDisplay === "separate"

@@ -276,10 +276,16 @@ export function parseBookingResponse(body: unknown): ParsedBooking | null {
     str(booking.bookingCode) || str(root.bookingCode) || str(body.bookingCode);
   if (!bookingCode) return null;
   const supplierPnrs = booking.supplierPNRs ?? root.supplierPNRs;
-  const pnr =
-    str(booking.pnr) || str(booking.recordLocatorBookingCode) ||
-    (Array.isArray(supplierPnrs) ? str(supplierPnrs[0]) : "") ||
-    null;
+  // #171 QA #280: a whitespace-only PNR candidate is no PNR — trim
+  // every candidate and fall through to the next source instead of
+  // reporting held (and storing blanks) on a padded/empty locator.
+  const pnrCandidates: unknown[] = [
+    booking.pnr, booking.recordLocatorBookingCode,
+    ...(Array.isArray(supplierPnrs) ? supplierPnrs : []),
+  ];
+  const pnr = pnrCandidates
+    .map((c) => str(c).trim())
+    .find((c) => c.length > 0) ?? null;
   const timeHold = str(booking.timeHold) || str(root.timeHold);
   const holdUntil = timeHold && !Number.isNaN(new Date(timeHold).getTime())
     ? new Date(timeHold).toISOString()

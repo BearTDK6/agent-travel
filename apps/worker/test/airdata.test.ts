@@ -254,6 +254,39 @@ describe("AirdataDevBookProvider (#162)", () => {
     }
   });
 
+  it("whitespace-only PNR is no PNR (#171 QA #280): awaiting, fallthrough, trim", async () => {
+    // Parse level: blank candidates never block the next source,
+    // padded real locators are stored trimmed.
+    expect(parseBookingResponse({
+      bookingCode: "BK-TEST1", pnr: "   ",
+      recordLocatorBookingCode: "  ", supplierPNRs: [" ", "\t"],
+    })?.pnr).toBeNull();
+    expect(parseBookingResponse({
+      bookingCode: "BK-TEST1", pnr: "   ",
+      supplierPNRs: [" ", " TESTPNR "],
+    })?.pnr).toBe("TESTPNR");
+    expect(parseBookingResponse({
+      bookingCode: "BK-TEST1", pnr: " TESTPNR ",
+    })?.pnr).toBe("TESTPNR");
+    // Retrieve level: blank PNR + PAID stays awaiting-payment,
+    // never a confirmed hold.
+    const blank = {
+      ...DRAFT_RESPONSE,
+      status: "HELD", paymentStatus: "PAID",
+      pnr: "   ", supplierPNRs: ["  "],
+    };
+    const provider = new AirdataDevBookProvider(CONFIG, (async () => ({
+      ok: true, status: 200, json: async () => blank,
+    })) as unknown as typeof fetch);
+    const result = await provider.retrieve("DRAFT-TEST1", {
+      orderTotalVnd: INPUT.orderTotalVnd,
+      serviceFeeVnd: INPUT.serviceFeeVnd,
+    });
+    expect(result).toMatchObject({
+      found: true, kind: "awaiting-payment", pnr: null,
+    });
+  });
+
   it("book QR order -> awaiting-payment with payment instructions (#171)", async () => {
     const calls: any[] = [];
     const provider = new AirdataDevBookProvider(CONFIG, (async (url: string, init: any) => {
