@@ -226,6 +226,7 @@ export interface SupportAgencyRefundResponse {
   agencyRefund: {
     noteId: string; orderId: string; outcome: AgencyRefundOutcome;
     amountVnd: number; agencyHeldVnd: number;
+    recordedRefundedVnd: number; remainingVnd: number;
     recordedBy: string; createdAt: string;
   };
   recordedOnly: true;
@@ -246,6 +247,15 @@ export interface SupportOperations {
     /** #171: agency/provider-collected amount (manual agency refund,
      *  no gateway record-refund); absent/0 for gateway orders. */
     providerPaidAmountVnd?: number;
+    /** #171 detail view only: recorded manual agency refund summary
+     *  (no evidenceRef); absent on list rows / gateway orders. */
+    agencyRefund?: {
+      recordedRefundedVnd: number;
+      remainingVnd: number;
+      latestOutcome: AgencyRefundOutcome | null;
+      latestAmountVnd: number | null;
+      latestAt: string | null;
+    };
     refundedTotalVnd: number;
     refundableVnd: number;
     resultAt: string | null;

@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   AGENCY_REFUND_OUTCOMES, EMPTY_AGENCY_REFUND_FORM,
-  allowedSupportActions, validateAgencyRefund,
+  allowedSupportActions, supportAgencyRefundSummary, validateAgencyRefund,
 } from "../src/logic.js";
 
 /**
@@ -37,6 +37,33 @@ describe("#171 agency refund form logic", () => {
     expect(validateAgencyRefund(
       { outcome: "APPROVED", amountVnd: "1000", evidenceRef: "a b@c" },
       held)).toContain("Mã bằng chứng");
+  });
+
+  it("REFUNDED validates against the remaining recorded sum", () => {
+    const held = 1_940_362;
+    expect(validateAgencyRefund(
+      { outcome: "REFUNDED", amountVnd: "40362", evidenceRef: "AG-13" },
+      held, 1_900_000)).toBeNull();
+    expect(validateAgencyRefund(
+      { outcome: "REFUNDED", amountVnd: "40363", evidenceRef: "AG-11" },
+      held, 1_900_000)).toContain("Tổng số tiền đã ghi nhận hoàn");
+    // REQUESTED/APPROVED do not consume the refunded total.
+    expect(validateAgencyRefund(
+      { outcome: "APPROVED", amountVnd: "1940362", evidenceRef: "AG-12" },
+      held, 1_900_000)).toBeNull();
+    expect(supportAgencyRefundSummary({
+      agencyRefund: {
+        recordedRefundedVnd: 1_900_000, remainingVnd: 40_362,
+        latestOutcome: "REFUNDED", latestAmountVnd: 1_900_000,
+        latestAt: "2026-12-16T00:00:00.000Z",
+      },
+    })).toEqual({
+      recordedRefundedVnd: 1_900_000, remainingVnd: 40_362,
+      latestOutcome: "REFUNDED",
+    });
+    expect(supportAgencyRefundSummary(undefined)).toEqual({
+      recordedRefundedVnd: 0, remainingVnd: null, latestOutcome: null,
+    });
   });
 
   it("console renders the form only from the server action, no CSS change", () => {

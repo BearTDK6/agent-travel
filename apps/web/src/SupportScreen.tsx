@@ -9,7 +9,8 @@ import {
   SupportIdempotencyKeeper, allowedSupportActions, buildSupportQuery,
   parseSupportRefundAmount, sortSupportCasesByDeadline, supportDeadline,
   supportDeadlineState, supportDiscrepancyReasonLabel, supportErrorMessage,
-  supportLastCheckedAt, supportPaymentStateLabel, supportProviderPaidAmountVnd,
+  supportAgencyRefundSummary, supportLastCheckedAt, supportPaymentStateLabel,
+  supportProviderPaidAmountVnd,
   supportRefundFingerprint,
   supportStatusLabel, supportTicketingFingerprint, supportTicketingStateLabel,
   supportTimeline, validateAgencyRefund, validateSupportFilters,
@@ -164,7 +165,9 @@ export default function SupportScreen(p: { onExit: () => void }) {
     if (kind === "agency-refund") {
       const invalid = validateAgencyRefund(
         agencyRefundForm,
-        supportProviderPaidAmountVnd(detail.operations.payment));
+        supportProviderPaidAmountVnd(detail.operations.payment),
+        supportAgencyRefundSummary(detail.operations.payment)
+          .recordedRefundedVnd);
       if (invalid) { setError(invalid); return; }
     }
     if (kind === "issue" && !detail.operations.ticketing.paymentTransactionId) {
@@ -631,7 +634,16 @@ export default function SupportScreen(p: { onExit: () => void }) {
                     <strong> không chuyển tiền</strong> và không hứa khách hoàn
                     tự động. Agency đang giữ:{" "}
                     {formatVnd(supportProviderPaidAmountVnd(
-                      detail.operations.payment))}.</p>
+                      detail.operations.payment))}.
+                    {supportAgencyRefundSummary(detail.operations.payment)
+                      .recordedRefundedVnd > 0 && (
+                      <> Đã ghi nhận agency hoàn:{" "}
+                        {formatVnd(supportAgencyRefundSummary(
+                          detail.operations.payment).recordedRefundedVnd)}
+                        {" "}— còn lại tối đa ghi nhận REFUNDED:{" "}
+                        {formatVnd(supportAgencyRefundSummary(
+                          detail.operations.payment).remainingVnd ?? 0)}.</>
+                    )}</p>
                   <div className="field">
                     <label htmlFor="support-agency-refund-outcome">
                       Kết quả agency báo</label>

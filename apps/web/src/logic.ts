@@ -1089,6 +1089,30 @@ export function supportProviderPaidAmountVnd(
   return typeof value === "number" && Number.isFinite(value) && value > 0
     ? value : 0;
 }
+/** #171: recorded manual agency refund summary from the detail view;
+ *  tolerant of older payloads without the field. */
+export function supportAgencyRefundSummary(
+  payment: {
+    agencyRefund?: {
+      recordedRefundedVnd: number; remainingVnd: number;
+      latestOutcome: string | null;
+    };
+  } | undefined,
+): { recordedRefundedVnd: number; remainingVnd: number | null;
+     latestOutcome: string | null } {
+  const summary = payment?.agencyRefund;
+  const recorded = summary?.recordedRefundedVnd;
+  const remaining = summary?.remainingVnd;
+  return {
+    recordedRefundedVnd:
+      typeof recorded === "number" && Number.isFinite(recorded) && recorded > 0
+        ? recorded : 0,
+    remainingVnd:
+      typeof remaining === "number" && Number.isFinite(remaining) && remaining >= 0
+        ? remaining : null,
+    latestOutcome: summary?.latestOutcome ?? null,
+  };
+}
 export const SUPPORT_PROVIDER_PAID_NOTICE =
   "Tiền do agency/provider giữ (khách đã trả qua QR phía hãng), không nằm ở cổng thanh toán của OTA. " +
   "Không có API hủy/hoàn: cần hủy/hoàn thì xử lý thủ công qua agency, không ghi hoàn gateway " +
@@ -1183,6 +1207,7 @@ export const EMPTY_AGENCY_REFUND_FORM: AgencyRefundForm = {
 };
 export function validateAgencyRefund(
   form: AgencyRefundForm, agencyHeldVnd: number,
+  recordedRefundedVnd = 0,
 ): string | null {
   if (!AGENCY_REFUND_OUTCOMES.some((o) => o.id === form.outcome))
     return "Vui lòng chọn kết quả xử lý của agency.";
@@ -1191,6 +1216,12 @@ export function validateAgencyRefund(
     return "Số tiền ghi nhận phải là số nguyên dương (chỉ nhập chữ số, ví dụ 500000).";
   if (amount > agencyHeldVnd)
     return "Số tiền ghi nhận vượt quá số tiền agency/provider đang giữ của đơn này.";
+  // REFUNDED records accumulate server-side; mirror that cap here so
+  // staff see the remaining sum instead of a late API rejection.
+  if (form.outcome === "REFUNDED" &&
+      recordedRefundedVnd + amount > agencyHeldVnd)
+    return "Tổng số tiền đã ghi nhận hoàn (REFUNDED) vượt quá số tiền " +
+      "agency/provider đang giữ của đơn này.";
   if (!/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/.test(form.evidenceRef.trim()))
     return "Mã bằng chứng phải dài 1..128 ký tự an toàn (chữ, số, . _ : / -), không chứa thông tin cá nhân của khách.";
   return null;

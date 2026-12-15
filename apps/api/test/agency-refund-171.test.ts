@@ -198,6 +198,52 @@ describe("#171 manual agency refund recording", () => {
       .toBe("AGENCY_REFUND_NOT_APPLICABLE");
   });
 
+  it("REFUNDED accumulates against the held sum, duplicate evidence 409", async () => {
+    const { orderId } = await providerPaidOrder();
+    await support(
+      "POST", `/api/v1/support/orders/${orderId}/claim`, AGENT1_TOKEN, {});
+    const post = (body: unknown) => support(
+      "POST", `/api/v1/support/orders/${orderId}/agency-refunds`,
+      AGENT1_TOKEN, body);
+    const first = await post({
+      outcome: "REFUNDED", amountVnd: 1_900_000, evidenceRef: "AG-10",
+    });
+    expect(first.status).toBe(201);
+    expect(first.body.agencyRefund).toMatchObject({
+      recordedRefundedVnd: 1_900_000, remainingVnd: 40_362,
+    });
+    // Same evidence again: duplicate, never double-counted.
+    const dup = await post({
+      outcome: "REFUNDED", amountVnd: 1_900_000, evidenceRef: "AG-10",
+    });
+    expect(dup.status).toBe(409);
+    expect(dup.body.error?.code ?? dup.body.code)
+      .toBe("AGENCY_REFUND_DUPLICATE");
+    // Cumulative REFUNDED may not exceed the agency-held sum.
+    expect((await post({
+      outcome: "REFUNDED", amountVnd: 40_363, evidenceRef: "AG-11",
+    })).status).toBe(400);
+    // Non-REFUNDED outcomes do not consume the refunded total.
+    expect((await post({
+      outcome: "APPROVED", amountVnd: 1_940_362, evidenceRef: "AG-12",
+    })).status).toBe(201);
+    const last = await post({
+      outcome: "REFUNDED", amountVnd: 40_362, evidenceRef: "AG-13",
+    });
+    expect(last.status).toBe(201);
+    expect(last.body.agencyRefund.remainingVnd).toBe(0);
+    const detail = await support(
+      "GET", `/api/v1/support/orders/${orderId}`, AGENT1_TOKEN);
+    expect(detail.body.operations.payment.agencyRefund).toMatchObject({
+      recordedRefundedVnd: 1_940_362, remainingVnd: 0,
+      latestOutcome: "REFUNDED", latestAmountVnd: 40_362,
+    });
+    expect(JSON.stringify(detail.body.operations.payment.agencyRefund))
+      .not.toContain("AG-13");
+    // Fully recorded: the action disappears from the detail view.
+    expect(detail.body.actions).not.toContain("record-agency-refund");
+  });
+
   it("only the assignee or a lead may record", async () => {
     const { orderId } = await providerPaidOrder();
     await support(

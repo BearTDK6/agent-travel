@@ -660,11 +660,57 @@ const SUPPORT_NOTE_MAX_CHARS = 2000;
  * store). Gateway references, redirect URLs, raw refund evidence and
  * full PNR/document numbers never enter this view.
  */
+/** #171: one recorded manual agency refund, parsed from the exact
+ *  structured note the agency-refunds endpoint writes. Staff could
+ *  type the same shape by hand, but that is the same trust level as
+ *  recording a false outcome through the endpoint itself. */
+interface AgencyRefundRecord {
+  outcome: AgencyRefundOutcome;
+  amountVnd: number;
+  evidenceRef: string;
+  createdAt: string;
+}
+const AGENCY_REFUND_NOTE_RE =
+  /^\[agency-refund\] outcome=(REQUESTED|APPROVED|REFUNDED|REJECTED) amountVnd=([0-9]+) evidenceRef=([A-Za-z0-9][A-Za-z0-9._:/-]{0,127})$/;
+function agencyRefundRecords(
+  notes: { body: string; createdAt: string }[],
+): AgencyRefundRecord[] {
+  const records: AgencyRefundRecord[] = [];
+  for (const note of notes) {
+    const m = AGENCY_REFUND_NOTE_RE.exec(note.body.trim());
+    if (!m) continue;
+    const amountVnd = Number(m[2]);
+    if (!Number.isSafeInteger(amountVnd) || amountVnd <= 0) continue;
+    records.push({
+      outcome: m[1] as AgencyRefundOutcome, amountVnd,
+      evidenceRef: m[3], createdAt: note.createdAt,
+    });
+  }
+  return records;
+}
+function agencyRefundSummary(
+  notes: { body: string; createdAt: string }[], agencyHeldVnd: number,
+) {
+  const records = agencyRefundRecords(notes);
+  const recordedRefundedVnd = records
+    .filter((r) => r.outcome === "REFUNDED")
+    .reduce((sum, r) => sum + r.amountVnd, 0);
+  const latest = records.at(-1);
+  return {
+    recordedRefundedVnd,
+    remainingVnd: Math.max(0, agencyHeldVnd - recordedRefundedVnd),
+    latestOutcome: latest?.outcome ?? null,
+    latestAmountVnd: latest?.amountVnd ?? null,
+    latestAt: latest?.createdAt ?? null,
+  };
+}
+
 function supportOrderView(
   o: OrderRecord,
   assignee: string | null,
   derived: DerivedSupportOperations,
   modes: { paymentGatewayEnabled: boolean; ticketingEnabled: boolean },
+  notes?: { body: string; createdAt: string }[],
 ) {
   const actions: SupportAction[] = ["claim", "note", "sync", "release"];
   const operations: SupportOperations = {
@@ -685,8 +731,18 @@ function supportOrderView(
   };
   // #171: agency-held money has no gateway refund; staff record the
   // manual agency outcome instead (evidence only, no money moves).
+  // Detail view (notes present) also carries the recorded summary
+  // and drops the action once REFUNDED records cover the held sum.
   if (derived.providerPaidAmountVnd > 0) {
-    actions.push("record-agency-refund");
+    if (notes) {
+      operations.payment.agencyRefund = agencyRefundSummary(
+        notes, derived.providerPaidAmountVnd);
+      if (operations.payment.agencyRefund.remainingVnd > 0) {
+        actions.push("record-agency-refund");
+      }
+    } else {
+      actions.push("record-agency-refund");
+    }
   }
   if (modes.paymentGatewayEnabled && derived.refundTransactionId) {
     actions.push("record-refund");
@@ -1976,7 +2032,7 @@ export function createApp(
     res.json({
       ...supportOrderView(
         supportCase.order, supportCase.assignee,
-        supportCase.operations, supportModes(),
+        supportCase.operations, supportModes(), supportCase.notes,
       ),
       notes: supportCase.notes.map((n) => ({
         id: n.id, author: n.author, body: n.body, createdAt: n.createdAt,
@@ -2087,6 +2143,20 @@ export function createApp(
       return badRequest(res,
         "Số tiền ghi nhận vượt quá số tiền agency/provider đang giữ của đơn này.");
     }
+    const prior = agencyRefundRecords(supportCase.notes);
+    if (prior.some((r) => r.evidenceRef === evidenceRef)) {
+      return fail(res, 409, "AGENCY_REFUND_DUPLICATE",
+        "Mã bằng chứng này đã được ghi nhận cho đơn — không ghi trùng.");
+    }
+    const priorRefundedVnd = prior
+      .filter((r) => r.outcome === "REFUNDED")
+      .reduce((sum, r) => sum + r.amountVnd, 0);
+    if (outcome === "REFUNDED" &&
+        priorRefundedVnd + amountVnd > agencyHeldVnd) {
+      return badRequest(res,
+        "Tổng số tiền đã ghi nhận hoàn (REFUNDED) vượt quá số tiền " +
+        "agency/provider đang giữ của đơn này.");
+    }
     const text = `[agency-refund] outcome=${outcome} amountVnd=${amountVnd} ` +
       `evidenceRef=${evidenceRef}`;
     const note = await supportWrite(staff, "AGENCY_REFUND", orderId, () =>
@@ -2098,7 +2168,12 @@ export function createApp(
     res.status(201).json({
       agencyRefund: {
         noteId: note.id, orderId, outcome, amountVnd,
-        agencyHeldVnd, recordedBy: staff.id, createdAt: note.createdAt,
+        agencyHeldVnd,
+        recordedRefundedVnd: priorRefundedVnd +
+          (outcome === "REFUNDED" ? amountVnd : 0),
+        remainingVnd: Math.max(0, agencyHeldVnd - priorRefundedVnd -
+          (outcome === "REFUNDED" ? amountVnd : 0)),
+        recordedBy: staff.id, createdAt: note.createdAt,
       },
       recordedOnly: true,
     });

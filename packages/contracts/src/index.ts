@@ -869,6 +869,18 @@ export interface SupportOperations {
      *  gateway record-refund for this money; staff record the agency
      *  outcome via the record-agency-refund action instead. */
     providerPaidAmountVnd?: number;
+    /** #171 detail view only: recorded manual agency refund summary
+     *  parsed from structured support notes. Never carries the
+     *  evidenceRef. Absent on list rows and gateway orders. */
+    agencyRefund?: {
+      /** Sum of recorded REFUNDED outcomes, VND. */
+      recordedRefundedVnd: number;
+      /** providerPaidAmountVnd - recordedRefundedVnd, floored at 0. */
+      remainingVnd: number;
+      latestOutcome: AgencyRefundOutcome | null;
+      latestAmountVnd: number | null;
+      latestAt: string | null;
+    };
     /** Cumulative recorded refunds for the order, VND. */
     refundedTotalVnd: number;
     /** paidAmountVnd - refundedTotalVnd, floored at 0. */
