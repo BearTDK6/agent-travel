@@ -3382,3 +3382,26 @@ input[type="date"]::-webkit-datetime-edit { text-align: left; }
     overflow-wrap: anywhere; min-width: 0;
   }
 }
+
+/* #170 slice 77: vỏ hộp thanh toán mobile app-like. Thẻ đơn
+   đã lên hệ bo 20 đệm 18 kèm bóng thẻ (slice 64) nhưng hộp
+   thanh toán lồng bên trong vẫn bo 16 đệm 16 chưa bóng
+   (slice 21; riêng khối đối chiếu bo 20 đệm 16), tiêu đề
+   19px màu mặc định lạc hệ trên màn hẹp. Nay <=767px vỏ
+   hộp bo 20 đệm 18 kèm bóng thẻ, tiêu đề trực tiếp 20px
+   màu token chính, nội dung dài xuống dòng không cắt. Số
+   tiền, đếm ngược, trạng thái, aria, nghiệp vụ và desktop
+   >=768px giữ nguyên. Chỉ CSS mobile. Màu theo token. */
+@media (max-width: 767px) {
+  .card.order .payment-box.retrieve-comparison,
+  .card.order .payment-box,
+  .payment-box {
+    border-radius: 20px; padding: 18px;
+    box-shadow: var(--shadow-card); min-width: 0;
+  }
+  .payment-box > h3 {
+    font-size: 20px; line-height: 1.3;
+    color: var(--primary); margin-bottom: 10px;
+    overflow-wrap: anywhere; min-width: 0;
+  }
+}
