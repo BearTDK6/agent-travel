@@ -23,6 +23,9 @@ describe("#170 slice 27 counter mobile", () => {
     expect(slice).toContain("@media (max-width: 767px)");
     expect(slice).toContain(".passengers.pax-open .counter {");
     expect(slice).toContain("min-height: 64px; padding: 10px 0; gap: 12px;");
+    // QA #198: gợi ý dài không đẩy cụm nút xuống hàng mới ở 360/390.
+    expect(slice).toContain("flex-wrap: nowrap;");
+    expect(slice).toContain("flex: 1 1 auto; min-width: 0;");
     expect(slice).not.toMatch(/^\s*\.counter \{/m);
   });
 

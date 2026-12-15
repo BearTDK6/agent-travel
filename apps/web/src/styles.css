@@ -1555,9 +1555,14 @@ input[type="date"]::-webkit-datetime-edit { text-align: left; }
    var(--primary) từ SystemConfig. */
 @media (max-width: 767px) {
   .passengers.pax-open .counter {
+    /* QA #198: nowrap thắng flex-wrap <=640px — gợi ý dài (Em bé)
+       xuống dòng trong cột nhãn thay vì đẩy cụm nút xuống hàng mới. */
+    flex-wrap: nowrap;
     min-height: 64px; padding: 10px 0; gap: 12px;
   }
-  .passengers.pax-open .counter > div:first-child { min-width: 0; }
+  .passengers.pax-open .counter > div:first-child {
+    flex: 1 1 auto; min-width: 0;
+  }
   .passengers.pax-open .counter strong {
     font-size: 16px; font-weight: 700; line-height: 1.35;
     overflow-wrap: anywhere;
