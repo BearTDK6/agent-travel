@@ -2678,7 +2678,7 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
       {order.passengers && order.passengers.length > 0 && (
         <>
           <h3>Hành khách</h3>
-          <ul>
+          <ul className="passenger-list">
             {order.passengers.map((x, i) => (
               <li key={i}>{x.lastName} {x.firstName} — {PASSENGER_LABEL[x.type] ?? x.type}
                 {x.dateOfBirth ? ` · sinh ${formatDateVi(`${x.dateOfBirth}T00:00:00`)}` : ""}
@@ -2911,7 +2911,7 @@ function LookupScreen(p: { config: SystemConfig; onNewBooking: () => void }) {
         {order.passengers.length > 0 && (
           <>
             <h3>Hành khách</h3>
-            <ul>
+            <ul className="passenger-list">
               {order.passengers.map((x, i) => (
                 <li key={i}>{x.lastName} {x.firstName} — {PASSENGER_LABEL[x.type] ?? x.type}</li>
               ))}
