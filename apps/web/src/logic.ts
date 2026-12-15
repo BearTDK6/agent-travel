@@ -862,6 +862,42 @@ export function awaitingPaymentDeadlinePending(order: {
   return !Number.isNaN(deadlineMs) && deadlineMs > now.getTime();
 }
 
+/** #171: human "time left" label next to the provider payment
+ *  deadline, so the traveller does not have to compute it from the
+ *  absolute timestamp. Derived only from the panel's validated
+ *  deadline: missing/invalid ("none") or already passed yields
+ *  null — the page never invents remaining time, and the passed
+ *  state keeps its own do-not-pay alert. Minutes are rounded up so
+ *  the label never understates the time actually left; the order
+ *  screen's 1s deadline tick keeps it current. */
+export function awaitingPaymentDeadlineRemainingLabel(
+  view: Pick<AwaitingPaymentPanelView, "deadlineIso" | "deadlineState">,
+  now: Date = new Date(),
+): string | null {
+  if (view.deadlineState !== "pending" || view.deadlineIso === null) {
+    return null;
+  }
+  const deadlineMs = Date.parse(view.deadlineIso);
+  const remainingMs = deadlineMs - now.getTime();
+  if (Number.isNaN(deadlineMs) || remainingMs <= 0) return null;
+  if (remainingMs < 60_000) return "còn dưới 1 phút để thanh toán";
+  const totalMinutes = Math.ceil(remainingMs / 60_000);
+  const days = Math.floor(totalMinutes / 1_440);
+  const hours = Math.floor((totalMinutes % 1_440) / 60);
+  const minutes = totalMinutes % 60;
+  if (days > 0) {
+    return hours > 0
+      ? `còn khoảng ${days} ngày ${hours} giờ để thanh toán`
+      : `còn khoảng ${days} ngày để thanh toán`;
+  }
+  if (hours > 0) {
+    return minutes > 0
+      ? `còn khoảng ${hours} giờ ${minutes} phút để thanh toán`
+      : `còn khoảng ${hours} giờ để thanh toán`;
+  }
+  return `còn khoảng ${minutes} phút để thanh toán`;
+}
+
 export function orderTrackingView(order: {
   status: string;
   holdCode?: string | null;

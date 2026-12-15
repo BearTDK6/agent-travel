@@ -79,7 +79,8 @@ import {
   isProviderPaid, serviceFeeNote,
   AWAITING_PAYMENT_QR_IMAGE_ERROR_NOTICE, AWAITING_PAYMENT_QR_NOTICE,
   AWAITING_PAYMENT_QR_REMAINDER_NOTICE, AWAITING_PAYMENT_QR_SCAN_NOTICE,
-  awaitingPaymentDeadlinePending, awaitingPaymentPanelView,
+  awaitingPaymentDeadlinePending, awaitingPaymentDeadlineRemainingLabel,
+  awaitingPaymentPanelView,
   awaitingPaymentRecheckLabel,
   awaitingPaymentQrCopyFields,
   awaitingPaymentQrCopyNotice, type AwaitingPaymentQrCopyField,
@@ -2726,6 +2727,11 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
                 {awaitingPanel.deadlineState === "none"
                   ? "Hãng chưa cấp hạn — trang không tự đặt hạn"
                   : formatDateTimeVi(awaitingPanel.deadlineIso as string)}
+                {(() => {
+                  const remaining = awaitingPaymentDeadlineRemainingLabel(
+                    awaitingPanel, new Date(nowMs));
+                  return remaining ? <> · {remaining}</> : null;
+                })()}
               </dd></div>
             </dl>
             {awaitingPanel.qrCodeUrl &&

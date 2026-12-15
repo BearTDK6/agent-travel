@@ -3,7 +3,8 @@ import { readFileSync } from "node:fs";
 import {
   AWAITING_PAYMENT_QR_IMAGE_ERROR_NOTICE, AWAITING_PAYMENT_QR_NOTICE,
   AWAITING_PAYMENT_QR_REMAINDER_NOTICE, AWAITING_PAYMENT_QR_SCAN_NOTICE,
-  awaitingPaymentDeadlinePending, awaitingPaymentPanelView,
+  awaitingPaymentDeadlinePending, awaitingPaymentDeadlineRemainingLabel,
+  awaitingPaymentPanelView,
   awaitingPaymentRecheckLabel,
   awaitingPaymentQrCopyFields,
   awaitingPaymentQrCopyNotice,
@@ -314,5 +315,39 @@ describe("awaitingPaymentPanelView (#171)", () => {
     expect(AWAITING_PAYMENT_QR_NOTICE).toContain("chưa được hiển thị");
     expect(AWAITING_PAYMENT_QR_NOTICE).toContain("kênh chính thức");
     expect(AWAITING_PAYMENT_QR_NOTICE).toContain("nguồn khác");
+  });
+
+  it("remaining-time label derives only from a pending provider deadline", () => {
+    const at = (payBy?: string) => awaitingPaymentDeadlineRemainingLabel(
+      awaitingPaymentPanelView({ ...draft, payBy }, now), now);
+    // now = 2026-12-16T00:10+07:00
+    expect(at("2026-12-16T00:10:30+07:00"))
+      .toBe("còn dưới 1 phút để thanh toán");
+    expect(at("2026-12-16T00:25:00+07:00"))
+      .toBe("còn khoảng 15 phút để thanh toán");
+    // Partial minutes round up, never understating the time left.
+    expect(at("2026-12-16T00:25:30+07:00"))
+      .toBe("còn khoảng 16 phút để thanh toán");
+    expect(at("2026-12-16T02:10:00+07:00"))
+      .toBe("còn khoảng 2 giờ để thanh toán");
+    expect(at("2026-12-16T02:40:00+07:00"))
+      .toBe("còn khoảng 2 giờ 30 phút để thanh toán");
+    expect(at("2026-12-18T00:10:00+07:00"))
+      .toBe("còn khoảng 2 ngày để thanh toán");
+    expect(at("2026-12-18T03:10:00+07:00"))
+      .toBe("còn khoảng 2 ngày 3 giờ để thanh toán");
+    // No deadline, invalid deadline, exactly at and past the
+    // deadline: no label is invented.
+    expect(at()).toBeNull();
+    expect(at("not-a-date")).toBeNull();
+    expect(at("2026-12-16T00:10:00+07:00")).toBeNull();
+    expect(at("2026-12-15T23:10:00+07:00")).toBeNull();
+  });
+
+  it("App shows the remaining-time label beside the deadline", () => {
+    const app = readFileSync(
+      new URL("../src/App.tsx", import.meta.url), "utf8");
+    expect(app).toContain(
+      "awaitingPaymentDeadlineRemainingLabel(\n                    awaitingPanel, new Date(nowMs))");
   });
 });
