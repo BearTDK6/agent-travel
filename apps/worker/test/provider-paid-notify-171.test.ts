@@ -26,9 +26,10 @@ const payload = {
   holdUntil: null,
 };
 
-/** Mock client recording queued notification kinds. */
+/** Mock client recording queued notification kinds + payloads. */
 function mockClient(providerPaymentStatus: string | null) {
   const kinds: string[] = [];
+  const payloads: Array<Record<string, unknown>> = [];
   const client = {
     query: async (text: string, params?: unknown[]) => {
       if (text.includes("SELECT provider_payment_status")) {
@@ -42,19 +43,21 @@ function mockClient(providerPaymentStatus: string | null) {
             offer: { origin: "HAN", destination: "SGN", departureAt: payload.departureAt },
             total_price_vnd: payload.totalPriceVnd,
             hold_until: new Date(NOW.getTime() + 60 * 60 * 1000),
+            provider_payment_status: providerPaymentStatus,
           }],
           rowCount: 1,
         };
       }
       if (text.includes("INSERT INTO notification_outbox")) {
         kinds.push(String(params?.[2]));
+        payloads.push(JSON.parse(String(params?.[5])));
         return { rows: [], rowCount: 1 };
       }
       return { rows: [], rowCount: 0 };
     },
     release: () => undefined,
   } as unknown as DbClient;
-  return { client, kinds };
+  return { client, kinds, payloads };
 }
 
 describe("isProviderPaidStatus (#171)", () => {
@@ -142,5 +145,66 @@ describe("PROVIDER_PAID_HELD template + send guard (#171)", () => {
       .toMatch(/already paid/);
     expect(skipReason("ORDER_HELD", "HELD", future, NOW, null, null, undefined, "PENDING_PAYMENT"))
       .toBeNull();
+  });
+});
+
+describe("paid variants of unpaid-wording templates (#171)", () => {
+  const paidPayload = { ...payload, providerPaid: true };
+  const kinds = [
+    "ORDER_REJECTED",
+    "ORDER_PARTIAL",
+    "SCHEDULE_CHANGED",
+    "PRICE_MISMATCH",
+    "ORDER_EXPIRED",
+  ] as const;
+
+  it("provider-paid: receipt confirmed, never pay/book again, manual agency", () => {
+    for (const kind of kinds) {
+      const { body } = renderNotification(kind, paidPayload, brand);
+      expect(body, kind).toContain("đã được ghi nhận thanh toán");
+      expect(body, kind).toContain("KHÔNG thanh toán lại");
+      expect(body, kind).toContain("không đặt lại");
+      expect(body, kind).toContain("thủ công qua agency");
+      expect(body, kind).toContain("không cam kết trước số tiền/thời gian hoàn");
+      expect(body, kind).toContain("Hỗ trợ Muse");
+      // The unpaid claims must be gone.
+      expect(body, kind).not.toContain("chưa thanh toán");
+      expect(body, kind).not.toContain("chưa bị thu tiền");
+      expect(body, kind).not.toContain("trước khi thu tiền");
+      expect(body, kind).not.toContain("đặt lại chuyến mới");
+      expect(body, kind).not.toContain("@");
+    }
+  });
+
+  it("unpaid: original wording unchanged, no paid claims", () => {
+    const expected: Record<(typeof kinds)[number], string> = {
+      ORDER_REJECTED: "Bạn chưa bị thu tiền cho đơn này",
+      ORDER_PARTIAL: "Vui lòng chưa thanh toán và không đặt lại",
+      SCHEDULE_CHANGED: "Vui lòng chưa thanh toán",
+      PRICE_MISMATCH: "trước khi thu tiền",
+      ORDER_EXPIRED: "vui lòng đặt lại chuyến mới",
+    };
+    for (const kind of kinds) {
+      for (const p of [payload, { ...payload, providerPaid: false }]) {
+        const { body } = renderNotification(kind, p, brand);
+        expect(body, kind).toContain(expected[kind]);
+        expect(body, kind).not.toContain("đã được ghi nhận thanh toán");
+        expect(body, kind).not.toContain("KHÔNG thanh toán lại");
+      }
+    }
+  });
+
+  it("enqueue captures providerPaid into the payload", async () => {
+    const paid = mockClient("PAID");
+    await enqueueHeldNotifications(paid.client, "o-1", NOW, { paymentBlocked: false });
+    expect(paid.payloads).toHaveLength(1);
+    expect(paid.payloads[0].providerPaid).toBe(true);
+
+    const unpaid = mockClient("PENDING_PAYMENT");
+    await enqueueHeldNotifications(unpaid.client, "o-1", NOW, {
+      paymentBlocked: false, statusChanged: true,
+    });
+    expect(unpaid.payloads.length).toBeGreaterThan(0);
+    for (const p of unpaid.payloads) expect(p.providerPaid).toBe(false);
   });
 });

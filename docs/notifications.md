@@ -19,6 +19,17 @@ kiện, mẫu email ẩn dữ liệu. Chưa có nhà cung cấp email/SMS thật
 | `TICKET_ISSUED` (OTA-057) | API xếp hàng cùng transaction chuyển `TICKETED`, dedupe theo attempt (phiên bản vé) | Đơn còn `TICKETED` đúng phiên bản; link hành trình ký HMAC sinh lúc gửi, không lưu trữ (docs/itinerary-delivery.md) |
 | OTP tra cứu (OTA-040) | `order_lookup_otp_outbox` khi khách yêu cầu OTP | Chưa hết hạn 5 phút |
 
+**Biến thể provider-paid (#171):** các mẫu vốn ghi "chưa thanh toán /
+chưa bị thu tiền / đặt lại" (`ORDER_REJECTED`, `ORDER_PARTIAL`,
+`SCHEDULE_CHANGED`, `PRICE_MISMATCH`, `ORDER_EXPIRED`) đổi wording khi
+provider đã thu tiền qua QR: xác nhận đã ghi nhận thanh toán, dặn
+KHÔNG thanh toán lại/không đặt lại, hỗ trợ liên hệ, hủy/hoàn/chênh
+lệch xử lý thủ công qua agency, không cam kết số tiền/thời gian hoàn.
+Cờ `providerPaid` chụp vào payload lúc xếp hàng và hợp nhất OR với
+`provider_payment_status` hiện tại lúc gửi (khách có thể quét QR sau
+khi thông báo đã xếp hàng) — một khi đã biết đã trả tiền, wording
+không bao giờ quay lại "chưa thu tiền". Đơn chưa trả giữ nguyên mẫu cũ.
+
 Xếp hàng **cùng transaction** với thay đổi trạng thái đơn (như
 `order_events` OTA-029): đơn đã commit không bao giờ thiếu thông báo,
 transaction rollback không để lại thông báo mồ côi.

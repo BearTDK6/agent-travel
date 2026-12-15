@@ -121,6 +121,15 @@ export interface NotificationPayload {
   attemptId?: string;
   /** OTA-057 (TICKET_ISSUED only): masked documents, ***last4. */
   documentsMasked?: string[];
+  /** #171: provider already took the money (QR paid) when this row
+   *  was queued. Templates whose unpaid wording says "not charged
+   *  yet / do not pay yet / book again" switch to a paid variant:
+   *  confirm receipt, never pay or book again, support follows up,
+   *  cancel/refund manual through the agency. At send time this is
+   *  OR-merged with the order's current provider_payment_status —
+   *  payment may land after queueing, and the safe direction never
+   *  falls back to "you have not been charged". */
+  providerPaid?: boolean;
 }
 
 export interface OutboundMessage {
@@ -361,6 +370,14 @@ export function renderNotification(
   const total = `Tổng tiền: ${formatVnd(payload.totalPriceVnd)}.`;
   const support = `Cần hỗ trợ, vui lòng liên hệ ${brand.supportChannelLabel}.`;
   const sign = `— ${brand.brandName}`;
+  // #171: paid variants of the "not charged yet" templates below.
+  const paidReceipt =
+    "Đơn đã được ghi nhận thanh toán qua kênh của hãng/agency. " +
+    "Vui lòng KHÔNG thanh toán lại và không đặt lại đơn này.";
+  const paidManual =
+    "Nếu cần hủy/hoàn hoặc xử lý chênh lệch, việc xử lý thực hiện " +
+    "thủ công qua agency theo điều kiện gói cước — không tự động " +
+    "trên trang và không cam kết trước số tiền/thời gian hoàn.";
   switch (kind) {
     case "ORDER_HELD":
       return {
@@ -407,7 +424,12 @@ export function renderNotification(
         subject: `[${brand.brandName}] Chưa giữ được chỗ đơn ${payload.maskedOrderCode}`,
         body: [
           `Rất tiếc, hãng chưa giữ được chỗ cho đơn ${payload.maskedOrderCode}${route}${depart}.`,
-          "Bạn chưa bị thu tiền cho đơn này. Vui lòng chọn chuyến khác.",
+          payload.providerPaid
+            ? paidReceipt
+            : "Bạn chưa bị thu tiền cho đơn này. Vui lòng chọn chuyến khác.",
+          ...(payload.providerPaid
+            ? ["Bộ phận hỗ trợ sẽ liên hệ với bạn về khoản đã thanh toán.", paidManual]
+            : []),
           support,
           sign,
         ].join("\n"),
@@ -417,7 +439,12 @@ export function renderNotification(
         subject: `[${brand.brandName}] Đơn ${payload.maskedOrderCode} mới giữ được một chiều`,
         body: [
           `Đơn ${payload.maskedOrderCode}${route}${depart} mới giữ được một chiều; chiều còn lại hãng chưa giữ được.`,
-          "Vui lòng chưa thanh toán và không đặt lại — bộ phận hỗ trợ đang xử lý và sẽ liên hệ với bạn.",
+          payload.providerPaid
+            ? paidReceipt
+            : "Vui lòng chưa thanh toán và không đặt lại — bộ phận hỗ trợ đang xử lý và sẽ liên hệ với bạn.",
+          ...(payload.providerPaid
+            ? ["Bộ phận hỗ trợ đang xử lý và sẽ liên hệ với bạn.", paidManual]
+            : []),
           support,
           sign,
         ].join("\n"),
@@ -427,7 +454,12 @@ export function renderNotification(
         subject: `[${brand.brandName}] Giờ bay của đơn ${payload.maskedOrderCode} đã thay đổi`,
         body: [
           `Hãng đã thay đổi giờ khởi hành của đơn ${payload.maskedOrderCode}${route}.`,
-          "Vui lòng chưa thanh toán — bộ phận hỗ trợ sẽ liên hệ để xác nhận giờ bay mới với bạn.",
+          payload.providerPaid
+            ? paidReceipt
+            : "Vui lòng chưa thanh toán — bộ phận hỗ trợ sẽ liên hệ để xác nhận giờ bay mới với bạn.",
+          ...(payload.providerPaid
+            ? ["Bộ phận hỗ trợ sẽ liên hệ để xác nhận giờ bay mới với bạn.", paidManual]
+            : []),
           support,
           sign,
         ].join("\n"),
@@ -437,7 +469,12 @@ export function renderNotification(
         subject: `[${brand.brandName}] Giá xác nhận của đơn ${payload.maskedOrderCode} có thay đổi`,
         body: [
           `Tổng tiền hãng xác nhận cho đơn ${payload.maskedOrderCode}${route}${depart} khác với tổng tiền bạn đã đồng ý.`,
-          "Vui lòng chưa thanh toán và không đặt lại — bộ phận hỗ trợ đang kiểm tra chênh lệch và sẽ liên hệ với bạn trước khi thu tiền.",
+          payload.providerPaid
+            ? paidReceipt
+            : "Vui lòng chưa thanh toán và không đặt lại — bộ phận hỗ trợ đang kiểm tra chênh lệch và sẽ liên hệ với bạn trước khi thu tiền.",
+          ...(payload.providerPaid
+            ? ["Bộ phận hỗ trợ đang kiểm tra chênh lệch và sẽ liên hệ với bạn — vui lòng không thanh toán thêm phần chênh lệch.", paidManual]
+            : []),
           support,
           sign,
         ].join("\n"),
@@ -447,7 +484,12 @@ export function renderNotification(
         subject: `[${brand.brandName}] Đơn ${payload.maskedOrderCode} đã hết hạn giữ chỗ`,
         body: [
           `Đơn ${payload.maskedOrderCode}${route}${depart} đã hết hạn giữ chỗ và chỗ đã được nhả.`,
-          "Nếu vẫn cần đi, vui lòng đặt lại chuyến mới.",
+          payload.providerPaid
+            ? paidReceipt
+            : "Nếu vẫn cần đi, vui lòng đặt lại chuyến mới.",
+          ...(payload.providerPaid
+            ? ["Bộ phận hỗ trợ sẽ liên hệ với bạn về khoản đã thanh toán.", paidManual]
+            : []),
           support,
           sign,
         ].join("\n"),
@@ -499,10 +541,13 @@ interface OrderNotifyRow {
   offer: { origin?: string; destination?: string; departureAt?: string } | null;
   total_price_vnd: unknown;
   hold_until: string | Date | null;
+  /** #171: captured into the payload so paid wording survives queueing. */
+  provider_payment_status: string | null;
 }
 
 const SELECT_ORDER_FOR_NOTIFY_SQL = `
-  SELECT order_code, contact, offer, total_price_vnd, hold_until
+  SELECT order_code, contact, offer, total_price_vnd, hold_until,
+         provider_payment_status
   FROM orders WHERE id = $1`;
 
 const INSERT_NOTIFICATION_SQL = `
@@ -550,6 +595,7 @@ export async function enqueueNotification(
     departureAt: row.offer?.departureAt ?? null,
     totalPriceVnd: Number(row.total_price_vnd),
     holdUntil: holdUntil ? holdUntil.toISOString() : null,
+    providerPaid: isProviderPaidStatus(row.provider_payment_status),
   };
   const inserted = await client.query(INSERT_NOTIFICATION_SQL, [
     randomUUID(),
@@ -896,8 +942,19 @@ export async function processNotificationOnce(
             row.order_id, row.payload.attemptId as string, now, env,
           )
         : undefined;
+      // #171: QR payment may land after queueing — merge the flag
+      // captured at enqueue with the current provider status (OR:
+      // once paid is known, wording never falls back to unpaid).
       const { subject, body } = renderNotification(
-        row.kind, row.payload, brand, itinerary,
+        row.kind,
+        {
+          ...row.payload,
+          providerPaid:
+            row.payload?.providerPaid === true ||
+            isProviderPaidStatus(row.provider_payment_status),
+        },
+        brand,
+        itinerary,
       );
       await sender.send({
         kind: row.kind,
