@@ -639,6 +639,39 @@ export function isProviderPaidStatus(
 }
 
 /**
+ * #171: is there a provider QR the customer can actually scan on
+ * the OTP lookup page? Mirrors the API's defensive read of
+ * orders.provider_payment_instructions (parseProviderPaymentInstructions
+ * in apps/api/src/store.ts): credential-free https qrCodeUrl
+ * (<= 2048 chars) + finite positive paymentAmountVnd. Anything else
+ * — missing, malformed, http, zero/negative/NaN amount — means the
+ * page shows no QR, so the AWAITING_PAYMENT_QR notice must not be
+ * queued or sent: it would point the customer at a QR that is not
+ * there AND burn the dedupe key, so the notice could never go out
+ * once a valid QR lands on a later retrieve.
+ */
+export function hasValidProviderQrInstructions(value: unknown): boolean {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return false;
+  }
+  const rec = value as Record<string, unknown>;
+  const qrCodeUrl = typeof rec.qrCodeUrl === "string"
+    ? rec.qrCodeUrl.trim() : "";
+  let url: URL;
+  try {
+    url = new URL(qrCodeUrl);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== "https:" || !url.hostname ||
+      url.username || url.password || qrCodeUrl.length > 2048) {
+    return false;
+  }
+  const amount = rec.paymentAmountVnd;
+  return typeof amount === "number" && Number.isFinite(amount) && amount > 0;
+}
+
+/**
  * #171: queue the customer notice for an order that just became (or
  * was confirmed) HELD, in the same transaction as the state change.
  * The stored provider_payment_status decides the wording — it is read
@@ -688,36 +721,45 @@ export async function enqueueHeldNotifications(
  *  - payment blocked (price mismatch / schedule change, stored flag
  *    or the caller's fresh delta): those notices say do-not-pay, so
  *    this pay-via-QR notice must not be queued alongside;
+ *  - no valid provider QR stored yet: the notice points at the QR
+ *    on the lookup page, so queueing it now would send the customer
+ *    to a page with no QR and burn the dedupe key — a later
+ *    retrieve/sweep that lands a valid QR queues it then instead;
  *  - otherwise queue once — dedupe_key makes dispatch/reconcile/
  *    retrieve re-applies harmless, so callers need not gate on the
  *    status actually changing (an order that entered
  *    AWAITING_PAYMENT before this kind shipped still gets its one
  *    notice on the next sync or the sweep backfill below).
+ * Returns true when a new row was queued.
  */
 export async function enqueueAwaitingPaymentNotification(
   client: DbClient,
   orderId: string,
   now: Date,
   opts: { paymentBlocked?: boolean } = {},
-): Promise<void> {
-  if (opts.paymentBlocked) return;
+): Promise<boolean> {
+  if (opts.paymentBlocked) return false;
   const { rows } = await client.query<{
     status: string;
     provider_payment_status: string | null;
     price_mismatch_at: string | Date | null;
     schedule_changed_at: string | Date | null;
+    provider_payment_instructions: unknown;
   }>(
     `SELECT status, provider_payment_status, price_mismatch_at,
-            schedule_changed_at
+            schedule_changed_at, provider_payment_instructions
      FROM orders WHERE id = $1`,
     [orderId],
   );
-  if (rows.length === 0) return;
+  if (rows.length === 0) return false;
   const row = rows[0];
-  if (row.status !== "AWAITING_PAYMENT") return;
-  if (isProviderPaidStatus(row.provider_payment_status)) return;
-  if (row.price_mismatch_at || row.schedule_changed_at) return;
-  await enqueueNotification(client, orderId, "AWAITING_PAYMENT_QR", now);
+  if (row.status !== "AWAITING_PAYMENT") return false;
+  if (isProviderPaidStatus(row.provider_payment_status)) return false;
+  if (row.price_mismatch_at || row.schedule_changed_at) return false;
+  if (!hasValidProviderQrInstructions(row.provider_payment_instructions)) {
+    return false;
+  }
+  return enqueueNotification(client, orderId, "AWAITING_PAYMENT_QR", now);
 }
 
 /** #171: the awaiting-QR backfill only reaches orders created inside
@@ -742,10 +784,11 @@ export const AWAITING_PAYMENT_QR_BACKFILL_MAX_AGE_MS = 48 * 60 * 60 * 1000;
  * the dedupe_key / NOT EXISTS pair keeps re-sweeps from re-sending.
  * The same sweep backfills AWAITING_PAYMENT_QR for recent
  * AWAITING_PAYMENT orders with no such row (entered the state before
- * that kind shipped, or an enqueue was missed): provider-paid and
- * payment-blocked (price mismatch / schedule change) orders are
- * excluded in SQL before the LIMIT, and only orders created inside
- * AWAITING_PAYMENT_QR_BACKFILL_MAX_AGE_MS are reached.
+ * that kind shipped, or an enqueue was missed): provider-paid,
+ * payment-blocked (price mismatch / schedule change) and
+ * no-valid-QR orders are excluded in SQL before the LIMIT, and only
+ * orders created inside AWAITING_PAYMENT_QR_BACKFILL_MAX_AGE_MS are
+ * reached.
  */
 export async function enqueueDueReminders(db: Db, now: Date = new Date()): Promise<number> {
   const client = await db.connect();
@@ -779,12 +822,20 @@ export async function enqueueDueReminders(db: Db, now: Date = new Date()): Promi
     for (const r of paidRows) {
       if (await enqueueNotification(client, r.id, "PROVIDER_PAID_HELD", now)) queued += 1;
     }
+    // SQL pre-filter mirrors hasValidProviderQrInstructions (https
+    // QR URL + positive numeric amount) so orders with no scannable
+    // QR do not consume the LIMIT; the helper re-checks in JS and
+    // stays the authority (credential/length rules live there).
     const { rows: awaitingRows } = await client.query<{ id: string }>(
       `SELECT id FROM orders
        WHERE status = 'AWAITING_PAYMENT'
          AND NOT (${providerPaidSql})
          AND price_mismatch_at IS NULL AND schedule_changed_at IS NULL
          AND created_at >= $1::timestamptz
+         AND jsonb_typeof(provider_payment_instructions -> 'qrCodeUrl') = 'string'
+         AND provider_payment_instructions ->> 'qrCodeUrl' LIKE 'https://%'
+         AND jsonb_typeof(provider_payment_instructions -> 'paymentAmountVnd') = 'number'
+         AND (provider_payment_instructions ->> 'paymentAmountVnd')::numeric > 0
          AND NOT EXISTS (
            SELECT 1 FROM notification_outbox n
            WHERE n.dedupe_key = 'order:' || orders.id::text || ':AWAITING_PAYMENT_QR'
@@ -793,7 +844,7 @@ export async function enqueueDueReminders(db: Db, now: Date = new Date()): Promi
       [new Date(now.getTime() - AWAITING_PAYMENT_QR_BACKFILL_MAX_AGE_MS)],
     );
     for (const r of awaitingRows) {
-      if (await enqueueNotification(client, r.id, "AWAITING_PAYMENT_QR", now)) queued += 1;
+      if (await enqueueAwaitingPaymentNotification(client, r.id, now)) queued += 1;
     }
     await client.query("COMMIT");
     return queued;
@@ -837,12 +888,16 @@ interface NotificationRow {
   current_ticket_attempt_id: string | null;
   /** #171: current provider paymentStatus (send-time guard). */
   provider_payment_status: string | null;
+  /** #171: current stored QR instructions (send-time guard — the
+   *  awaiting-QR notice is only sent while a valid QR is stored). */
+  provider_payment_instructions: unknown;
 }
 
 const CLAIM_NOTIFICATION_SQL = `
   SELECT n.id, n.dedupe_key, n.status, n.order_id, n.kind, n.channel, n.destination_encrypted,
          n.payload, n.attempts, o.status AS order_status, o.hold_until, o.schedule_changed_at, o.price_mismatch_at,
-         t.id AS current_ticket_attempt_id, o.provider_payment_status
+         t.id AS current_ticket_attempt_id, o.provider_payment_status,
+         o.provider_payment_instructions
   FROM notification_outbox n
   JOIN orders o ON o.id = n.order_id
   LEFT JOIN LATERAL (
@@ -883,6 +938,10 @@ export function skipReason(
    *  never go out, and the paid confirmation must not go out for an
    *  order that is no longer provider-paid. */
   providerPaymentStatus: string | null = null,
+  /** #171 (AWAITING_PAYMENT_QR): the order's currently stored QR
+   *  instructions — the notice points at the QR on the lookup page,
+   *  so it only goes out while a valid QR is actually stored. */
+  providerPaymentInstructions: unknown = null,
 ): string | null {
   switch (kind) {
     case "AWAITING_PAYMENT_QR":
@@ -898,6 +957,11 @@ export function skipReason(
       }
       if (holdUntil && holdUntil.getTime() <= now.getTime()) {
         return "provider payment deadline passed";
+      }
+      // QR removed/invalid after queueing — the lookup page shows
+      // no QR to scan, so the notice would only mislead.
+      if (!hasValidProviderQrInstructions(providerPaymentInstructions)) {
+        return "no valid provider QR stored, nothing to scan";
       }
       return null;
     case "PROVIDER_PAID_HELD":
@@ -1007,7 +1071,8 @@ export async function processNotificationOnce(
           payloadAttemptId: row.payload?.attemptId ?? null,
           currentAttemptId: row.current_ticket_attempt_id ?? null,
         },
-        row.provider_payment_status ?? null);
+        row.provider_payment_status ?? null,
+        row.provider_payment_instructions ?? null);
       if (reason) {
         await client.query(
           `UPDATE notification_outbox

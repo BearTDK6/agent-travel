@@ -3,6 +3,7 @@ import type { Db, DbClient } from "../src/hold.js";
 import {
   AWAITING_PAYMENT_QR_BACKFILL_MAX_AGE_MS,
   enqueueAwaitingPaymentNotification,
+  hasValidProviderQrInstructions,
   enqueueDueReminders,
   renderNotification,
   skipReason,
@@ -27,11 +28,21 @@ const payload = {
   holdUntil: null,
 };
 
+const VALID_QR = {
+  qrCodeUrl: "https://qr.example.test/code.png",
+  bankCode: "VCB",
+  bankAccountNo: "0011002233",
+  bankAccountName: "AGENCY",
+  paymentCode: "PAY123",
+  paymentAmountVnd: 920_181,
+};
+
 interface OrderRow {
   status: string;
   provider_payment_status: string | null;
   price_mismatch_at: Date | null;
   schedule_changed_at: Date | null;
+  provider_payment_instructions: unknown;
 }
 
 /** Mock client: helper gate row + enqueueNotification order row. */
@@ -42,6 +53,7 @@ function mockClient(row: Partial<OrderRow>) {
     provider_payment_status: "PENDING_PAYMENT",
     price_mismatch_at: null,
     schedule_changed_at: null,
+    provider_payment_instructions: VALID_QR,
     ...row,
   };
   const client = {
@@ -111,6 +123,30 @@ describe("enqueueAwaitingPaymentNotification (#171)", () => {
       expect(kinds, status).toEqual([]);
     }
   });
+
+  it("no valid QR stored: nothing queued, dedupe not burned", async () => {
+    const bad: unknown[] = [
+      null, undefined, "qr", [], {},
+      { ...VALID_QR, qrCodeUrl: "http://qr.example.test/code.png" },
+      { ...VALID_QR, qrCodeUrl: "https://user:pass@qr.example.test/code.png" },
+      { ...VALID_QR, qrCodeUrl: "" },
+      { ...VALID_QR, paymentAmountVnd: 0 },
+      { ...VALID_QR, paymentAmountVnd: -1 },
+      { ...VALID_QR, paymentAmountVnd: Number.NaN },
+      { ...VALID_QR, paymentAmountVnd: "920181" },
+    ];
+    for (const instructions of bad) {
+      const { client, kinds } = mockClient({
+        provider_payment_instructions: instructions,
+      });
+      expect(
+        await enqueueAwaitingPaymentNotification(client, "o-1", NOW),
+      ).toBe(false);
+      expect(kinds).toEqual([]);
+      expect(hasValidProviderQrInstructions(instructions)).toBe(false);
+    }
+    expect(hasValidProviderQrInstructions(VALID_QR)).toBe(true);
+  });
 });
 
 describe("AWAITING_PAYMENT_QR template + send guard (#171)", () => {
@@ -144,9 +180,9 @@ describe("AWAITING_PAYMENT_QR template + send guard (#171)", () => {
   it("only sent while awaiting, unpaid, unblocked, deadline ahead", () => {
     const future = new Date(NOW.getTime() + 60 * 60 * 1000);
     const past = new Date(NOW.getTime() - 60 * 1000);
-    expect(skipReason("AWAITING_PAYMENT_QR", "AWAITING_PAYMENT", null, NOW, null, null, undefined, "PENDING_PAYMENT"))
+    expect(skipReason("AWAITING_PAYMENT_QR", "AWAITING_PAYMENT", null, NOW, null, null, undefined, "PENDING_PAYMENT", VALID_QR))
       .toBeNull();
-    expect(skipReason("AWAITING_PAYMENT_QR", "AWAITING_PAYMENT", future, NOW, null, null, undefined, null))
+    expect(skipReason("AWAITING_PAYMENT_QR", "AWAITING_PAYMENT", future, NOW, null, null, undefined, null, VALID_QR))
       .toBeNull();
     expect(skipReason("AWAITING_PAYMENT_QR", "AWAITING_PAYMENT", null, NOW, null, null, undefined, "PAID"))
       .toMatch(/already paid/);
@@ -158,6 +194,11 @@ describe("AWAITING_PAYMENT_QR template + send guard (#171)", () => {
       .toMatch(/schedule changed/);
     expect(skipReason("AWAITING_PAYMENT_QR", "AWAITING_PAYMENT", null, NOW, null, NOW, undefined, null))
       .toMatch(/price mismatch/);
+    // QR removed/invalid after queueing: never point at a missing QR.
+    for (const instructions of [null, {}, { ...VALID_QR, paymentAmountVnd: 0 }]) {
+      expect(skipReason("AWAITING_PAYMENT_QR", "AWAITING_PAYMENT", null, NOW, null, null, undefined, "PENDING_PAYMENT", instructions))
+        .toMatch(/no valid provider QR/);
+    }
   });
 });
 
@@ -172,6 +213,18 @@ describe("enqueueDueReminders awaiting-QR backfill (#171)", () => {
         paramsSeen.push(params ?? []);
         if (text.includes("':AWAITING_PAYMENT_QR'")) {
           return { rows: [{ id: "o-awaiting" }], rowCount: 1 };
+        }
+        if (text.includes("SELECT status, provider_payment_status")) {
+          return {
+            rows: [{
+              status: "AWAITING_PAYMENT",
+              provider_payment_status: "PENDING_PAYMENT",
+              price_mismatch_at: null,
+              schedule_changed_at: null,
+              provider_payment_instructions: VALID_QR,
+            }],
+            rowCount: 1,
+          };
         }
         if (text.includes("SELECT order_code")) {
           return {
@@ -205,6 +258,8 @@ describe("enqueueDueReminders awaiting-QR backfill (#171)", () => {
     expect(backfillSql).toContain("price_mismatch_at IS NULL");
     expect(backfillSql).toContain("schedule_changed_at IS NULL");
     expect(backfillSql).toContain("created_at >= $1::timestamptz");
+    expect(backfillSql).toContain("provider_payment_instructions ->> 'qrCodeUrl' LIKE 'https://%'");
+    expect(backfillSql).toContain("(provider_payment_instructions ->> 'paymentAmountVnd')::numeric > 0");
     expect(backfillSql).toContain("LIMIT 20");
     const bound = paramsSeen[idx][0] as Date;
     expect(NOW.getTime() - bound.getTime())
