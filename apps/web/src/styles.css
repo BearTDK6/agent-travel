@@ -3354,3 +3354,31 @@ input[type="date"]::-webkit-datetime-edit { text-align: left; }
     scroll-padding-inline: 10px; min-width: 0;
   }
 }
+
+/* #170 slice 76: vỏ khối so sánh gói cước mobile app-like.
+   Thẻ chuyến bay đã lên hệ bo 20 đệm 18 kèm bóng thẻ (slice
+   67) nhưng khối so sánh lồng bên trong vẫn bo 16 đệm 12
+   chưa bóng, đoạn ghi chú giá cuối khối là chữ trần 14px
+   chật màn hẹp. Nay <=767px vỏ khối bo 20 đệm 14 kèm bóng
+   thẻ, tiêu đề bảng 16px màu token chính, đoạn ghi chú
+   trực tiếp thành khối inset bo 14 nền token đệm 12/14 chữ
+   15/1.6 tabular, nội dung dài xuống dòng không cắt. Bảng,
+   cột dính trái, aria và desktop >=768px giữ nguyên. Chỉ
+   CSS mobile. Màu theo token. */
+@media (max-width: 767px) {
+  .compare {
+    border-radius: 20px; padding: 14px;
+    box-shadow: var(--shadow-card);
+  }
+  .compare-table caption {
+    font-size: 16px; line-height: 1.45;
+    color: var(--primary); overflow-wrap: anywhere;
+  }
+  .compare > .muted {
+    background: var(--bg); border: 1px solid var(--border);
+    border-radius: 14px; padding: 12px 14px; margin: 14px 0 0;
+    font-size: 15px; line-height: 1.6;
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere; min-width: 0;
+  }
+}
