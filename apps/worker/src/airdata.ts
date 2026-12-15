@@ -217,7 +217,20 @@ const trimmedOrNull = (v: unknown, max: number): string | null => {
  *  truthy value blocking the fallback, and a sub-đồng value that
  *  would round to 0 never becomes a real total. */
 function amount(v: unknown): number {
-  const n = typeof v === "string" && v.trim() ? Number(v) : num(v);
+  // #171: a thousands-grouped string ("1.940.362" vi-VN style,
+  // "1,940,362", "1 940 362") is a plausible provider amount, but
+  // Number() reads the first as 1.94 — a 2đ fare total / QR amount
+  // inviting a 2đ payment — and the others as NaN, hiding the
+  // total. Strip separators only from a well-formed grouping
+  // (1-3 leading digits, then groups of exactly 3); a plain
+  // decimal ("0.4", "1940362.5") keeps its old meaning and a
+  // malformed grouping invents nothing.
+  const grouped = typeof v === "string" &&
+    /^\d{1,3}([.,\s]\d{3})+$/.test(v.trim())
+    ? v.trim().replace(/[.,\s]/g, "")
+    : v;
+  const n = typeof grouped === "string" && grouped.trim()
+    ? Number(grouped) : num(grouped);
   if (!Number.isFinite(n) || n <= 0) return 0;
   const rounded = Math.round(n);
   return rounded > 0 ? rounded : 0;

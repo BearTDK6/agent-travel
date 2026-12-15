@@ -548,6 +548,29 @@ describe("AirdataDevBookProvider (#162)", () => {
     })).toBeNull();
   });
 
+  it("thousands-grouped string amounts parse as VND, not decimals (#171)", () => {
+    // Number("1.940.362") is 1.94: a 2đ fare total / QR amount.
+    for (const paymentAmount of ["1.940.362", "1,940,362", "1 940 362"]) {
+      const parsed = parseBookingResponse({
+        ...QR_ORDER_RESPONSE, paymentAmount,
+      });
+      expect(parsed?.fareTotalVnd).toBe(1940362);
+      expect(parsed?.paymentInstructions?.paymentAmountVnd).toBe(1940362);
+    }
+    // Malformed groupings invent nothing; plain decimals keep
+    // their meaning (sub-đồng still no amount).
+    expect(parseBookingResponse({
+      bookingCode: "DRAFT-TEST1", paymentAmount: "1.94.362",
+      priceHold: 1200000,
+    })?.fareTotalVnd).toBe(1200000);
+    expect(parsePaymentInstructions({
+      ...QR_ORDER_RESPONSE, paymentAmount: "1.940.36",
+    })).toBeNull();
+    expect(parseBookingResponse({
+      bookingCode: "DRAFT-TEST1", paymentAmount: "1940362.5",
+    })?.fareTotalVnd).toBe(1940363);
+  });
+
   it("garbage timeHold never hides the real hold deadline (#171)", () => {
     // Non-blank garbage in booking must fall through to root/body.
     expect(parseBookingResponse({
