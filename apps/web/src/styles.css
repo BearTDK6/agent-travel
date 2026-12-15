@@ -1767,7 +1767,7 @@ input[type="date"]::-webkit-datetime-edit { text-align: left; }
    chip active có bóng. Chỉ CSS mobile; markup, aria-expanded/
    aria-pressed, handler và desktop >=768px giữ nguyên. */
 @media (max-width: 767px) {
-  .filter-toggle {
+  .btn.ghost.filter-toggle {
     display: flex; align-items: center; justify-content: center; gap: 10px;
     min-height: 56px; border-radius: 14px;
     font-size: 16px; font-weight: 700; color: var(--primary);
@@ -1785,7 +1785,7 @@ input[type="date"]::-webkit-datetime-edit { text-align: left; }
   .filter-toggle::after {
     content: "›" / ""; font-size: 22px; line-height: 1; font-weight: 700;
   }
-  .filter-toggle[aria-expanded="true"] {
+  .btn.ghost.filter-toggle[aria-expanded="true"] {
     background: var(--primary); color: var(--surface);
     border-color: var(--primary);
   }
@@ -1795,7 +1795,7 @@ input[type="date"]::-webkit-datetime-edit { text-align: left; }
     font-size: 15px; border-width: 1.5px;
   }
   .sort-chip.active { box-shadow: var(--shadow-card); }
-  .show-more {
+  .btn.ghost.show-more {
     display: flex; align-items: center; justify-content: center; gap: 10px;
     min-height: 56px; border-radius: 14px;
     font-size: 16px; font-weight: 700; color: var(--primary);

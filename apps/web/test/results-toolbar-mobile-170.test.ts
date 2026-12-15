@@ -25,7 +25,7 @@ describe("#170 slice 32 thanh công cụ kết quả mobile", () => {
   });
 
   it("nút Bộ lọc 56px bo 14 tint primary, icon trang trí, expanded nền primary", () => {
-    expect(slice).toContain(".filter-toggle {");
+    expect(slice).toContain(".btn.ghost.filter-toggle {");
     expect(slice).toContain("min-height: 56px; border-radius: 14px;");
     expect(slice).toContain("font-size: 16px; font-weight: 700; color: var(--primary);");
     expect(slice).toContain(
@@ -48,7 +48,7 @@ describe("#170 slice 32 thanh công cụ kết quả mobile", () => {
   });
 
   it("Xem thêm 56px viền dashed tint primary, reduced-motion tắt scale", () => {
-    expect(slice).toContain(".show-more {");
+    expect(slice).toContain(".btn.ghost.show-more {");
     expect(slice).toContain("border: 1.5px dashed var(--border);");
     expect(slice).toContain(
       "border-color: color-mix(in srgb, var(--primary) 38%, var(--border));",
