@@ -3149,3 +3149,27 @@ input[type="date"]::-webkit-datetime-edit { text-align: left; }
   .footer a { transition: none; }
   .footer a:active { transform: none; }
 }
+
+/* #170 slice 67: vỏ thẻ chuyến bay mobile app-like. Slice 25
+   mới đưa thẻ kết quả tới bo 16 padding 16, khối chặng bay
+   vẫn nằm trần trên nền thẻ; các thẻ lân cận đã lên hệ bo 20
+   padding 18 (slice 58-66) nên thẻ chuyến bay — thẻ chính
+   của màn kết quả — trông lạc hệ, tên hãng/số hiệu dài chật
+   màn hẹp. Nay <=767px thẻ cùng hệ bo 20 padding 18, khối
+   chặng một chiều + khứ hồi hàng inset bo 14 nền --bg,
+   nội dung dài xuống dòng không cắt. Giờ bay, gói cước, so
+   sánh, thao tác chọn gói, aria và desktop >=768px giữ
+   nguyên. Chỉ CSS mobile. Màu theo token. */
+@media (max-width: 767px) {
+  main .card.offer {
+    border-radius: 20px; padding: 18px;
+    box-shadow: var(--shadow-card);
+  }
+  .card.offer > .offer-head,
+  .card.offer > .offer-legs {
+    background: var(--bg); border: 1px solid var(--border);
+    border-radius: 14px; padding: 14px;
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere; min-width: 0;
+  }
+}
