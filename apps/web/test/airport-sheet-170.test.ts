@@ -63,6 +63,9 @@ describe("#170 slice 7 airport bottom-sheet", () => {
     expect(app).toContain("FALLBACK_AIRPORTS.filter");
     expect(app).toContain("suppressFocusOpen.current = true;");
     expect(app).toContain("Không tìm thấy sân bay phù hợp.");
+    // QA #178: query có text mà API trả rỗng phải xóa danh sách cũ để
+    // hiện thông báo trống; query rỗng + API rỗng mới giữ fallback.
+    expect(app).toContain("if (list.length || text.trim()) setOptions(list);");
     // Chạm lại ô đang giữ focus sau khi đóng sheet phải mở lại.
     expect(app).toContain("if (!open) { setQuery(\"\"); setOpen(true);");
   });

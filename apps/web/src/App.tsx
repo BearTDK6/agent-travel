@@ -582,7 +582,12 @@ function AirportPicker(props: { label: string; value: Airport; onChange: (a: Air
   const suppressFocusOpen = useRef(false);
 
   function load(text: string) {
-    void api.airports(text).then((list) => { if (list.length) setOptions(list); }).catch(() => {
+    void api.airports(text).then((list) => {
+      // #170 slice 7 QA (#178): a typed query with no matches must clear
+      // the stale list so the empty message shows; only an empty query
+      // with an empty API reply keeps the fallback list.
+      if (list.length || text.trim()) setOptions(list);
+    }).catch(() => {
       const q = text.trim().toLowerCase();
       setOptions(FALLBACK_AIRPORTS.filter((a) =>
         !q || a.code.toLowerCase().includes(q) || a.city.toLowerCase().includes(q) || a.name.toLowerCase().includes(q)));
