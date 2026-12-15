@@ -230,7 +230,7 @@ export default function SupportScreen(p: { onExit: () => void }) {
 
   if (!token) {
     return (
-      <section className="card">
+      <section className="card support-login-card">
         <h2>Bàn hỗ trợ nội bộ</h2>
         <p className="muted">Dành cho nhân viên hỗ trợ: xem ca theo hạn chót, hàng chờ
           đã thu chưa xuất / chênh lệch, nhận việc, ghi chú, đồng bộ với hãng,

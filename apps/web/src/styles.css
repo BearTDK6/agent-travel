@@ -2890,3 +2890,49 @@ input[type="date"]::-webkit-datetime-edit { text-align: left; }
     font-size: 20px; overflow-wrap: anywhere;
   }
 }
+
+/* #170 slice 59: thẻ đăng nhập bàn hỗ trợ mobile app-like.
+   Tra cứu (slice 41) và tải đơn (slice 58) đã app-like,
+   nhưng thẻ đăng nhập nhân viên vẫn là thẻ trần: đoạn giới
+   thiệu dài, ghi chú bảo mật mã xác thực dễ chật màn hẹp.
+   Nay <=767px thẻ bo 20 padding 18, h2 23px primary, đoạn
+   giới thiệu inset bo 14 nền --bg chữ 15/1.6, nhãn 15/700,
+   input >=56 bo 14, ghi chú 14/1.55, nút xếp dọc full-width
+   >=56 bo 14. Loại trừ .alert (slice 49). Chỉ CSS mobile +
+   class định danh; nội dung, aria, đăng nhập/token trong
+   bộ nhớ và desktop >=768px giữ nguyên. Màu theo token. */
+@media (max-width: 767px) {
+  .support-login-card {
+    border-radius: 20px; padding: 18px;
+    box-shadow: var(--shadow-card);
+  }
+  .support-login-card h2 {
+    font-size: 23px; line-height: 1.3; margin: 0 0 4px;
+    color: var(--primary); overflow-wrap: anywhere;
+  }
+  .support-login-card > p:not(.alert) {
+    background: var(--bg); border: 1px solid var(--border);
+    border-radius: 14px; padding: 12px 14px; margin: 12px 0 0;
+    font-size: 15px; line-height: 1.6;
+    overflow-wrap: anywhere; min-width: 0;
+  }
+  .support-login-card .field { margin-top: 16px; }
+  .support-login-card .field label {
+    font-size: 15px; font-weight: 700;
+  }
+  .support-login-card .field input {
+    min-block-size: 56px; border-radius: 14px; font-size: 16px;
+  }
+  .support-login-card .field small {
+    display: block; margin-top: 8px;
+    font-size: 14px; line-height: 1.55;
+    overflow-wrap: anywhere;
+  }
+  .support-login-card .modal-actions {
+    flex-direction: column; margin-top: 18px;
+  }
+  .support-login-card .modal-actions > button {
+    width: 100%; min-block-size: 56px; border-radius: 14px;
+    margin-top: 0;
+  }
+}
