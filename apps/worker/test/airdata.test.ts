@@ -221,6 +221,19 @@ describe("AirdataDevBookProvider (#162)", () => {
       ],
     });
     expect(parsed?.flightNumbers).toEqual(["855", "824", "210"]);
+    // QA #287: separators other than a hyphen and a multi-letter
+    // operational suffix must not resurrect the designator digit;
+    // "9G/0" is no flight number, not flight "90".
+    const separated = parseBookingResponse({
+      ...DRAFT_RESPONSE,
+      itineraries: [
+        { segments: [{ flightNumber: "9G/855" }] },
+        { segments: [{ flightNumber: "9G.0824" }] },
+        { segments: [{ flightNumber: "9G855AB" }] },
+        { segments: [{ flightNumber: "9G/0", flightNOP: "VN-210" }] },
+      ],
+    });
+    expect(separated?.flightNumbers).toEqual(["855", "824", "855", "210"]);
     // Expected side: snapshot "9G855"/"9G824" vs retrieve "855"/"824"
     // must not inconclusive-mismatch after QR payment.
     const provider = new AirdataDevBookProvider(CONFIG, (async () => ({

@@ -302,15 +302,17 @@ function flightDigits(raw: unknown): string {
   if (typeof raw === "number") {
     return Number.isSafeInteger(raw) && raw > 0 ? String(raw) : "";
   }
-  // Spaces go ("9G 855"); a hyphen only between designator and
-  // digits ("9G-855") — a leading sign stays for the garbage check.
+  // Spaces go ("9G 855"); a separator only between designator and
+  // digits ("9G-855", "9G/855") — a leading sign stays for the
+  // garbage check. QA #287: other separators fell through to
+  // digit extraction ("9G/855" -> "9855", "9G/0" invented "90").
   const text = str(raw).trim().toUpperCase().replace(/\s/g, "")
-    .replace(/^([A-Z0-9]{2})-(\d)/, "$1$2");
+    .replace(/^([A-Z0-9]{2})[^A-Z0-9]+(\d)/, "$1$2");
   if (/^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(text) &&
       !/^\d+$/.test(text)) {
     return "";
   }
-  const designated = /^(?:[A-Z][A-Z0-9]|[0-9][A-Z])(\d+)[A-Z]?$/.exec(text);
+  const designated = /^(?:[A-Z][A-Z0-9]|[0-9][A-Z])(\d+)[A-Z]*$/.exec(text);
   const digits = designated ? designated[1] : text.replace(/\D/g, "");
   return digits.replace(/^0+/, "");
 }
