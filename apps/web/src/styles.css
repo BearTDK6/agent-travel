@@ -1308,3 +1308,35 @@ input[type="date"]::-webkit-datetime-edit { text-align: left; }
     align-items: center; justify-content: center; font-size: 16px;
   }
 }
+
+/* #170 slice 21: hộp thanh toán mobile app-like. Số tiền là thứ
+   khách phải quét đầu tiên nên nổi bật 26px tabular; đếm ngược
+   phiên dạng chip pill. Chỉ CSS mobile + 2 class gắn ở App.tsx
+   (payment-amount/payment-countdown); desktop, câu chữ, aria
+   (countdown ngoài live region, OTA-048) và nghiệp vụ giữ nguyên. */
+@media (max-width: 767px) {
+  .payment-box { border-radius: 16px; padding: 16px; }
+  .payment-box h3 { font-size: 19px; line-height: 1.3; margin-bottom: 8px; }
+  .payment-box p { font-size: 15px; line-height: 1.55; }
+  .payment-amount strong {
+    display: block; margin-top: 2px;
+    font-size: 26px; line-height: 1.2; font-weight: 800;
+    font-variant-numeric: tabular-nums; white-space: nowrap;
+  }
+  .payment-countdown {
+    display: inline-block; padding: 1px 10px;
+    border-radius: var(--radius-pill); background: var(--surface);
+    border: 1px solid var(--success-border);
+    font-weight: 700; font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .payment-box .btn {
+    display: flex; width: 100%; min-height: 52px;
+    align-items: center; justify-content: center;
+    font-size: 16px; text-align: center;
+  }
+  /* Specificity phải thắng rule slice 13 (.card.order .payment-box .btn). */
+  .card.order .payment-box .btn.primary,
+  .payment-box .btn.primary { min-height: 56px; font-size: 17px; }
+  .payment-box .alert { font-size: 15px; line-height: 1.55; }
+}

@@ -2143,7 +2143,7 @@ function PaymentBox(p: { config: SystemConfig; order: Order }) {
           Trạng thái thanh toán: {paymentStatusLabel(status.status)}.
         </p>
       )}
-      <p>{status?.amountVnd != null || tx
+      <p className="payment-amount">{status?.amountVnd != null || tx
         ? <>Số tiền phiên thanh toán (máy chủ ghi nhận): <strong>{formatVnd(amountVnd)}</strong></>
         : <>Tổng tiền cần thanh toán: <strong>{formatVnd(amountVnd)}</strong>
             {(order.holdUntil || order.payBy) && (
@@ -2171,7 +2171,7 @@ function PaymentBox(p: { config: SystemConfig; order: Order }) {
           <p>Phiên thanh toán đang mở
             {status?.expiresAt && (
               <> — hết hạn lúc <strong>{formatDateTimeVi(status.expiresAt)}</strong>
-                {" "}(còn <span aria-hidden="true">{formatCountdown(countdown)}</span>)</>
+                {" "}(còn <span className="payment-countdown" aria-hidden="true">{formatCountdown(countdown)}</span>)</>
             )}.</p>
           {screenState === "waiting-reconciliation" && (
             <p role="status">Đang đối soát với cổng thanh toán… Kết quả chỉ được ghi nhận
