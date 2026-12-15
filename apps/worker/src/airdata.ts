@@ -350,22 +350,32 @@ export function parseBookingResponse(body: unknown): ParsedBooking | null {
   // not block the real root fallback (same class as blank strings).
   const bookingPricing = isRec(booking.pricingInfo) ? booking.pricingInfo : {};
   const rootPricing = isRec(root.pricingInfo) ? root.pricingInfo : {};
+  const bodyPricing = isRec(body.pricingInfo) ? body.pricingInfo : {};
   // #171: amounts may arrive as numeric strings (as the QR amount
   // can); a string/negative/sub-đồng paymentAmount must not hide
   // the fare total — bookedTotal/priceDelta drive price-mismatch
   // detection after payment.
+  // #171 QA #284: body is the last fallback here too — fare/pax/
+  // itinerary fields sitting at body level behind a data/booking
+  // wrapper were dropped, losing price-mismatch and schedule-change
+  // detection after payment.
   const fareTotal =
     amount(booking.paymentAmount) || amount(root.paymentAmount) ||
+    amount(body.paymentAmount) ||
     amount(booking.totalAmountToBePaid) || amount(root.totalAmountToBePaid) ||
+    amount(body.totalAmountToBePaid) ||
     amount(bookingPricing.total) || amount(rootPricing.total) ||
-    amount(booking.priceHold) || amount(root.priceHold) || 0;
+    amount(bodyPricing.total) ||
+    amount(booking.priceHold) || amount(root.priceHold) ||
+    amount(body.priceHold) || 0;
   const firstNonEmptyArray = (...values: unknown[]): unknown[] | null => {
     for (const v of values) if (Array.isArray(v) && v.length) return v;
     return null;
   };
-  const paxLists = firstNonEmptyArray(booking.paxLists, root.paxLists);
-  const itineraries =
-    firstNonEmptyArray(booking.itineraries, root.itineraries) ?? [];
+  const paxLists = firstNonEmptyArray(
+    booking.paxLists, root.paxLists, body.paxLists);
+  const itineraries = firstNonEmptyArray(
+    booking.itineraries, root.itineraries, body.itineraries) ?? [];
   const flightNumbers: string[] = [];
   for (const it of itineraries.filter(isRec)) {
     const segments = Array.isArray(it.segments) ? it.segments : [];

@@ -574,6 +574,46 @@ describe("AirdataDevBookProvider (#162)", () => {
     expect(inner?.paymentStatus).toBe("PENDING_PAYMENT");
     expect(inner?.pnr).toBe("INNER1");
   });
+
+  it("body-level fare/pax/itineraries never hidden by wrapper (#171 QA #284)", () => {
+    // Fare/pax/flights at body level behind a data wrapper: dropping
+    // them loses price-mismatch + schedule-change detection.
+    const outer = parseBookingResponse({
+      paymentAmount: 1940362,
+      paxLists: [{}, {}],
+      itineraries: [{ segments: [{ flightNumber: "VN123" }] }],
+      data: { booking: { bookingCode: "DRAFT-TEST1" } },
+    });
+    expect(outer?.fareTotalVnd).toBe(1940362);
+    expect(outer?.passengerCount).toBe(2);
+    expect(outer?.flightNumbers).toEqual(["123"]);
+    // pricingInfo/priceHold at body level count too; empty inner
+    // arrays do not block the body fallback.
+    const priced = parseBookingResponse({
+      pricingInfo: { total: 1500000 },
+      paxLists: [{}],
+      booking: {
+        bookingCode: "DRAFT-TEST1", paxLists: [], itineraries: [],
+      },
+    });
+    expect(priced?.fareTotalVnd).toBe(1500000);
+    expect(priced?.passengerCount).toBe(1);
+    // Booking/root real values still win over body.
+    const inner = parseBookingResponse({
+      paymentAmount: 9999999, paxLists: [{}, {}, {}],
+      itineraries: [{ segments: [{ flightNumber: "VN999" }] }],
+      data: {
+        booking: {
+          bookingCode: "DRAFT-TEST1", paymentAmount: 1000000,
+          paxLists: [{}],
+          itineraries: [{ segments: [{ flightNumber: "VN111" }] }],
+        },
+      },
+    });
+    expect(inner?.fareTotalVnd).toBe(1000000);
+    expect(inner?.passengerCount).toBe(1);
+    expect(inner?.flightNumbers).toEqual(["111"]);
+  });
 });
 
 /** Minimal DB stand-in for the airdata dispatch/retrieve paths. */
