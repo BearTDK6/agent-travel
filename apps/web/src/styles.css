@@ -1714,3 +1714,47 @@ input[type="date"]::-webkit-datetime-edit { text-align: left; }
     color: var(--primary); font-size: 16px; line-height: 1;
   }
 }
+
+/* #170 slice 31: trạng thái rỗng kết quả mobile app-like. Slice 12
+   mới cho nút full-width; thẻ vẫn phẳng, chữ nhỏ, không điểm nhấn
+   nên màn "không có chuyến" trông như lỗi. Nay <=767px: thẻ viền
+   dashed tint primary, icon máy bay vòng tròn gradient tint
+   primary→accent (trang trí, alt text rỗng), chữ dễ đọc, nút xóa
+   bộ lọc lớn. Chỉ CSS mobile; markup, handler, aria và desktop
+   >=768px giữ nguyên; màu qua biến SystemConfig. */
+@media (max-width: 767px) {
+  .empty-state {
+    border-radius: 20px; padding: 28px 20px;
+    border: 1.5px dashed var(--border);
+    border-color: color-mix(in srgb, var(--primary) 38%, var(--border));
+    box-shadow: var(--shadow-card);
+  }
+  .empty-state::before {
+    content: "✈" / "";
+    display: grid; place-items: center;
+    width: 72px; height: 72px; margin: 0 auto var(--space-4);
+    border-radius: 50%; font-size: 32px; line-height: 1;
+    color: var(--primary);
+    background: var(--bg);
+    background: linear-gradient(135deg,
+      color-mix(in srgb, var(--primary) 14%, var(--surface)),
+      color-mix(in srgb, var(--accent) 16%, var(--surface)));
+    border: 1px solid var(--border);
+  }
+  .empty-state p {
+    font-size: 15px; line-height: 1.65;
+    max-width: 36ch; margin: 0 auto;
+    overflow-wrap: anywhere;
+  }
+  .empty-state .btn {
+    min-height: 56px; margin-top: var(--space-4);
+    border-radius: 14px; font-size: 16px;
+    touch-action: manipulation; -webkit-tap-highlight-color: transparent;
+    transition: transform .12s ease;
+  }
+  .empty-state .btn:active { transform: scale(.98); }
+}
+@media (max-width: 767px) and (prefers-reduced-motion: reduce) {
+  .empty-state .btn { transition: none; }
+  .empty-state .btn:active { transform: none; }
+}
