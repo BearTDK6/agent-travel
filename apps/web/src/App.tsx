@@ -405,14 +405,18 @@ export default function App() {
         </div>
       </header>
       <main className="container" id="noi-dung" ref={mainRef} tabIndex={-1}>
-        <ol className="steps" aria-label="Các bước đặt vé">
-          {["Tìm chuyến", "Chuyến & gói", "Hành khách", "Giữ chỗ"].map((label, i) => (
-            <li key={label} className={i === stepIdx ? "active" : i < stepIdx ? "done" : ""}
-              aria-current={i === stepIdx ? "step" : undefined}>
-              <span className="step-num">{i + 1}</span><span className="step-label">{label}</span>
-            </li>
-          ))}
-        </ol>
+        {/* #170 slice 20: thanh bước chỉ thuộc luồng đặt vé; màn
+            Tra cứu/Hỗ trợ/404 (stepIdx=-1) không hiện bước nào. */}
+        {stepIdx >= 0 && (
+          <ol className="steps" aria-label="Các bước đặt vé">
+            {["Tìm chuyến", "Chuyến & gói", "Hành khách", "Giữ chỗ"].map((label, i) => (
+              <li key={label} className={i === stepIdx ? "active" : i < stepIdx ? "done" : ""}
+                aria-current={i === stepIdx ? "step" : undefined}>
+                <span className="step-num">{i + 1}</span><span className="step-label">{label}</span>
+              </li>
+            ))}
+          </ol>
+        )}
         {sessionError && screen !== "order" && screen !== "lookup" && screen !== "support" && screen !== "not-found" && (
           <p className="alert warn" role="alert">{sessionError}{" "}
             <button type="button" className="btn ghost" disabled={sessionRetrying}
@@ -422,7 +426,12 @@ export default function App() {
           </p>
         )}
         {screen === "not-found" && (
-          <section className="card" role="alert">
+          <section className="card state-screen" role="alert">
+            <span className="state-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" focusable="false">
+                <circle cx="11" cy="11" r="7" /><path d="m21 21-4.3-4.3" /><path d="M8.5 8.5l5 5M13.5 8.5l-5 5" />
+              </svg>
+            </span>
             <h1>Không tìm thấy trang</h1>
             <p>Đường dẫn này không thuộc ứng dụng đặt vé. Kiểm tra lại
               đường dẫn, hoặc quay về tìm chuyến.</p>
@@ -435,7 +444,15 @@ export default function App() {
         {screen === "support" && (
           <SupportChunkBoundary onExit={resetToSearch}>
             <Suspense fallback={(
-              <section className="card" role="status" aria-live="polite">
+              <section className="card state-screen" role="status" aria-live="polite">
+                <span className="state-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" focusable="false">
+                    <path d="M4 13a8 8 0 0 1 16 0" />
+                    <rect x="2" y="13" width="4" height="7" rx="2" />
+                    <rect x="18" y="13" width="4" height="7" rx="2" />
+                    <path d="M20 20a4 4 0 0 1-4 2h-3" />
+                  </svg>
+                </span>
                 <p>Đang tải màn hình hỗ trợ nội bộ…</p>
               </section>
             )}>
@@ -477,7 +494,16 @@ export default function App() {
           <OrderScreen key={orderId} config={config} orderId={orderId} onNewBooking={resetToSearch} />
         )}
         {screen === "order" && !orderId && (
-          <section className="card"><p>Không tìm thấy mã đơn trong đường dẫn.</p>
+          <section className="card state-screen" role="alert">
+            <span className="state-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" focusable="false">
+                <path d="M3 9V7a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v2a3 3 0 0 0 0 6v2a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-2a3 3 0 0 0 0-6Z" />
+                <path d="M13 5v2M13 11v2M13 17v2" />
+              </svg>
+            </span>
+            <h1>Thiếu mã đơn</h1>
+            <p>Không tìm thấy mã đơn trong đường dẫn. Kiểm tra lại liên
+              kết, hoặc tìm chuyến mới.</p>
             <button type="button" className="btn primary" onClick={resetToSearch}>Tìm chuyến mới</button>
           </section>
         )}

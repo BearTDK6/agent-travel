@@ -1276,3 +1276,35 @@ input[type="date"]::-webkit-datetime-edit { text-align: left; }
   .summary-card .btn.big { min-height: 56px; font-size: 17px; }
   .summary-card .btn.ghost { min-height: 52px; }
 }
+
+/* #170 slice 20: màn trạng thái app-like (404, thiếu mã đơn, đang
+   tải hỗ trợ) + thanh bước chỉ ở luồng đặt vé (App.tsx stepIdx>=0).
+   Trước đây 3 màn này là thẻ chữ trơn và thanh bước hiện cả ở
+   Tra cứu/Hỗ trợ/404. Màu biểu tượng theo var(--primary) từ
+   SystemConfig, không hard-code brand. */
+.state-screen { text-align: center; }
+.state-screen .state-icon {
+  display: grid; place-items: center;
+  width: 72px; height: 72px; margin: 4px auto 14px;
+  border-radius: 50%; background: var(--bg); color: var(--primary);
+}
+.state-screen .state-icon svg {
+  width: 36px; height: 36px; fill: none; stroke: currentColor;
+  stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round;
+}
+.state-screen h1 { margin: 0 0 8px; font-size: 24px; line-height: 1.3; }
+.state-screen p {
+  max-width: 46ch; margin: 0 auto 18px;
+  color: var(--muted); font-size: 15px; line-height: 1.6;
+}
+@media (min-width: 768px) {
+  .state-screen { max-width: 560px; margin-inline: auto; padding: 36px 32px; }
+  .state-screen .btn { min-width: 220px; min-height: 48px; }
+}
+@media (max-width: 767px) {
+  .state-screen { border-radius: 16px; padding: 28px 20px; }
+  .state-screen .btn {
+    display: flex; width: 100%; min-height: 52px;
+    align-items: center; justify-content: center; font-size: 16px;
+  }
+}
