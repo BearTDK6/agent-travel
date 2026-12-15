@@ -535,6 +535,11 @@ export interface DerivedSupportOperations {
   discrepancyReasons: SupportDiscrepancyReason[];
   paymentState: SupportPaymentState;
   paidAmountVnd: number;
+  /** #171: part of paidAmountVnd the provider/agency collected itself
+   *  (Airdata QR, no gateway transaction of ours); 0 otherwise. When
+   *  > 0 there is no record-refund candidate — cancel/refund is the
+   *  manual agency flow, never a gateway recording. */
+  providerPaidAmountVnd: number;
   refundedTotalVnd: number;
   refundableVnd: number;
   resultAt: string | null;
@@ -1112,6 +1117,7 @@ export function deriveSupportOperations(
     discrepancyReasons: reasons,
     paymentState,
     paidAmountVnd,
+    providerPaidAmountVnd,
     refundedTotalVnd,
     refundableVnd,
     resultAt,

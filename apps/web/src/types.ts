@@ -230,6 +230,9 @@ export interface SupportOperations {
     state: "none" | "open" | "expired" | "failed"
       | "paid" | "late-paid" | "partially-refunded" | "refunded";
     paidAmountVnd: number;
+    /** #171: agency/provider-collected amount (manual agency refund,
+     *  no gateway record-refund); absent/0 for gateway orders. */
+    providerPaidAmountVnd?: number;
     refundedTotalVnd: number;
     refundableVnd: number;
     resultAt: string | null;

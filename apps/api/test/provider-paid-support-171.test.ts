@@ -36,6 +36,9 @@ describe("#171 provider-paid support operations", () => {
     const ops = deriveSupportOperations(order(), NO_FACTS, NOW);
     expect(ops.paymentState).toBe("paid");
     expect(ops.paidAmountVnd).toBe(1_940_362);
+    // The whole amount is agency-held: support must show the manual
+    // agency refund flow, not a gateway record-refund.
+    expect(ops.providerPaidAmountVnd).toBe(1_940_362);
     expect(ops.refundableVnd).toBe(1_940_362);
     expect(ops.refundedTotalVnd).toBe(0);
     expect(ops.queues).toEqual(["paid-not-ticketed"]);
@@ -52,6 +55,7 @@ describe("#171 provider-paid support operations", () => {
       NO_FACTS, NOW,
     );
     expect(ops.paidAmountVnd).toBe(1_900_000);
+    expect(ops.providerPaidAmountVnd).toBe(1_900_000);
     expect(ops.queues).toEqual(["paid-not-ticketed"]);
   });
 
@@ -64,6 +68,7 @@ describe("#171 provider-paid support operations", () => {
     ]) {
       const ops = deriveSupportOperations(order(overrides), NO_FACTS, NOW);
       expect(ops.paidAmountVnd).toBe(0);
+      expect(ops.providerPaidAmountVnd).toBe(0);
       expect(ops.queues).toEqual([]);
       expect(ops.paymentState).toBe("none");
     }
@@ -85,6 +90,7 @@ describe("#171 provider-paid support operations", () => {
     };
     const ops = deriveSupportOperations(order(), facts, NOW);
     expect(ops.paidAmountVnd).toBe(1_900_000);
+    expect(ops.providerPaidAmountVnd).toBe(0);
     expect(ops.refundTransactionId).toBe("fake-tx-171");
   });
 });

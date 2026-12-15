@@ -853,8 +853,14 @@ export interface SupportOperations {
   discrepancyReasons: SupportDiscrepancyReason[];
   payment: {
     state: SupportPaymentState;
-    /** Sum of PAID/LATE_PAID/REFUNDED transaction amounts, VND. */
+    /** Sum of PAID/LATE_PAID/REFUNDED transaction amounts, VND, plus
+     *  any providerPaidAmountVnd below (never both rails at once). */
     paidAmountVnd: number;
+    /** #171: amount the provider/agency collected itself (Airdata QR,
+     *  no gateway transaction); 0/absent for gateway-collected orders.
+     *  > 0 means cancel/refund is manual via the agency — there is no
+     *  record-refund action for this money. */
+    providerPaidAmountVnd?: number;
     /** Cumulative recorded refunds for the order, VND. */
     refundedTotalVnd: number;
     /** paidAmountVnd - refundedTotalVnd, floored at 0. */

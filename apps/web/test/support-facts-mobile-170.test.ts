@@ -17,7 +17,10 @@ describe("#170 slice 37 lưới thông tin ca hỗ trợ mobile", () => {
     expect(support).toContain("<dt>PNR (đã che)</dt>");
     expect(support).toContain("<dt>Liên hệ (đã che)</dt>");
     expect(support).toContain("<h4>Vận hành tiền / vé</h4>");
-    expect(support).toContain("<dt>Còn có thể ghi hoàn</dt>");
+    // #171: refundable label is conditional — agency-held QR money
+    // (manual agency refund) vs gateway money recordable in-system.
+    expect(support).toContain("Agency đang giữ (hoàn thủ công)");
+    expect(support).toContain("Còn có thể ghi hoàn");
   });
 
   it("chỉ mobile <=767px, lưới 2 cột thẻ mini nền token bo 14", () => {

@@ -1062,6 +1062,22 @@ const SUPPORT_PAYMENT_STATE_LABELS: Record<string, string> = {
 export function supportPaymentStateLabel(state: string): string {
   return SUPPORT_PAYMENT_STATE_LABELS[state] ?? state;
 }
+/** #171: true when the money sits with the provider/agency (Airdata
+ *  QR) rather than our gateway — cancel/refund is then the manual
+ *  agency flow; there is no record-refund action for it and staff
+ *  must not promise an automatic refund. Older API payloads without
+ *  the field read as gateway-collected. */
+export function supportProviderPaidAmountVnd(
+  payment: { providerPaidAmountVnd?: number } | undefined,
+): number {
+  const value = payment?.providerPaidAmountVnd;
+  return typeof value === "number" && Number.isFinite(value) && value > 0
+    ? value : 0;
+}
+export const SUPPORT_PROVIDER_PAID_NOTICE =
+  "Tiền do agency/provider giữ (khách đã trả qua QR phía hãng), không nằm ở cổng thanh toán của OTA. " +
+  "Không có API hủy/hoàn: cần hủy/hoàn thì xử lý thủ công qua agency, không ghi hoàn gateway " +
+  "và không hứa khách hoàn tự động; ghi lại mã đối chiếu đã làm sạch vào ghi chú ca.";
 const SUPPORT_TICKETING_STATE_LABELS: Record<string, string> = {
   "not-started": "Chưa xuất vé",
   issuing: "Đang xuất vé",

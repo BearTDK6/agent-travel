@@ -673,6 +673,7 @@ function supportOrderView(
     payment: {
       state: derived.paymentState,
       paidAmountVnd: derived.paidAmountVnd,
+      providerPaidAmountVnd: derived.providerPaidAmountVnd,
       refundedTotalVnd: derived.refundedTotalVnd,
       refundableVnd: derived.refundableVnd,
       resultAt: derived.resultAt,

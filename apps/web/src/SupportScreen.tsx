@@ -3,11 +3,13 @@ import { ApiError, supportApi } from "./api.js";
 import { PASSENGER_LABEL, formatDateTimeVi, formatDateVi, formatVnd } from "./format.js";
 import {
   DEFAULT_SUPPORT_FILTERS, EMPTY_SUPPORT_REFUND_FORM, SUPPORT_NOTE_MAX_CHARS,
-  SUPPORT_QUEUES, SUPPORT_REFUND_REASONS, SUPPORT_STATUSES,
+  SUPPORT_PROVIDER_PAID_NOTICE, SUPPORT_QUEUES, SUPPORT_REFUND_REASONS,
+  SUPPORT_STATUSES,
   SupportIdempotencyKeeper, allowedSupportActions, buildSupportQuery,
   parseSupportRefundAmount, sortSupportCasesByDeadline, supportDeadline,
   supportDeadlineState, supportDiscrepancyReasonLabel, supportErrorMessage,
-  supportLastCheckedAt, supportPaymentStateLabel, supportRefundFingerprint,
+  supportLastCheckedAt, supportPaymentStateLabel, supportProviderPaidAmountVnd,
+  supportRefundFingerprint,
   supportStatusLabel, supportTicketingFingerprint, supportTicketingStateLabel,
   supportTimeline, validateSupportFilters, validateSupportNote,
   validateSupportRefund,
@@ -376,6 +378,9 @@ export default function SupportScreen(p: { onExit: () => void }) {
                       {c.operations.payment.refundedTotalVnd > 0
                         ? ` · đã ghi hoàn ${formatVnd(c.operations.payment.refundedTotalVnd)}`
                         : ""}
+                      {supportProviderPaidAmountVnd(c.operations.payment) > 0
+                        ? " · agency giữ tiền (hoàn thủ công)"
+                        : ""}
                       {" · Vé: "}
                       {supportTicketingStateLabel(c.operations.ticketing.state)}
                       {c.operations.ticketing.documents.length > 0
@@ -446,7 +451,10 @@ export default function SupportScreen(p: { onExit: () => void }) {
                 </dd></div>
                 <div><dt>Đã thu</dt><dd>{formatVnd(detail.operations.payment.paidAmountVnd)}</dd></div>
                 <div><dt>Đã ghi hoàn</dt><dd>{formatVnd(detail.operations.payment.refundedTotalVnd)}</dd></div>
-                <div><dt>Còn có thể ghi hoàn</dt><dd>{formatVnd(detail.operations.payment.refundableVnd)}</dd></div>
+                <div><dt>{supportProviderPaidAmountVnd(detail.operations.payment) > 0
+                  ? "Agency đang giữ (hoàn thủ công)"
+                  : "Còn có thể ghi hoàn"}</dt>
+                  <dd>{formatVnd(detail.operations.payment.refundableVnd)}</dd></div>
                 <div><dt>Vé</dt><dd>{supportTicketingStateLabel(detail.operations.ticketing.state)}</dd></div>
                 {detail.operations.ticketing.documents.length > 0 && (
                   <div><dt>Chứng từ (đã che)</dt><dd>
@@ -463,6 +471,11 @@ export default function SupportScreen(p: { onExit: () => void }) {
                   </dd></div>
                 )}
               </dl>
+              {supportProviderPaidAmountVnd(detail.operations.payment) > 0 && (
+                <p className="alert warn" role="alert">
+                  {SUPPORT_PROVIDER_PAID_NOTICE}
+                </p>
+              )}
               {detail.operations.discrepancyReasons.length > 0 && (
                 <p className="alert warn" role="alert">
                   Chênh lệch cần xử lý: {detail.operations.discrepancyReasons
