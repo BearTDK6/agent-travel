@@ -675,8 +675,10 @@ export function orderTrackingView(order: {
     }
     case "AWAITING_PAYMENT":
       // #162: provider draft awaiting payment — not held, no PNR,
-      // never payable here, never re-book.
-      return { ...base, category: "awaiting-payment", doNotRebook: true };
+      // never payable here, never re-book. #171: keep polling (GET
+      // only) so the post-QR-payment transition to HELD with a PNR
+      // appears without a manual reload.
+      return { ...base, category: "awaiting-payment", shouldPoll: true, doNotRebook: true };
     case "TICKETED":
       // OTA-056: issued and verified — no payment, no polling, and
       // never a second booking for the same trip.

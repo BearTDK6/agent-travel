@@ -59,6 +59,11 @@ describe("orderTrackingView (OTA-035)", () => {
       .toMatchObject({ category: "ticketed", showPayment: false, shouldPoll: false, doNotRebook: true });
   });
 
+  it("AWAITING_PAYMENT (#171) polls for the post-QR PNR, payment hidden", () => {
+    expect(orderTrackingView({ status: "AWAITING_PAYMENT" }))
+      .toMatchObject({ category: "awaiting-payment", showPayment: false, shouldPoll: true, doNotRebook: true });
+  });
+
   it("an unrecognised status is treated as unknown, never payable", () => {
     const v = orderTrackingView({ status: "SOMETHING_NEW", holdCode: "X", pnr: "Y", bookedTotalPriceVnd: 1 });
     expect(v).toMatchObject({ category: "unknown", showPayment: false, shouldPoll: true, doNotRebook: true });

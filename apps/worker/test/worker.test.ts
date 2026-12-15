@@ -9,6 +9,7 @@ import {
   holdCodeFor,
   isPriceMismatch,
   lookupByReference,
+  providerHoldDeadline,
   reconcileBackoffMs,
   pnrFor,
   processOnce,
@@ -16,6 +17,7 @@ import {
   retrieveBooking,
   type Db,
   type DbClient,
+  type HoldProvider,
   type QueryResult,
 } from "../src/hold.js";
 
@@ -42,6 +44,8 @@ interface FakeOrder {
   scenario: string | null;
   hold_code: string | null;
   hold_until: Date | null;
+  /** #162/#171: Airdata draft booking code. */
+  provider_booking_code: string | null;
   total_price_vnd: number;
   service_fee_vnd: number;
   pnr: string | null;
@@ -543,6 +547,13 @@ class FakeDb implements Db {
       order.updated_at = now;
       return { rows: [], rowCount: 1 };
     }
+    // #171: record the provider booking code on a held order.
+    if (sql.startsWith("UPDATE orders SET provider_booking_code")) {
+      const [orderId, code] = params as [string, string];
+      const order = this.mustOrder(orderId);
+      order.provider_booking_code = order.provider_booking_code ?? code;
+      return { rows: [], rowCount: 1 };
+    }
     // OTA-030: provider rejection — never overwrites an already HELD order.
     if (sql.startsWith("UPDATE orders") && sql.includes("SET status = 'REJECTED'")) {
       const [now, orderId] = params as [Date, string];
@@ -648,6 +659,7 @@ function seed(
     scenario: null,
     hold_code: null,
     hold_until: null,
+    provider_booking_code: null,
     total_price_vnd: 1_500_000,
     service_fee_vnd: 50_000,
     pnr: null,
@@ -715,6 +727,58 @@ describe("holdCodeFor", () => {
     expect(code).toMatch(/^MUSE[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{6}$/);
     expect(holdCodeFor("client-ref-1")).toBe(code);
     expect(holdCodeFor("client-ref-2")).not.toBe(code);
+  });
+});
+
+describe("providerHoldDeadline (#171 post-QR-payment)", () => {
+  it("provider deadline string is used as-is", () => {
+    expect(providerHoldDeadline("2026-12-16T10:00:00+07:00", T0)?.toISOString())
+      .toBe("2026-12-16T03:00:00.000Z");
+  });
+
+  it("explicit null (PNR, no timeHold) stays null — never invented", () => {
+    expect(providerHoldDeadline(null, T0)).toBeNull();
+  });
+
+  it("unparseable provider deadline stays null", () => {
+    expect(providerHoldDeadline("not-a-date", T0)).toBeNull();
+  });
+
+  it("undefined (fake provider) keeps the fixed demo window", () => {
+    expect(providerHoldDeadline(undefined, T0)?.getTime())
+      .toBe(T0.getTime() + HOLD_DURATION_MS);
+  });
+
+  it("book held with PNR but no deadline: HELD, deadlines null everywhere", async () => {
+    const db = new FakeDb();
+    const { order } = seed(db);
+    const provider: HoldProvider = {
+      needsBookingInput: false,
+      async book() {
+        return {
+          outcome: "held", pnr: "PNR171", providerBookingCode: "DRAFT-171",
+          holdUntil: null, confirmedTotalVnd: 1_500_000, priceDeltaVnd: 0,
+          reason: null,
+          legs: [{
+            direction: "outbound", status: "HELD", pnr: "PNR171",
+            holdCode: "DRAFT-171", totalPriceVnd: 1_450_000,
+            departureAt: null, reason: null, scheduleChanged: false,
+          }],
+        };
+      },
+      async lookup() { throw new Error("not called"); },
+      async retrieve() { throw new Error("not called"); },
+    };
+
+    expect(await processOnce(db, T0, provider)).toMatchObject({ action: "held" });
+    expect(order.status).toBe("HELD");
+    expect(order.pnr).toBe("PNR171");
+    expect(order.hold_until).toBeNull();
+    expect(order.pay_by).toBeNull();
+    expect(order.payment_lock_expires_at).toBeNull();
+    expect(db.orderPnrs).toHaveLength(1);
+    expect(db.orderPnrs[0].hold_until).toBeNull();
+    expect(db.orderPnrs[0].pay_by).toBeNull();
   });
 });
 

@@ -189,6 +189,15 @@ export const api = {
     }),
   getOrder: (orderId: string) =>
     request<Order>(`/api/v1/orders/${encodeURIComponent(orderId)}`),
+  // #171: customer reports the QR was scanned — queue a provider
+  // re-read (retrieve). The API only queues; the worker applies the
+  // provider state, so this never re-sends Book or charges anything.
+  // Poll GET /orders/:id afterwards for the applied PNR/status.
+  requestRetrieve: (orderId: string) =>
+    request<{ retrieveId: string; orderId: string; status: string }>(
+      `/api/v1/orders/${encodeURIComponent(orderId)}/retrieve`,
+      { method: "POST", body: "{}" },
+    ),
   // OTA-058: open (or reuse) the payment session. Body is empty on
   // purpose — the amount is the server-side order snapshot, the
   // client never sends one. Reuse returns the same OPEN transaction

@@ -2443,6 +2443,21 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
   const [error, setError] = useState<string | null>(null);
   const [pollRound, setPollRound] = useState(0);
   const [polling, setPolling] = useState(true);
+  // #171: "đã quét QR" re-check — queue a provider retrieve, then
+  // restart the GET poll so the applied PNR/status shows up.
+  const [retrieveBusy, setRetrieveBusy] = useState(false);
+  const [retrieveNote, setRetrieveNote] = useState<string | null>(null);
+  async function requestRetrieve() {
+    if (retrieveBusy) return;
+    setRetrieveBusy(true); setRetrieveNote(null);
+    try {
+      await api.requestRetrieve(p.orderId);
+      setRetrieveNote("Đã gửi yêu cầu kiểm tra lại với hãng — trạng thái sẽ tự cập nhật tại đây, vui lòng không đặt lại và không thanh toán lại.");
+      setPollRound((r) => r + 1);
+    } catch (e) {
+      setRetrieveNote(e instanceof Error ? e.message : "Chưa gửi được yêu cầu kiểm tra lại. Vui lòng thử lại.");
+    } finally { setRetrieveBusy(false); }
+  }
   // OTA-070: previous order status observed in this page session —
   // hold_created/ticket_issued fire only on observed transitions
   // (plus the checkout-submitted flag), so reloading a HELD or
@@ -2646,6 +2661,13 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
               <p>Mã đơn phía hãng: <strong className="hold-code">{order.providerBookingCode}</strong></p>
             )}
             {order.nextStep && <p>{order.nextStep}</p>}
+            <p>
+              <button type="button" className="btn primary" disabled={retrieveBusy}
+                onClick={() => void requestRetrieve()}>
+                {retrieveBusy ? "Đang kiểm tra lại…" : "Tôi đã quét QR — kiểm tra lại"}
+              </button>
+            </p>
+            {retrieveNote && <p role="status">{retrieveNote}</p>}
           </div>
         )}
         {tracking.category === "unknown" && order.status !== "UNKNOWN" && order.status !== "SUPPORT_REVIEW" && (

@@ -57,6 +57,23 @@ import { resolveAirdataConfig, resolveProviderMode } from "./provider-mode.js";
 export type { LegDirection, LegStatus, ProviderLeg } from "./legs.js";
 
 export const HOLD_DURATION_MS = 2 * 60 * 60 * 1000; // hold_until = now + 2h
+
+/** #171: resolve the hold deadline a provider reported.
+ *  - string: the provider deadline (Airdata `timeHold`) — use as-is.
+ *  - null: the provider explicitly has no deadline (PNR issued after
+ *    QR payment but `timeHold` missing/unparseable) — keep null,
+ *    never invent one; a null payment lock never expires the order.
+ *  - undefined: the fake provider, which reports no deadline field —
+ *    the fixed demo window applies. */
+export function providerHoldDeadline(
+  holdUntil: string | null | undefined,
+  now: Date,
+): Date | null {
+  if (holdUntil === undefined) return new Date(now.getTime() + HOLD_DURATION_MS);
+  if (holdUntil === null) return null;
+  const parsed = new Date(holdUntil);
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
 export const RECONCILE_AFTER_MS = 5_000; // UNKNOWN -> reconcile after ~5s
 export const STALE_DISPATCHING_MS = 30_000; // DISPATCHING older than this is stale
 /** OTA-032: inconclusive reconcile lookups allowed before support. */
@@ -971,6 +988,21 @@ const TAKE_PAYMENT_LOCK_SQL = `
       updated_at = $1::timestamptz
   WHERE id = $3`;
 
+/** #171: the provider issued a PNR but gave no hold deadline
+ *  (holdUntil === null). Dispatch already took a fixed-window
+ *  payment lock — clear it so no invented deadline can expire the
+ *  order or be shown to the customer. */
+async function clearInventedDeadline(
+  client: DbClient,
+  orderId: string,
+  now: Date,
+): Promise<void> {
+  await client.query(
+    "UPDATE orders SET pay_by = NULL, payment_lock_expires_at = NULL, updated_at = $1::timestamptz WHERE id = $2",
+    [now, orderId],
+  );
+}
+
 const CLAIM_PENDING_SQL = `
   SELECT id, order_id, client_ref, scenario, status, attempts, reconcile_attempts
   FROM hold_commands
@@ -1079,8 +1111,12 @@ async function upsertLegs(
   // OTA-RT-01 leg deadlines: HELD legs mirror the order deadline;
   // PARTIAL keeps holdUntil on the held leg with payBy null (payment
   // blocked); REJECTED/UNKNOWN legs carry no code/deadline at all.
-  const deadline = opts.holdUntil ?? pricing.holdUntil ??
-    new Date(now.getTime() + HOLD_DURATION_MS);
+  // #171: an explicit opts.holdUntil (including null — provider has
+  // a PNR but no deadline) wins; only an absent opt falls back to the
+  // stored/fixed window.
+  const deadline = "holdUntil" in opts
+    ? opts.holdUntil ?? null
+    : pricing.holdUntil ?? new Date(now.getTime() + HOLD_DURATION_MS);
   const anyScheduleChanged = legs.some((l) => l.scheduleChanged);
   for (const leg of legs) {
     // OTA-RT-01: each direction departs at its own booked time (the
@@ -1738,9 +1774,9 @@ async function processRetrieve(client: DbClient, now: Date, provider: HoldProvid
       order.id,
       "HELD",
       outboundHoldCode(providerState.legs, order.client_ref),
-      providerState.holdUntil
-        ? new Date(providerState.holdUntil)
-        : new Date(now.getTime() + HOLD_DURATION_MS),
+      // #171: PNR after QR payment with no timeHold stays null —
+      // never invent a hold deadline the provider did not give.
+      providerHoldDeadline(providerState.holdUntil, now),
       providerState.pnr,
       providerState.confirmedTotalVnd,
       providerState.priceDeltaVnd,
@@ -1759,6 +1795,9 @@ async function processRetrieve(client: DbClient, now: Date, provider: HoldProvid
       return { ...outcome, scenario: order.scenario };
     }
     await client.query(MARK_COMMAND_DONE_KEEP_VERSION_SQL, [order.command_id]);
+    if (providerState.holdUntil === null) {
+      await clearInventedDeadline(client, order.id, now);
+    }
     await client.query(INSERT_EVENT_SQL, [
       order.id,
       "RETRIEVE_APPLIED",
@@ -1780,12 +1819,19 @@ async function processRetrieve(client: DbClient, now: Date, provider: HoldProvid
       ]);
     }
     await upsertLegs(client, order.id, providerState.legs, legPricing, now, {
+      // #171: mirror the provider deadline on the legs too (null
+      // when the provider gave none); fake keeps the stored window.
+      ...(providerState.holdUntil !== undefined
+        ? { holdUntil: providerHoldDeadline(providerState.holdUntil, now) }
+        : {}),
       // OTA-RT-01: no leg payment deadline while payment is blocked.
       payBy: isPriceMismatch(providerState.priceDeltaVnd) ||
           isPriceMismatch(storedPriceDeltaVnd)
         ? null
-        : legPricing.payBy ?? legPricing.holdUntil ??
-          new Date(now.getTime() + HOLD_DURATION_MS),
+        : providerState.holdUntil !== undefined
+          ? providerHoldDeadline(providerState.holdUntil, now)
+          : legPricing.payBy ?? legPricing.holdUntil ??
+            new Date(now.getTime() + HOLD_DURATION_MS),
     });
     if (paymentBlockedFor("HELD", providerState.legs) && !order.schedule_changed_at) {
       // OTA-043: departure moved — stop payment, tell the customer.
@@ -2195,10 +2241,9 @@ export async function processOnce(
         now,
         outboundHoldCode(lookup.legs, cmd.client_ref),
         // #171: prefer the provider deadline (Airdata timeHold);
-        // the fixed window is only the fake-provider fallback.
-        lookup.holdUntil
-          ? new Date(lookup.holdUntil)
-          : new Date(now.getTime() + HOLD_DURATION_MS),
+        // null (PNR, no timeHold) stays null, the fixed window is
+        // only the fake-provider fallback.
+        providerHoldDeadline(lookup.holdUntil, now),
         pnr,
         confirmedTotalVnd,
         priceDeltaVnd,
@@ -2208,6 +2253,9 @@ export async function processOnce(
         "UPDATE hold_commands SET status = 'DONE', updated_at = $1::timestamptz WHERE id = $2",
         [now, cmd.id],
       );
+      if (lookup.holdUntil === null) {
+        await clearInventedDeadline(client, cmd.order_id, now);
+      }
       // OTA-029: reconcile outcome recorded in the same transaction.
       await client.query(INSERT_EVENT_SQL, [
         cmd.order_id,
@@ -2224,11 +2272,15 @@ export async function processOnce(
         "Đối soát theo mã tham chiếu: hãng đã giữ chỗ.",
       ]);
       await upsertLegs(client, cmd.order_id, lookup.legs, pricing, now, {
+        ...(lookup.holdUntil !== undefined
+          ? { holdUntil: providerHoldDeadline(lookup.holdUntil, now) }
+          : {}),
         payBy: isPriceMismatch(priceDeltaVnd)
           ? null
-          : (lookup.holdUntil ? new Date(lookup.holdUntil) : null) ??
-            pricing.payBy ?? pricing.holdUntil ??
-            new Date(now.getTime() + HOLD_DURATION_MS),
+          : lookup.holdUntil !== undefined
+            ? providerHoldDeadline(lookup.holdUntil, now)
+            : pricing.payBy ?? pricing.holdUntil ??
+              new Date(now.getTime() + HOLD_DURATION_MS),
       });
       const lookupScheduleChanged =
         paymentBlockedFor(aggregateLegStatus(lookup.legs), lookup.legs);
@@ -2437,9 +2489,9 @@ export async function processOnce(
     await client.query(MARK_ORDER_BOOKED_SQL, [
       now,
       outboundHoldCode(confirm.legs, cmd.client_ref),
-      confirm.holdUntil
-        ? new Date(confirm.holdUntil)
-        : new Date(now.getTime() + HOLD_DURATION_MS),
+      // #171: PNR with no provider deadline stays null (see
+      // providerHoldDeadline); fake keeps the fixed window.
+      providerHoldDeadline(confirm.holdUntil, now),
       confirm.pnr,
       confirm.confirmedTotalVnd,
       confirm.priceDeltaVnd,
@@ -2450,6 +2502,9 @@ export async function processOnce(
         "UPDATE orders SET provider_booking_code = COALESCE(provider_booking_code, $2) WHERE id = $1",
         [cmd.order_id, confirm.providerBookingCode],
       );
+    }
+    if (confirm.holdUntil === null) {
+      await clearInventedDeadline(client, cmd.order_id, now);
     }
     await client.query(
       "UPDATE hold_commands SET status = 'DONE', updated_at = $1::timestamptz WHERE id = $2",
@@ -2471,10 +2526,15 @@ export async function processOnce(
       "Hãng xác nhận giữ chỗ.",
     ]);
     await upsertLegs(client, cmd.order_id, confirm.legs, pricing, now, {
+      ...(confirm.holdUntil !== undefined
+        ? { holdUntil: providerHoldDeadline(confirm.holdUntil, now) }
+        : {}),
       payBy: isPriceMismatch(confirm.priceDeltaVnd)
         ? null
-        : pricing.payBy ?? pricing.holdUntil ??
-          new Date(now.getTime() + HOLD_DURATION_MS),
+        : confirm.holdUntil !== undefined
+          ? providerHoldDeadline(confirm.holdUntil, now)
+          : pricing.payBy ?? pricing.holdUntil ??
+            new Date(now.getTime() + HOLD_DURATION_MS),
     });
     const confirmScheduleChanged =
       paymentBlockedFor(aggregateLegStatus(confirm.legs), confirm.legs);
