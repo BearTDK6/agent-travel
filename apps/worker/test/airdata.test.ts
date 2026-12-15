@@ -287,6 +287,68 @@ describe("AirdataDevBookProvider (#162)", () => {
     });
   });
 
+  it("whitespace bookingCode/status/paymentStatus/timeHold never block fallback (#171)", async () => {
+    // Blank fields on the nested booking must not hide the real
+    // values at root: a blank paymentStatus would lose PAID (second
+    // QR invite), a blank status would lose CANCELLED (QR invite
+    // for a cancelled booking), a blank code breaks retrieve.
+    const parsed = parseBookingResponse({
+      data: {
+        bookingCode: "DRAFT-REAL1", status: "CANCELLED",
+        paymentStatus: "PAID", timeHold: "2027-01-01T00:00:00.000Z",
+        booking: {
+          bookingCode: "   ", status: " ", paymentStatus: "\t",
+          timeHold: "  ",
+        },
+      },
+    });
+    expect(parsed).toMatchObject({
+      bookingCode: "DRAFT-REAL1", status: "CANCELLED",
+      paymentStatus: "PAID", holdUntil: "2027-01-01T00:00:00.000Z",
+    });
+    // Padded real values are stored trimmed; all-blank code is no
+    // booking at all (UNKNOWN/support, never a stored blank code).
+    expect(parseBookingResponse({
+      bookingCode: " DRAFT-TEST1 ", status: " HELD ",
+      paymentStatus: " PAID ", timeHold: " 2027-01-01T00:00:00.000Z ",
+    })).toMatchObject({
+      bookingCode: "DRAFT-TEST1", status: "HELD",
+      paymentStatus: "PAID", holdUntil: "2027-01-01T00:00:00.000Z",
+    });
+    expect(parseBookingResponse({ bookingCode: "   " })).toBeNull();
+    // Retrieve level: root CANCELLED behind a blank booking.status
+    // still reads rejected; a padded stored code is trimmed before
+    // the call; a blank code is inconclusive without any call.
+    const calls: string[] = [];
+    const provider = new AirdataDevBookProvider(CONFIG, (async (url: string) => {
+      calls.push(url);
+      return {
+        ok: true, status: 200,
+        json: async () => ({
+          data: {
+            bookingCode: "DRAFT-REAL1", status: "CANCELLED",
+            paymentStatus: "PAID",
+            booking: { bookingCode: " ", status: " ", paymentStatus: " " },
+          },
+        }),
+      };
+    }) as unknown as typeof fetch);
+    const cancelled = await provider.retrieve(" DRAFT-REAL1 ", {
+      orderTotalVnd: INPUT.orderTotalVnd,
+      serviceFeeVnd: INPUT.serviceFeeVnd,
+    });
+    expect(calls[0]).toContain("/flights/booking/DRAFT-REAL1?source=BOOKING");
+    expect(cancelled).toMatchObject({
+      found: true, kind: "rejected", paymentStatus: "PAID",
+    });
+    const blank = await provider.retrieve("   ", {
+      orderTotalVnd: INPUT.orderTotalVnd,
+      serviceFeeVnd: INPUT.serviceFeeVnd,
+    });
+    expect(blank).toMatchObject({ found: false, kind: "inconclusive" });
+    expect(calls).toHaveLength(1);
+  });
+
   it("book QR order -> awaiting-payment with payment instructions (#171)", async () => {
     const calls: any[] = [];
     const provider = new AirdataDevBookProvider(CONFIG, (async (url: string, init: any) => {

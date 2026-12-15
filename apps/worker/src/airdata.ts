@@ -266,14 +266,27 @@ function firstRec(...values: unknown[]): Rec {
   return {};
 }
 
+/** #171: first non-blank string, trimmed. A whitespace-only value
+ *  is truthy, so `str(a) || str(b)` let a blank bookingCode /
+ *  status / paymentStatus / timeHold block the real fallback in
+ *  root/body (same class as the whitespace-PNR hole, QA #280) and
+ *  stored padded codes that retrieve could never match. */
+function firstNonBlank(...values: unknown[]): string {
+  for (const v of values) {
+    const s = str(v).trim();
+    if (s) return s;
+  }
+  return "";
+}
+
 /** Defensive parse of book/retrieve responses (spec leaves them as
  *  `object`; shape below is the 2026-12-14 runtime shape). */
 export function parseBookingResponse(body: unknown): ParsedBooking | null {
   if (!isRec(body)) return null;
   const root = firstRec(body.data, body.booking, body);
   const booking = firstRec(root.booking, root);
-  const bookingCode =
-    str(booking.bookingCode) || str(root.bookingCode) || str(body.bookingCode);
+  const bookingCode = firstNonBlank(
+    booking.bookingCode, root.bookingCode, body.bookingCode);
   if (!bookingCode) return null;
   const supplierPnrs = booking.supplierPNRs ?? root.supplierPNRs;
   // #171 QA #280: a whitespace-only PNR candidate is no PNR — trim
@@ -286,7 +299,7 @@ export function parseBookingResponse(body: unknown): ParsedBooking | null {
   const pnr = pnrCandidates
     .map((c) => str(c).trim())
     .find((c) => c.length > 0) ?? null;
-  const timeHold = str(booking.timeHold) || str(root.timeHold);
+  const timeHold = firstNonBlank(booking.timeHold, root.timeHold);
   const holdUntil = timeHold && !Number.isNaN(new Date(timeHold).getTime())
     ? new Date(timeHold).toISOString()
     : null;
@@ -314,8 +327,8 @@ export function parseBookingResponse(body: unknown): ParsedBooking | null {
     : trimmedOrNull(rawOrderId, 128);
   return {
     bookingCode,
-    status: str(booking.status) || str(root.status),
-    paymentStatus: str(booking.paymentStatus) || str(root.paymentStatus),
+    status: firstNonBlank(booking.status, root.status),
+    paymentStatus: firstNonBlank(booking.paymentStatus, root.paymentStatus),
     paymentInstructions: parsePaymentInstructions(body),
     orderId,
     pnr,
@@ -438,11 +451,15 @@ export class AirdataDevBookProvider {
       holdUntil: null, bookedTotalVnd: null, priceDeltaVnd: null,
       reason, sourceVersion,
     });
+    // #171: a legacy stored code may be padded/blank (pre-trim
+    // parse); trim before the call and never query a blank code.
+    const code = bookingCode.trim();
+    if (!code) return inconclusive("RETRIEVE_BLANK_BOOKING_CODE");
     let status: number;
     let body: unknown;
     try {
       ({ status, body } = await this.request(
-        `/flights/booking/${encodeURIComponent(bookingCode)}?source=BOOKING`,
+        `/flights/booking/${encodeURIComponent(code)}?source=BOOKING`,
       ));
     } catch {
       return inconclusive("RETRIEVE_RESPONSE_LOST");
