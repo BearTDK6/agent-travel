@@ -889,3 +889,20 @@ input[type="date"]::-webkit-datetime-edit { text-align: left; }
 @media (prefers-reduced-motion: reduce) {
   .date-chip { transition: none; }
 }
+
+/* #170 slice 10: form hành khách/liên hệ mobile + micro-interactions.
+   Input lớn dễ chạm, chữ 16px chống zoom iOS khi focus; nút có
+   trạng thái nhấn nhẹ như app, tôn trọng reduced-motion. */
+.btn { transition: transform .12s ease, filter .12s ease; touch-action: manipulation; }
+.btn:active:not(:disabled) { transform: scale(.98); }
+@media (max-width: 767px) {
+  .checkout-grid .field input, .checkout-grid .field select {
+    min-height: 52px; font-size: 16px;
+  }
+  .checkout-grid .terms input { width: 24px; height: 24px; min-height: 24px; }
+  .checkout-grid .terms { align-items: flex-start; padding: 4px 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .btn { transition: none; }
+  .btn:active:not(:disabled) { transform: none; }
+}

@@ -1812,6 +1812,7 @@ function CheckoutScreen(p: {
                   <div className="field">
                     <label htmlFor={`ln-${i}`}>Họ</label>
                     <input id={`ln-${i}`} value={x.lastName} autoComplete="family-name"
+                      autoCapitalize="characters" spellCheck={false} enterKeyHint="next"
                       aria-invalid={!!errors[`p${i}.lastName`]}
                       aria-describedby={errors[`p${i}.lastName`] ? `err-p${i}-lastName` : undefined}
                       onChange={(e) => setPassenger(i, { lastName: e.target.value })} placeholder="Ví dụ: NGUYEN" />
@@ -1820,6 +1821,7 @@ function CheckoutScreen(p: {
                   <div className="field">
                     <label htmlFor={`fn-${i}`}>Tên đệm và tên</label>
                     <input id={`fn-${i}`} value={x.firstName} autoComplete="given-name"
+                      autoCapitalize="characters" spellCheck={false} enterKeyHint="next"
                       aria-invalid={!!errors[`p${i}.firstName`]}
                       aria-describedby={errors[`p${i}.firstName`] ? `err-p${i}-firstName` : undefined}
                       onChange={(e) => setPassenger(i, { firstName: e.target.value })} placeholder="Ví dụ: VAN A" />
@@ -1827,7 +1829,7 @@ function CheckoutScreen(p: {
                   </div>
                   <div className="field">
                     <label htmlFor={`dob-${i}`}>Ngày sinh</label>
-                    <input id={`dob-${i}`} type="date" max={dateInputValue(-1)} value={x.dateOfBirth}
+                    <input id={`dob-${i}`} type="date" max={dateInputValue(-1)} value={x.dateOfBirth} enterKeyHint="next"
                       aria-invalid={!!errors[`p${i}.dateOfBirth`]}
                       aria-describedby={errors[`p${i}.dateOfBirth`] ? `err-p${i}-dateOfBirth` : undefined}
                       onChange={(e) => setPassenger(i, { dateOfBirth: e.target.value })} />
@@ -1872,6 +1874,7 @@ function CheckoutScreen(p: {
             <div className="field">
               <label htmlFor="c-name">Họ tên người liên hệ</label>
               <input id="c-name" value={contact.name} autoComplete="name"
+                autoCapitalize="words" enterKeyHint="next"
                 aria-invalid={!!errors["contact.name"]}
                 aria-describedby={errors["contact.name"] ? "err-contact-name" : undefined}
                 onChange={(e) => { setContact({ ...contact, name: e.target.value }); clearError("contact.name"); }} />
@@ -1880,6 +1883,7 @@ function CheckoutScreen(p: {
             <div className="field">
               <label htmlFor="c-email">Email nhận thông tin đơn</label>
               <input id="c-email" type="email" value={contact.email} autoComplete="email"
+                inputMode="email" autoCapitalize="none" spellCheck={false} enterKeyHint="next"
                 aria-invalid={!!errors["contact.email"]}
                 aria-describedby={errors["contact.email"] ? "err-contact-email" : undefined}
                 onChange={(e) => { setContact({ ...contact, email: e.target.value }); clearError("contact.email"); }}
@@ -1889,6 +1893,7 @@ function CheckoutScreen(p: {
             <div className="field">
               <label htmlFor="c-phone">Số điện thoại</label>
               <input id="c-phone" type="tel" value={contact.phone} autoComplete="tel"
+                inputMode="tel" enterKeyHint="done"
                 aria-invalid={!!errors["contact.phone"]}
                 aria-describedby={errors["contact.phone"] ? "err-contact-phone" : undefined}
                 onChange={(e) => { setContact({ ...contact, phone: e.target.value }); clearError("contact.phone"); }}
