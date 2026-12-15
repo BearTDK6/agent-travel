@@ -2827,3 +2827,29 @@ input[type="date"]::-webkit-datetime-edit { text-align: left; }
     font-weight: 800; font-variant-numeric: tabular-nums;
   }
 }
+
+/* #170 slice 57: đoạn trạng thái thường trong payment-box
+   mobile. Số tiền (slice 21), alert (slice 49), confirmation
+   (slice 56) và retrieve (slice 39) đã app-like, nhưng đoạn
+   đang kiểm tra/nhãn trạng thái/phiên đang mở + hết hạn/đang
+   đối soát và thanh toán chỉ xem ở tra cứu vẫn là chữ trần.
+   Nay <=767px mỗi đoạn thường là hàng inset bo 14 nền --bg,
+   chữ 15/1.6 tabular, nội dung dài xuống dòng không cắt.
+   Loại trừ payment-amount, alert, visually-hidden (aria-live
+   giữ nguyên) và đoạn chứa nút bấm (CTA giữ nguyên). Chỉ CSS
+   mobile; nội dung, aria, nghiệp vụ và desktop >=768px giữ
+   nguyên. Màu theo token/SystemConfig. */
+@media (max-width: 767px) {
+  .payment-box:not(.confirmation-box):not(.retrieve-comparison)
+    > p:not(.alert):not(.visually-hidden):not(.payment-amount):not(:has(> .btn)) {
+    background: var(--bg); border: 1px solid var(--border);
+    border-radius: 14px; padding: 12px 14px; margin: 12px 0 0;
+    font-size: 15px; line-height: 1.6;
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere; min-width: 0;
+  }
+  .payment-box:not(.confirmation-box):not(.retrieve-comparison)
+    > p:not(.alert):not(.visually-hidden):not(.payment-amount):not(:has(> .btn)) strong {
+    font-weight: 800; font-variant-numeric: tabular-nums;
+  }
+}

@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
  *  trước; QA độc lập đo viewport. */
 const app = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8");
 const css = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8");
-const slice = css.slice(css.indexOf("#170 slice 56"));
+const slice = css.slice(css.indexOf("#170 slice 56"), css.indexOf("#170 slice 57"));
 
 describe("#170 slice 56 confirmation amounts mobile", () => {
   it("giữ nội dung xác nhận tiền, hoàn và aria-live", () => {
