@@ -3057,3 +3057,29 @@ input[type="date"]::-webkit-datetime-edit { text-align: left; }
     overflow-wrap: anywhere; min-width: 0;
   }
 }
+
+/* #170 slice 64: vỏ thẻ đơn mobile app-like.
+   Các thẻ lân cận đã lên hệ bo 20 padding 18 (slice 58-63)
+   nhưng thẻ đơn xác nhận + thẻ đơn tra cứu chỉ đọc vẫn là
+   thẻ trần bo 16 padding 20, đoạn muted trực tiếp (liên hệ,
+   ghi chú tải lại/tra cứu) là chữ trần chật màn hẹp, email
+   và số điện thoại dài dễ tràn. Nay <=767px hai thẻ cùng hệ
+   bo 20 padding 18, đoạn muted trực tiếp hàng inset bo 14
+   nền --bg chữ 15/1.6 tabular, nội dung dài xuống dòng
+   không cắt. Banner trạng thái, bước tiếp theo, bảng thông
+   tin, danh sách khách, hộp xác nhận/thanh toán, aria-live
+   và desktop >=768px giữ nguyên. Chỉ CSS mobile. Màu theo
+   token. */
+@media (max-width: 767px) {
+  main .card.order {
+    border-radius: 20px; padding: 18px;
+    box-shadow: var(--shadow-card);
+  }
+  .card.order > p.muted {
+    background: var(--bg); border: 1px solid var(--border);
+    border-radius: 14px; padding: 12px 14px; margin: 12px 0 0;
+    font-size: 15px; line-height: 1.6;
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere; min-width: 0;
+  }
+}
