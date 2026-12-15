@@ -3225,3 +3225,28 @@ input[type="date"]::-webkit-datetime-edit { text-align: left; }
     overflow-wrap: anywhere; min-width: 0;
   }
 }
+
+/* #170 slice 70: vỏ skeleton tìm chuyến mobile app-like. Thẻ
+   chuyến bay thật đã lên hệ bo 20 padding 18 (slice 67) nhưng
+   thẻ giả lập lúc chờ vẫn bo 16 padding 16 từ slice 29, dòng
+   trạng thái nằm trần nên lúc kết quả về vỏ nhảy kích thước.
+   Nay <=767px thẻ giả lập cùng hệ bo 20 padding 18 + bóng
+   thẻ, cách nhau 16; dòng trạng thái hàng inset bo 14 nền
+   token, chữ 15/1.6 tabular, nội dung dài xuống dòng không
+   cắt. Hiệu ứng quét sáng, chấm trạng thái, aria và desktop
+   >=768px giữ nguyên. Chỉ CSS mobile. Màu theo token. */
+@media (max-width: 767px) {
+  .search-skeleton > p {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 14px; padding: 12px 14px;
+    font-size: 15px; line-height: 1.6;
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere; min-width: 0;
+  }
+  .search-skeleton .skeleton-card {
+    border-radius: 20px; padding: 18px;
+    margin-bottom: 16px; gap: 14px;
+    background: var(--surface);
+    box-shadow: var(--shadow-card);
+  }
+}
