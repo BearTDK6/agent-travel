@@ -349,6 +349,37 @@ describe("AirdataDevBookProvider (#162)", () => {
     expect(calls).toHaveLength(1);
   });
 
+  it("blank/empty booking fields never block root PNR/order/flights (#171 QA #281)", () => {
+    const parsed = parseBookingResponse({
+      data: {
+        bookingCode: "DRAFT-REAL2", status: "HELD",
+        paymentStatus: "PAID", orderId: "ORD-REAL2",
+        supplierPNRs: [" ABC123 "],
+        pricingInfo: { total: 1500000 },
+        paxLists: [{}, {}],
+        itineraries: [{ segments: [{ flightNumber: " ", flightNOP: "VN 123" }] }],
+        booking: {
+          bookingCode: "DRAFT-REAL2", pnr: "  ",
+          supplierPNRs: [" ", "\t"], orderId: "   ",
+          pricingInfo: {}, paxLists: [], itineraries: [],
+        },
+      },
+    });
+    expect(parsed).toMatchObject({
+      pnr: "ABC123", orderId: "ORD-REAL2",
+      fareTotalVnd: 1500000, passengerCount: 2,
+      flightNumbers: ["123"],
+    });
+    // Root pnr behind blank booking candidates; empty pax list at
+    // both levels is unknown (null), never a false 0-passenger match.
+    expect(parseBookingResponse({
+      data: {
+        bookingCode: "DRAFT-REAL3", pnr: " XYZ789 ", paxLists: [],
+        booking: { bookingCode: "DRAFT-REAL3", pnr: " ", paxLists: [] },
+      },
+    })).toMatchObject({ pnr: "XYZ789", passengerCount: null });
+  });
+
   it("book QR order -> awaiting-payment with payment instructions (#171)", async () => {
     const calls: any[] = [];
     const provider = new AirdataDevBookProvider(CONFIG, (async (url: string, init: any) => {

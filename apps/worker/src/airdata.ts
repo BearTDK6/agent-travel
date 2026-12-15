@@ -288,13 +288,16 @@ export function parseBookingResponse(body: unknown): ParsedBooking | null {
   const bookingCode = firstNonBlank(
     booking.bookingCode, root.bookingCode, body.bookingCode);
   if (!bookingCode) return null;
-  const supplierPnrs = booking.supplierPNRs ?? root.supplierPNRs;
-  // #171 QA #280: a whitespace-only PNR candidate is no PNR — trim
-  // every candidate and fall through to the next source instead of
-  // reporting held (and storing blanks) on a padded/empty locator.
+  // #171 QA #280/#281: a whitespace-only PNR candidate is no PNR —
+  // trim every candidate from BOTH booking and root and fall through
+  // to the next source instead of reporting held (and storing
+  // blanks) on a padded/empty locator, or missing a real root PNR
+  // behind blank booking candidates.
   const pnrCandidates: unknown[] = [
     booking.pnr, booking.recordLocatorBookingCode,
-    ...(Array.isArray(supplierPnrs) ? supplierPnrs : []),
+    ...(Array.isArray(booking.supplierPNRs) ? booking.supplierPNRs : []),
+    root.pnr, root.recordLocatorBookingCode,
+    ...(Array.isArray(root.supplierPNRs) ? root.supplierPNRs : []),
   ];
   const pnr = pnrCandidates
     .map((c) => str(c).trim())
@@ -303,28 +306,38 @@ export function parseBookingResponse(body: unknown): ParsedBooking | null {
   const holdUntil = timeHold && !Number.isNaN(new Date(timeHold).getTime())
     ? new Date(timeHold).toISOString()
     : null;
-  const pricing = firstRec(booking.pricingInfo, root.pricingInfo);
+  // #171 QA #281: an empty nested record/array is no data — it must
+  // not block the real root fallback (same class as blank strings).
+  const bookingPricing = isRec(booking.pricingInfo) ? booking.pricingInfo : {};
+  const rootPricing = isRec(root.pricingInfo) ? root.pricingInfo : {};
   const fareTotal =
     num(booking.paymentAmount) || num(root.paymentAmount) ||
     num(booking.totalAmountToBePaid) || num(root.totalAmountToBePaid) ||
-    num(pricing.total) || num(booking.priceHold) || 0;
-  const paxLists = Array.isArray(booking.paxLists) ? booking.paxLists
-    : Array.isArray(root.paxLists) ? root.paxLists : null;
-  const itineraries = Array.isArray(booking.itineraries) ? booking.itineraries
-    : Array.isArray(root.itineraries) ? root.itineraries : [];
+    num(bookingPricing.total) || num(rootPricing.total) ||
+    num(booking.priceHold) || num(root.priceHold) || 0;
+  const firstNonEmptyArray = (...values: unknown[]): unknown[] | null => {
+    for (const v of values) if (Array.isArray(v) && v.length) return v;
+    return null;
+  };
+  const paxLists = firstNonEmptyArray(booking.paxLists, root.paxLists);
+  const itineraries =
+    firstNonEmptyArray(booking.itineraries, root.itineraries) ?? [];
   const flightNumbers: string[] = [];
   for (const it of itineraries.filter(isRec)) {
     const segments = Array.isArray(it.segments) ? it.segments : [];
     for (const s of segments.filter(isRec)) {
-      const n = str(s.flightNumber) || str(s.flightNOP);
-      if (n) flightNumbers.push(n.replace(/\D/g, ""));
+      const digits = firstNonBlank(s.flightNumber, s.flightNOP)
+        .replace(/\D/g, "");
+      if (digits) flightNumbers.push(digits);
     }
   }
-  const rawOrderId = booking.orderId ?? root.orderId ?? body.orderId;
-  const orderId = typeof rawOrderId === "number" &&
-      Number.isFinite(rawOrderId)
-    ? String(rawOrderId)
-    : trimmedOrNull(rawOrderId, 128);
+  let orderId: string | null = null;
+  for (const raw of [booking.orderId, root.orderId, body.orderId]) {
+    orderId = typeof raw === "number" && Number.isFinite(raw)
+      ? String(raw)
+      : trimmedOrNull(raw, 128);
+    if (orderId) break;
+  }
   return {
     bookingCode,
     status: firstNonBlank(booking.status, root.status),
