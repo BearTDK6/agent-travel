@@ -1245,3 +1245,34 @@ input[type="date"]::-webkit-datetime-edit { text-align: left; }
   /* Skip-link/hash nhảy tới nội dung không bị header sticky che. */
   main { scroll-margin-top: 76px; }
 }
+
+/* #170 slice 19: màn Rà soát cuối + thẻ tóm tắt/đồng ý mobile.
+   Bảng tổng theo hành khách đang 13px, nhãn tick điều khoản và
+   link điều khoản/hỗ trợ vùng chạm nhỏ. Chỉ CSS mobile; nghiệp
+   vụ giá/đồng ý/khóa bán và desktop giữ nguyên. */
+@media (max-width: 767px) {
+  .summary-card { border-radius: 16px; padding: 16px; }
+  .summary-card h2 { font-size: 20px; }
+  .summary-card .breakdown { font-size: 15px; line-height: 1.6; }
+  .summary-card .fee-line { font-size: 15px; }
+  .summary-card .total-line { align-items: center; }
+  .summary-card .total-line strong {
+    font-size: 26px; white-space: nowrap; font-variant-numeric: tabular-nums;
+  }
+  .price-table { font-size: 15px; }
+  .price-table caption { font-size: 16px; }
+  .price-table th, .price-table td { padding: 10px 8px; }
+  .price-table tbody th { white-space: normal; overflow-wrap: anywhere; }
+  .price-table td:nth-child(2) { white-space: nowrap; }
+  .checkout-grid .terms {
+    border: 1px solid var(--border); border-radius: 14px;
+    background: var(--bg); padding: 14px;
+    font-size: 15px; line-height: 1.55;
+  }
+  .summary-card a {
+    display: inline-flex; align-items: center; min-height: 44px;
+    padding: 6px 4px; touch-action: manipulation;
+  }
+  .summary-card .btn.big { min-height: 56px; font-size: 17px; }
+  .summary-card .btn.ghost { min-height: 52px; }
+}
