@@ -2416,3 +2416,58 @@ input[type="date"]::-webkit-datetime-edit { text-align: left; }
   }
   .card.order .next-step strong { color: var(--primary); font-weight: 800; }
 }
+
+/* #170 slice 46: hàng sân bay trong bottom-sheet mobile.
+   Slice 7 dựng sheet + hàng chạm 52px; nay <=767px tiêu đề/nút
+   đóng/ô tìm rõ hơn, mỗi sân bay là thẻ inset bo 14, hàng
+   active tint primary, trạng thái rỗng thành khối inset.
+   Chỉ CSS mobile; markup, role listbox/option, handler và
+   desktop >=768px giữ nguyên. */
+@media (max-width: 767px) {
+  .airport-sheet .airport-sheet-head strong {
+    font-size: 19px; line-height: 1.3; color: var(--primary);
+    overflow-wrap: anywhere;
+  }
+  .airport-sheet .airport-sheet-close {
+    background: var(--bg); border-radius: 999px;
+    transition: transform .12s ease;
+  }
+  .airport-sheet .airport-sheet-close:focus-visible {
+    outline: 3px solid var(--primary); outline-offset: 2px;
+  }
+  .airport-sheet .airport-sheet-search {
+    min-height: 56px; border-radius: 14px; font-size: 16px;
+  }
+  .airport-sheet .dropdown li { margin: 0 0 8px; }
+  .airport-sheet .dropdown button {
+    min-height: 64px; padding: 12px 14px; border-radius: 14px;
+    background: var(--bg); font-size: 16px; line-height: 1.45;
+    overflow-wrap: anywhere;
+    transition: background .12s ease, transform .12s ease;
+  }
+  .airport-sheet .dropdown button strong { font-size: 17px; font-weight: 700; }
+  .airport-sheet .dropdown button .code {
+    border-radius: 999px; padding: 2px 10px;
+    background: color-mix(in srgb, var(--primary) 12%, var(--surface));
+    color: var(--primary); font-size: 13px; font-weight: 800;
+    font-variant-numeric: tabular-nums;
+  }
+  .airport-sheet .dropdown button small {
+    margin-top: 2px; font-size: 14px; line-height: 1.5;
+    overflow-wrap: anywhere;
+  }
+  .airport-sheet .dropdown button.dropdown-active {
+    background: color-mix(in srgb, var(--primary) 10%, var(--surface));
+    box-shadow: inset 4px 0 0 var(--primary);
+  }
+  .airport-sheet .dropdown button:active { transform: scale(.99); }
+  .airport-sheet .airport-sheet-empty {
+    background: var(--bg); border-radius: 14px; padding: 16px;
+    font-size: 15px; line-height: 1.55; overflow-wrap: anywhere;
+  }
+}
+@media (max-width: 767px) and (prefers-reduced-motion: reduce) {
+  .airport-sheet .airport-sheet-close,
+  .airport-sheet .dropdown button { transition: none; }
+  .airport-sheet .dropdown button:active { transform: none; }
+}
