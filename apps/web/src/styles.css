@@ -1870,3 +1870,41 @@ input[type="date"]::-webkit-datetime-edit { text-align: left; }
   .checkout-sticky .btn { transition: none; }
   .checkout-sticky .btn:active { transform: none; }
 }
+
+/* #170 slice 34: trạng thái đã tick cho thẻ đồng ý mobile.
+   Slice 19 đã biến .terms thành thẻ bo góc nhưng tick xong thẻ
+   không đổi gì, khó nhận biết đã đồng ý trên điện thoại. Nay
+   <=767px: tick rồi viền + nền tint var(--primary) (box-shadow
+   inset thay vì tăng border để không xô layout), checkbox 26px
+   accent primary, focus-visible rõ cho bàn phím, disabled (báo
+   giá hết hạn) mờ + con trỏ cấm. Chỉ CSS mobile; markup,
+   handler, disabled, nghiệp vụ đồng ý/khóa bán và desktop
+   >=768px giữ nguyên. Màu theo token/SystemConfig. */
+@media (max-width: 767px) {
+  .checkout-grid .terms {
+    gap: 12px; min-height: 56px;
+    -webkit-tap-highlight-color: transparent;
+    transition: border-color .15s ease, background-color .15s ease,
+      box-shadow .15s ease;
+  }
+  .checkout-grid .terms input {
+    width: 26px; height: 26px; min-height: 26px;
+    margin-top: 1px; accent-color: var(--primary);
+    cursor: pointer; touch-action: manipulation;
+  }
+  .checkout-grid .terms:has(input:checked) {
+    border-color: var(--primary);
+    background: color-mix(in srgb, var(--primary) 8%, var(--surface));
+    box-shadow: inset 0 0 0 1px var(--primary);
+  }
+  .checkout-grid .terms:has(input:focus-visible) {
+    outline: 3px solid var(--primary); outline-offset: 2px;
+  }
+  .checkout-grid .terms:has(input:disabled) {
+    opacity: .55; cursor: not-allowed;
+  }
+  .checkout-grid .terms input:disabled { cursor: not-allowed; }
+}
+@media (max-width: 767px) and (prefers-reduced-motion: reduce) {
+  .checkout-grid .terms { transition: none; }
+}
