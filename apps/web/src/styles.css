@@ -3173,3 +3173,26 @@ input[type="date"]::-webkit-datetime-edit { text-align: left; }
     overflow-wrap: anywhere; min-width: 0;
   }
 }
+
+/* #170 slice 68: vỏ thẻ gói cước mobile app-like. Thẻ chuyến
+   bay đã lên hệ bo 20 padding 18 (slice 67) nhưng thẻ gói cước
+   bên trong vẫn bo 16 padding 16 từ slice 15, khối giá tổng
+   nằm trần sau đường gạch đứt nên trông lạc hệ trên màn hẹp.
+   Nay <=767px thẻ gói cùng hệ bo 20 padding 18 + bóng thẻ,
+   khối giá hàng inset bo 14 nền token, số tabular, nội dung
+   dài xuống dòng không cắt. Điều kiện gói, dòng giá theo loại
+   khách, thao tác chọn gói, aria và desktop >=768px giữ
+   nguyên. Chỉ CSS mobile. Màu theo token. */
+@media (max-width: 767px) {
+  .card.offer .package {
+    border-radius: 20px; padding: 18px;
+    background: var(--surface);
+    box-shadow: var(--shadow-card);
+  }
+  .card.offer .package-price {
+    background: var(--bg); border: 1px solid var(--border);
+    border-radius: 14px; padding: 14px;
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere; min-width: 0;
+  }
+}
