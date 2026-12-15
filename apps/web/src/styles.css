@@ -2011,3 +2011,33 @@ input[type="date"]::-webkit-datetime-edit { text-align: left; }
   .support-grid .field label { font-size: 15px; }
   #support-note { border-radius: 14px; line-height: 1.55; }
 }
+
+/* #170 slice 37: lưới thông tin ca hỗ trợ mobile — thẻ mini 2 cột.
+   Slice 35/36 đã làm badge/flags + timeline/ghi chú; hai lưới
+   .order-facts trong chi tiết ca (thông tin đã che, vận hành
+   tiền/vé) trên mobile vẫn mặc định cũ: <=640px 1 cột dài, dt
+   13px thường, dd word-break: break-all vỡ chữ giữa từ. Nay
+   <=767px scope .support-grid: 2 cột thẻ mini nền var(--bg)
+   bo 14, nhãn uppercase 13/700, giá trị 16/1.45 tabular xuống
+   dòng anywhere không cắt mã/tiền. Chỉ CSS mobile; markup,
+   handler, nghiệp vụ hỗ trợ và desktop >=768px giữ nguyên.
+   Màu theo token/SystemConfig. */
+@media (max-width: 767px) {
+  .support-grid .order-facts {
+    grid-template-columns: 1fr 1fr; gap: 10px;
+  }
+  .support-grid .order-facts > div {
+    background: var(--bg); border: 1px solid var(--border);
+    border-radius: 14px; padding: 10px 12px; min-width: 0;
+  }
+  .support-grid .order-facts dt {
+    font-size: 13px; font-weight: 700; line-height: 1.4;
+    text-transform: uppercase; letter-spacing: .04em;
+    overflow-wrap: anywhere;
+  }
+  .support-grid .order-facts dd {
+    margin-top: 2px; font-size: 16px; line-height: 1.45;
+    font-variant-numeric: tabular-nums;
+    word-break: normal; overflow-wrap: anywhere;
+  }
+}
