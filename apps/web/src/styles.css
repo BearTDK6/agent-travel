@@ -3083,3 +3083,33 @@ input[type="date"]::-webkit-datetime-edit { text-align: left; }
     overflow-wrap: anywhere; min-width: 0;
   }
 }
+
+/* #170 slice 65: thanh tóm tắt mobile app-like.
+   Slice 24 mới đưa thanh tóm tắt kết quả + bàn hỗ trợ tới
+   bo 16 padding 16, tiêu đề 18px, dòng phụ chữ trần 14px;
+   các thẻ lân cận đã lên hệ bo 20 padding 18 (slice 58-64)
+   nên thanh mở đầu hai màn trông lạc hệ, dòng phụ dài (ngày,
+   khách, hạng ghế / lưu ý vận hành) chật màn hẹp. Nay
+   <=767px thanh cùng hệ bo 20 padding 18, tiêu đề 20px màu
+   token, dòng phụ hàng inset bo 14 nền --bg chữ 15/1.6
+   tabular, nội dung dài xuống dòng không cắt. Thao tác,
+   aria và desktop >=768px giữ nguyên. Chỉ CSS mobile. Màu
+   theo token. */
+@media (max-width: 767px) {
+  main .card.summary-bar {
+    border-radius: 20px; padding: 18px;
+    box-shadow: var(--shadow-card);
+  }
+  .card.summary-bar > div { min-width: 0; }
+  .card.summary-bar > div > strong {
+    font-size: 20px; line-height: 1.3;
+    color: var(--primary); overflow-wrap: anywhere;
+  }
+  .card.summary-bar > div > small {
+    background: var(--bg); border: 1px solid var(--border);
+    border-radius: 14px; padding: 12px 14px; margin-top: 10px;
+    font-size: 15px; line-height: 1.6;
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere; min-width: 0;
+  }
+}
