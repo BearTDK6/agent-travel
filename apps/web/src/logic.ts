@@ -27,6 +27,13 @@ export const CABIN_LABELS: Record<CabinClass, string> = Object.fromEntries(
   CABIN_OPTIONS.map((o) => [o.id, o.label]),
 ) as Record<CabinClass, string>;
 
+/** "Hạng Thương gia" but never "Hạng Hạng nhất" (FIRST label already
+ *  carries the prefix) — QA #179. */
+export function cabinDisplayLabel(cabin: CabinClass): string {
+  const label = CABIN_LABELS[cabin];
+  return label.startsWith("Hạng ") ? label : `Hạng ${label}`;
+}
+
 /** OTA-RT-01 (#160): trip-type options on the search form. */
 export const TRIP_TYPE_OPTIONS: { id: TripType; label: string }[] = [
   { id: "OW", label: "Một chiều" },

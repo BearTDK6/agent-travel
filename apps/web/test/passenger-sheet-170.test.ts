@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { cabinDisplayLabel } from "../src/logic.js";
 
 /** #170 slice 8: hành khách + hạng ghế thành bottom-sheet ở mobile.
  *  Source assertions (suite không có browser), cùng phong cách các
@@ -13,7 +14,7 @@ describe("#170 slice 8 passenger + cabin bottom-sheet", () => {
     expect(app).toContain('className="pax-summary"');
     expect(app).toContain('aria-haspopup="dialog"');
     expect(app).toContain("aria-expanded={paxOpen}");
-    expect(app).toContain("`${total} khách · Hạng ${CABIN_LABELS[p.cabinClass]}`");
+    expect(app).toContain("`${total} khách · ${cabinDisplayLabel(p.cabinClass)}`");
     expect(slice).toContain(".pax-summary, .pax-backdrop, .pax-sheet-head, .pax-cabin,");
     expect(slice).toContain(".pax-sheet-actions { display: none; }");
     expect(slice).toContain("@media (max-width: 767px)");
@@ -42,7 +43,7 @@ describe("#170 slice 8 passenger + cabin bottom-sheet", () => {
     expect(slice).toContain("width: var(--touch-target); height: var(--touch-target);");
     expect(slice).toContain(".pax-sheet-actions {");
     expect(slice).toContain("position: sticky; bottom: 0;");
-    expect(app).toContain("`Xong · ${total} khách · Hạng ${CABIN_LABELS[p.cabinClass]}`");
+    expect(app).toContain("`Xong · ${total} khách · ${cabinDisplayLabel(p.cabinClass)}`");
   });
 
   it("khóa cuộn nền mobile, focus nút đóng, Esc đóng + trả focus tóm tắt", () => {
@@ -51,6 +52,13 @@ describe("#170 slice 8 passenger + cabin bottom-sheet", () => {
     expect(app).toContain("paxCloseRef.current?.focus({ preventScroll: true })");
     expect(app).toContain('if (e.key === "Escape" && paxOpen) closePax();');
     expect(app).toContain("paxSummaryRef.current?.focus();");
+  });
+
+  it("nhãn hạng không trùng chữ Hạng (QA #179)", () => {
+    expect(cabinDisplayLabel("ECONOMY")).toBe("Hạng Phổ thông");
+    expect(cabinDisplayLabel("BUSINESS")).toBe("Hạng Thương gia");
+    expect(cabinDisplayLabel("FIRST")).toBe("Hạng nhất");
+    expect(app).not.toContain("Hạng ${CABIN_LABELS");
   });
 
   it("Counter + logic khách giữ nguyên, hạng ghế radio dùng chung state", () => {

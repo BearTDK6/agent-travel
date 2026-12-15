@@ -68,7 +68,7 @@ import {
   formatDuration, formatTime, formatVnd,
 } from "./format.js";
 import {
-  CABIN_LABELS, CABIN_OPTIONS, LOOKUP_GRANT_EXPIRED_MESSAGE, LOOKUP_MAX_SENDS,
+  CABIN_OPTIONS, cabinDisplayLabel, LOOKUP_GRANT_EXPIRED_MESSAGE, LOOKUP_MAX_SENDS,
   LOOKUP_SENT_MESSAGE, SORT_OPTIONS, TIME_BUCKETS, buildIdLabel, holdGate, safeExternalUrl,
   OFFER_PAGE_SIZE, canResendLookupOtp, comparePackages, displayName, filterAndSortOffers, firstErrorField,
   formatCountdown, isCompleteLookupOtp, lookupErrorMessage, lookupResendCooldownSeconds,
@@ -843,7 +843,7 @@ function SearchScreen(p: {
         aria-haspopup="dialog" aria-expanded={paxOpen}
         aria-controls="passenger-sheet" onClick={() => setPaxOpen(true)}>
         <span>
-          <strong>{`${total} khách · Hạng ${CABIN_LABELS[p.cabinClass]}`}</strong>
+          <strong>{`${total} khách · ${cabinDisplayLabel(p.cabinClass)}`}</strong>
           <small>{`${p.counts.adults} người lớn${p.counts.children ? `, ${p.counts.children} trẻ em` : ""}${p.counts.infants ? `, ${p.counts.infants} em bé` : ""}`}</small>
         </span>
         <span aria-hidden="true">›</span>
@@ -887,7 +887,7 @@ function SearchScreen(p: {
         </div>
         <div className="pax-sheet-actions">
           <button type="button" className="btn primary" onClick={closePax}>
-            {`Xong · ${total} khách · Hạng ${CABIN_LABELS[p.cabinClass]}`}
+            {`Xong · ${total} khách · ${cabinDisplayLabel(p.cabinClass)}`}
           </button>
         </div>
       </fieldset>
@@ -1207,7 +1207,7 @@ function ResultsScreen(p: {
             {p.tripType === "RT" && p.returnDate
               ? ` · về ${formatDateVi(`${p.returnDate}T00:00:00`)}` : ""} · {total} khách
             ({p.counts.adults} người lớn{p.counts.children ? `, ${p.counts.children} trẻ em` : ""}
-            {p.counts.infants ? `, ${p.counts.infants} em bé` : ""}) · Hạng {CABIN_LABELS[p.cabinClass]}
+            {p.counts.infants ? `, ${p.counts.infants} em bé` : ""}) · {cabinDisplayLabel(p.cabinClass)}
             {p.directOnly ? " · Chỉ bay thẳng" : ""}</small>
         </div>
         <button type="button" className="btn ghost" onClick={p.onBack}>Sửa tìm kiếm</button>
@@ -1300,7 +1300,7 @@ function ResultsScreen(p: {
       )}
       {emptyState === "no-offers" && (
         <div className="card"><p>Không có chuyến nào cho tuyến {p.origin.code} → {p.destination.code}
-          {" "}vào ngày {formatDateVi(`${p.departureDate}T00:00:00`)} (hạng {CABIN_LABELS[p.cabinClass]}
+          {" "}vào ngày {formatDateVi(`${p.departureDate}T00:00:00`)} ({cabinDisplayLabel(p.cabinClass)}
           {p.directOnly ? ", chỉ bay thẳng" : ""}). Đây không phải lỗi hệ thống — nguồn vé
           không có chuyến phù hợp. Hãy thử ngày khác hoặc đổi hạng ghế; nút "Sửa tìm kiếm"
           ở trên giữ nguyên các tiêu chí bạn đã nhập.</p></div>
