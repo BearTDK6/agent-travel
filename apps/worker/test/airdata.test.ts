@@ -209,6 +209,39 @@ describe("AirdataDevBookProvider (#162)", () => {
     expect(mismatch).toMatchObject({ found: false, kind: "inconclusive" });
   });
 
+  it("flight designator mismatch (#171): 9G855 snapshot matches 855 retrieve and vice versa", async () => {
+    // Parse side: designator (incl. digit-bearing 9G) is stripped,
+    // garbage still yields no flight number (QA #286).
+    const parsed = parseBookingResponse({
+      ...DRAFT_RESPONSE,
+      itineraries: [
+        { segments: [{ flightNumber: "9G855" }] },
+        { segments: [{ flightNumber: "9G 0824" }] },
+        { segments: [{ flightNumber: "-1", flightNOP: "VN210" }] },
+      ],
+    });
+    expect(parsed?.flightNumbers).toEqual(["855", "824", "210"]);
+    // Expected side: snapshot "9G855"/"9G824" vs retrieve "855"/"824"
+    // must not inconclusive-mismatch after QR payment.
+    const provider = new AirdataDevBookProvider(CONFIG, (async () => ({
+      ok: true, status: 200, json: async () => DRAFT_RESPONSE,
+    })) as unknown as typeof fetch);
+    const result = await provider.retrieve("DRAFT-TEST1", {
+      orderTotalVnd: INPUT.orderTotalVnd,
+      serviceFeeVnd: INPUT.serviceFeeVnd,
+      expectedFlightNumbers: ["9G855", "9G824"],
+    });
+    expect(result).toMatchObject({ found: true, kind: "awaiting-payment" });
+    const wrong = await provider.retrieve("DRAFT-TEST1", {
+      orderTotalVnd: INPUT.orderTotalVnd,
+      serviceFeeVnd: INPUT.serviceFeeVnd,
+      expectedFlightNumbers: ["9G999"],
+    });
+    expect(wrong).toMatchObject({
+      found: false, kind: "inconclusive", reason: "RETRIEVE_FLIGHT_MISMATCH",
+    });
+  });
+
   it("retrieve after payment (#171): PNR + timeHold -> held with provider deadline", async () => {
     const paid = {
       ...DRAFT_RESPONSE,

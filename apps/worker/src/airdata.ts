@@ -290,6 +290,31 @@ function firstNonBlank(...values: unknown[]): string {
   return "";
 }
 
+/** #171: canonical flight-number digits, or "" when the value is
+ *  no flight number. Search/snapshot and retrieve need not agree
+ *  on the airline designator ("9G855" vs "855", "VN210" vs "210"):
+ *  taking every digit turned the former into "9855", so the
+ *  post-QR cross-check mismatched forever and PNR/timeHold never
+ *  reconciled. A two-character designator containing a letter is
+ *  stripped; a purely numeric string must be a positive integer
+ *  (QA #286: "0"/"-1"/"855.5" are garbage, not flights). */
+function flightDigits(raw: unknown): string {
+  if (typeof raw === "number") {
+    return Number.isSafeInteger(raw) && raw > 0 ? String(raw) : "";
+  }
+  // Spaces go ("9G 855"); a hyphen only between designator and
+  // digits ("9G-855") — a leading sign stays for the garbage check.
+  const text = str(raw).trim().toUpperCase().replace(/\s/g, "")
+    .replace(/^([A-Z0-9]{2})-(\d)/, "$1$2");
+  if (/^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(text) &&
+      !/^\d+$/.test(text)) {
+    return "";
+  }
+  const designated = /^(?:[A-Z][A-Z0-9]|[0-9][A-Z])(\d+)[A-Z]?$/.exec(text);
+  const digits = designated ? designated[1] : text.replace(/\D/g, "");
+  return digits.replace(/^0+/, "");
+}
+
 /** Defensive parse of book/retrieve responses (spec leaves them as
  *  `object`; shape below is the 2026-12-14 runtime shape). */
 export function parseBookingResponse(body: unknown): ParsedBooking | null {
@@ -388,28 +413,11 @@ export function parseBookingResponse(body: unknown): ParsedBooking | null {
     for (const it of raw.filter(isRec)) {
       const segments = Array.isArray(it.segments) ? it.segments : [];
       for (const s of segments.filter(isRec)) {
-        // #171: flightNumber may arrive as a JSON number (855, not
-        // "9G855") — str() dropped it, losing schedule-change
-        // detection or falling through to another source's flights.
-        // A positive integer counts as its digits; anything else
-        // (0/negative/fraction) is no flight number. QA #286: the
-        // string forms "0"/"-1"/"855.5" slipped through digit
-        // extraction ("0" hid the real flightNOP, "-1" invented
-        // flight "1") — a purely numeric string must be a positive
-        // integer, and all-zero digits are no flight number.
+        // #171: flightDigits handles numeric flightNumber (855),
+        // designator forms ("9G855") and garbage ("0"/"-1") alike.
         let digits = "";
         for (const raw of [s.flightNumber, s.flightNOP]) {
-          if (typeof raw === "number") {
-            digits = Number.isSafeInteger(raw) && raw > 0
-              ? String(raw)
-              : "";
-          } else {
-            const text = str(raw).trim();
-            digits = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(text) &&
-                !/^\d+$/.test(text)
-              ? ""
-              : text.replace(/\D/g, "").replace(/^0+/, "");
-          }
+          digits = flightDigits(raw);
           if (digits) break;
         }
         if (digits) found.push(digits);
@@ -595,8 +603,13 @@ export class AirdataDevBookProvider {
       return inconclusive("RETRIEVE_PASSENGER_MISMATCH");
     }
     if (input.expectedFlightNumbers?.length && parsed.flightNumbers.length) {
-      const expected = input.expectedFlightNumbers.map((n) => n.replace(/\D/g, ""));
-      if (!expected.every((n) => parsed.flightNumbers.includes(n))) {
+      // Same canonicalization as the parsed side: snapshot "9G855"
+      // must match retrieve "855" (and vice versa), not "9855".
+      const expected = input.expectedFlightNumbers
+        .map((n) => flightDigits(n))
+        .filter(Boolean);
+      if (expected.length &&
+          !expected.every((n) => parsed.flightNumbers.includes(n))) {
         return inconclusive("RETRIEVE_FLIGHT_MISMATCH");
       }
     }
