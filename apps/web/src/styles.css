@@ -2041,3 +2041,75 @@ input[type="date"]::-webkit-datetime-edit { text-align: left; }
     word-break: normal; overflow-wrap: anywhere;
   }
 }
+
+/* #170 slice 38: bộ lọc + form vận hành hỗ trợ mobile. Slice 14
+   đã cho hàng chờ cuộn ngang + control 52px, slice 35-37 làm
+   badge/timeline/lưới thông tin; nhưng thẻ bộ lọc và form ghi
+   bằng chứng hoàn trên mobile vẫn nhãn 14px/600, input bo 10,
+   legend thường, lưu ý "không chuyển tiền" 14px lẫn với meta.
+   Nay <=767px: thẻ bộ lọc bo 20, nhãn 15/700, input/select bo
+   14, nút lọc/ghi nhận >=56 bo 14, hàng chờ đang chọn có bóng
+   tint var(--primary), form vận hành nền tint nhẹ + legend pill
+   tint primary, lưu ý/gợi ý đọc rõ. Chỉ CSS mobile; markup,
+   handler, nghiệp vụ hỗ trợ và desktop >=768px giữ nguyên.
+   Màu theo token/SystemConfig. */
+@media (max-width: 767px) {
+  .card.support-filters {
+    border-radius: 20px; padding: 16px; gap: 14px;
+  }
+  .support-filters .field { gap: 6px; }
+  .support-filters .field label {
+    font-size: 15px; font-weight: 700; line-height: 1.4;
+  }
+  .support-filters .field input, .support-filters .field select {
+    border-radius: 14px; padding: 12px 14px;
+  }
+  .support-filters > .btn {
+    min-height: 56px; border-radius: 14px;
+    font-size: 16px; font-weight: 800;
+  }
+  .support-queues .btn {
+    transition: box-shadow .15s ease, transform .12s ease;
+  }
+  .support-queues .btn[aria-pressed="true"] {
+    font-weight: 800;
+    box-shadow: 0 6px 16px color-mix(in srgb, var(--primary) 30%, transparent);
+  }
+  .support-queues .btn:focus-visible {
+    outline: 3px solid var(--primary); outline-offset: 2px;
+  }
+  .support-ops-form {
+    border-radius: 20px; padding: 16px; gap: 14px;
+    background: color-mix(in srgb, var(--primary) 4%, var(--surface));
+    border-color: color-mix(in srgb, var(--primary) 30%, var(--border));
+  }
+  .support-ops-form legend {
+    border-radius: var(--radius-pill); padding: 5px 14px;
+    font-size: 15px; font-weight: 800; line-height: 1.35;
+    color: var(--primary);
+    background: color-mix(in srgb, var(--primary) 10%, var(--surface));
+    border: 1px solid color-mix(in srgb, var(--primary) 35%, var(--border));
+  }
+  .support-ops-form > .muted {
+    margin: 0; font-size: 15px; line-height: 1.55;
+    overflow-wrap: anywhere;
+  }
+  .support-ops-form .field { gap: 6px; }
+  .support-ops-form .field label {
+    font-size: 15px; font-weight: 700; line-height: 1.4;
+  }
+  .support-ops-form .field input, .support-ops-form .field select {
+    border-radius: 14px; padding: 12px 14px;
+    font-variant-numeric: tabular-nums;
+  }
+  .support-ops-form .field small.muted {
+    font-size: 14px; line-height: 1.5; overflow-wrap: anywhere;
+  }
+  .support-ops-form .btn {
+    min-height: 56px; border-radius: 14px;
+    font-size: 16px; font-weight: 800;
+  }
+}
+@media (max-width: 767px) and (prefers-reduced-motion: reduce) {
+  .support-queues .btn { transition: none; }
+}
