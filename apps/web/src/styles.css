@@ -2936,3 +2936,33 @@ input[type="date"]::-webkit-datetime-edit { text-align: left; }
     margin-top: 0;
   }
 }
+
+/* #170 slice 60: thẻ rà soát cuối mobile app-like.
+   Thẻ form checkout đã app-like (slice 22) nhưng thẻ rà
+   soát nằm trực tiếp trong lưới checkout nên vẫn là thẻ
+   trần: đoạn chuyến/gói/liên hệ/hạn giữ giá dài chật màn
+   hẹp. Nay <=767px thẻ bo 20 padding 18, h2 23px primary,
+   đoạn trực tiếp hàng inset bo 14 nền --bg chữ 15/1.6
+   tabular, nội dung dài xuống dòng không cắt. Bảng giá
+   trong thẻ giữ nguyên các slice trước. Chỉ CSS mobile +
+   class định danh; nội dung, aria, nghiệp vụ giữ chỗ và
+   desktop >=768px giữ nguyên. Màu theo token. */
+@media (max-width: 767px) {
+  .review-card {
+    border-radius: 20px; padding: 18px;
+    box-shadow: var(--shadow-card);
+  }
+  .review-card h2 {
+    font-size: 23px; line-height: 1.3; margin: 0 0 4px;
+    color: var(--primary); overflow-wrap: anywhere;
+  }
+  .review-card > p {
+    background: var(--bg); border: 1px solid var(--border);
+    border-radius: 14px; padding: 12px 14px; margin: 12px 0 0;
+    font-size: 15px; line-height: 1.6;
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere; min-width: 0;
+  }
+  .review-card > p strong { font-weight: 800; }
+  .review-card .compare { margin-top: 16px; }
+}

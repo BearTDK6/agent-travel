@@ -1759,7 +1759,7 @@ function CheckoutScreen(p: {
     return (
       <>
       <section className="checkout-grid">
-        <div className="card">
+        <div className="card review-card">
           <h2>Rà soát cuối trước khi giữ chỗ</h2>
           <p className="muted">Kiểm tra kỹ chuyến bay, hành khách và tổng tiền. Đơn chỉ được tạo
             khi bạn tick đồng ý cho đúng báo giá này; nếu báo giá thay đổi, xác nhận cũ mất hiệu lực.</p>
