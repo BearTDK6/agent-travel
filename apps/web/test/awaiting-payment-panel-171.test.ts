@@ -169,10 +169,14 @@ describe("awaitingPaymentPanelView (#171)", () => {
     expect(app).toContain('role="alert"');
   });
 
-  it("copy fields: only real provider bank account + transfer content", () => {
+  it("copy fields: only real provider QR amount + bank account + transfer content", () => {
     const v = awaitingPaymentPanelView(
       { ...draft, providerPaymentInstructions: instructions }, now);
     expect(awaitingPaymentQrCopyFields(v)).toEqual([
+      // Amount copies as plain digits — no separators/currency — so
+      // it pastes cleanly into a banking app amount field.
+      { key: "qrAmount", label: "số tiền trên mã QR",
+        value: "1890362" },
       { key: "bankAccountNo", label: "số tài khoản",
         value: "000111222333" },
       { key: "paymentCode", label: "nội dung chuyển khoản",
@@ -180,13 +184,15 @@ describe("awaitingPaymentPanelView (#171)", () => {
     ]);
     // One value present -> only that field; values are trimmed.
     expect(awaitingPaymentQrCopyFields(
-      { bankAccountNo: " 000111222333 ", paymentCode: null },
+      { qrAmountVnd: null, bankAccountNo: " 000111222333 ",
+        paymentCode: null },
     )).toEqual([
       { key: "bankAccountNo", label: "số tài khoản",
         value: "000111222333" },
     ]);
     expect(awaitingPaymentQrCopyFields(
-      { bankAccountNo: null, paymentCode: " FAKEPAYCODE1 " },
+      { qrAmountVnd: null, bankAccountNo: null,
+        paymentCode: " FAKEPAYCODE1 " },
     )).toEqual([
       { key: "paymentCode", label: "nội dung chuyển khoản",
         value: "FAKEPAYCODE1" },
@@ -197,7 +203,24 @@ describe("awaitingPaymentPanelView (#171)", () => {
     expect(awaitingPaymentQrCopyFields(
       awaitingPaymentPanelView(draft, now))).toEqual([]);
     expect(awaitingPaymentQrCopyFields(
-      { bankAccountNo: "  ", paymentCode: "" })).toEqual([]);
+      { qrAmountVnd: null, bankAccountNo: "  ", paymentCode: "" },
+    )).toEqual([]);
+    // Non-positive/non-finite QR amounts are never copyable — the
+    // page must not offer to copy an amount it does not show.
+    for (const qrAmountVnd of [0, -1, Number.NaN,
+      Number.POSITIVE_INFINITY]) {
+      expect(awaitingPaymentQrCopyFields(
+        { qrAmountVnd, bankAccountNo: null, paymentCode: null },
+      )).toEqual([]);
+    }
+    // Fractional provider amounts round to whole VND digits.
+    expect(awaitingPaymentQrCopyFields(
+      { qrAmountVnd: 1_890_362.4, bankAccountNo: null,
+        paymentCode: null },
+    )).toEqual([
+      { key: "qrAmount", label: "số tiền trên mã QR",
+        value: "1890362" },
+    ]);
     // Invalid QR instructions null the panel fields, so no copy
     // buttons can appear for unvalidated provider data.
     expect(awaitingPaymentQrCopyFields(awaitingPaymentPanelView(
@@ -229,6 +252,7 @@ describe("awaitingPaymentPanelView (#171)", () => {
     expect(app).toContain("awaitingPaymentQrCopyNotice(field.label, false)");
     expect(app).toContain('aria-live="polite"');
     expect(app).toContain("Sao chép");
+    expect(app).toContain('f.key === "qrAmount"');
   });
 
   it("deadline watch: only AWAITING_PAYMENT with a future provider deadline ticks", () => {

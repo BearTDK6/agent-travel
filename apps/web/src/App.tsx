@@ -2767,7 +2767,17 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
                 <dl className="order-facts">
                   {awaitingPanel.qrAmountVnd !== null && (
                     <div><dt>Số tiền trên mã QR (số tiền cần chuyển khoản)</dt>
-                      <dd>{formatVnd(awaitingPanel.qrAmountVnd)}</dd></div>
+                      <dd>{formatVnd(awaitingPanel.qrAmountVnd)}{" "}
+                        {qrCopyFields
+                          .filter((f) => f.key === "qrAmount")
+                          .map((f) => (
+                            <button key={f.key} type="button"
+                              className="btn ghost"
+                              aria-label={`Sao chép ${f.label}`}
+                              onClick={() => void copyQrField(f)}>
+                              Sao chép
+                            </button>
+                          ))}</dd></div>
                   )}
                   {awaitingPanel.amountOutsideQrVnd !== null && (
                     <div><dt>Phần còn lại ngoài mã QR</dt>

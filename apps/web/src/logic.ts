@@ -803,22 +803,31 @@ export const AWAITING_PAYMENT_QR_REMAINDER_NOTICE =
   "dẫn phần còn lại; quét mã QR chỉ thanh toán đúng số tiền trên mã.";
 
 /** #171: fields a traveller transferring by hand may copy from the
- *  provider QR panel instead of retyping — the bank account number
- *  and the transfer content (paymentCode). Only real provider
- *  values from the validated panel view are copyable: a missing or
- *  blank value yields no field, so the page never offers to copy
- *  something it does not actually show. */
+ *  provider QR panel instead of retyping — the QR amount, the bank
+ *  account number and the transfer content (paymentCode). Only real
+ *  provider values from the validated panel view are copyable: a
+ *  missing or blank value yields no field, so the page never offers
+ *  to copy something it does not actually show. The amount copies as
+ *  plain digits (no thousand separators or currency suffix) so it
+ *  pastes cleanly into a banking app's amount field; a mistyped
+ *  amount is the classic cause of provider reconciliation drift. */
 export interface AwaitingPaymentQrCopyField {
-  key: "bankAccountNo" | "paymentCode";
+  key: "qrAmount" | "bankAccountNo" | "paymentCode";
   /** Lowercase Vietnamese label, used in the button and the result
    *  notice; the value itself never goes into the notice. */
   label: string;
   value: string;
 }
 export function awaitingPaymentQrCopyFields(
-  view: Pick<AwaitingPaymentPanelView, "bankAccountNo" | "paymentCode">,
+  view: Pick<AwaitingPaymentPanelView,
+    "qrAmountVnd" | "bankAccountNo" | "paymentCode">,
 ): AwaitingPaymentQrCopyField[] {
   const fields: AwaitingPaymentQrCopyField[] = [];
+  if (typeof view.qrAmountVnd === "number" &&
+      Number.isFinite(view.qrAmountVnd) && view.qrAmountVnd > 0) {
+    fields.push({ key: "qrAmount", label: "số tiền trên mã QR",
+      value: String(Math.round(view.qrAmountVnd)) });
+  }
   const bankAccountNo = view.bankAccountNo?.trim();
   if (bankAccountNo) {
     fields.push({ key: "bankAccountNo", label: "số tài khoản",
