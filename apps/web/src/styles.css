@@ -919,3 +919,34 @@ input[type="date"]::-webkit-datetime-edit { text-align: left; }
   }
   .lookup-card .modal-actions .btn { min-height: 52px; }
 }
+
+/* #170 slice 12: modal đổi giá bottom-sheet mobile + trạng thái rỗng.
+   Sheet sát đáy như app đặt vé, safe-area, nút lớn; desktop giữ modal
+   căn giữa. Không đổi alertdialog/focus trap/nghiệp vụ. */
+.empty-state { text-align: center; padding: var(--space-6) var(--space-4); }
+.empty-state p { max-width: 52ch; margin-inline: auto; }
+@media (max-width: 767px) {
+  .modal-backdrop { place-items: end stretch; padding: 0; }
+  .modal {
+    max-width: none; width: 100%; max-height: 92dvh; overflow-y: auto;
+    border-radius: 20px 20px 0 0;
+    padding: 14px var(--space-4) calc(var(--space-4) + env(safe-area-inset-bottom));
+    animation: sheet-up .22s ease;
+  }
+  .modal::before {
+    content: ""; display: block; width: 44px; height: 5px;
+    border-radius: 999px; background: var(--border);
+    margin: 0 auto var(--space-3);
+  }
+  .modal-actions { flex-direction: column; align-items: stretch; }
+  .modal-actions .btn { width: 100%; min-height: 52px; }
+  .price-change { gap: var(--space-3); }
+  .price-change s, .price-change strong {
+    white-space: nowrap; font-variant-numeric: tabular-nums;
+  }
+  .empty-state .btn { width: 100%; min-height: 52px; }
+}
+@keyframes sheet-up { from { transform: translateY(16px); opacity: .6; } }
+@media (prefers-reduced-motion: reduce) {
+  .modal { animation: none; }
+}

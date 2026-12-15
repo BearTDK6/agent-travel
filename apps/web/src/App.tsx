@@ -1338,14 +1338,14 @@ function ResultsScreen(p: {
         </p>
       )}
       {emptyState === "no-offers" && (
-        <div className="card"><p>Không có chuyến nào cho tuyến {p.origin.code} → {p.destination.code}
+        <div className="card empty-state"><p>Không có chuyến nào cho tuyến {p.origin.code} → {p.destination.code}
           {" "}vào ngày {formatDateVi(`${p.departureDate}T00:00:00`)} ({cabinDisplayLabel(p.cabinClass)}
           {p.directOnly ? ", chỉ bay thẳng" : ""}). Đây không phải lỗi hệ thống — nguồn vé
           không có chuyến phù hợp. Hãy thử ngày khác hoặc đổi hạng ghế; nút "Sửa tìm kiếm"
           ở trên giữ nguyên các tiêu chí bạn đã nhập.</p></div>
       )}
       {emptyState === "no-match" && (
-        <div className="card"><p>Có {p.result.offers.length} chuyến cho tuyến này nhưng không
+        <div className="card empty-state"><p>Có {p.result.offers.length} chuyến cho tuyến này nhưng không
           chuyến nào khớp bộ lọc đã chọn (hãng bay / khung giờ). Hãy nới bộ lọc hoặc xóa
           hết bộ lọc để xem toàn bộ chuyến.</p>
           <button type="button" className="btn primary" onClick={clearFilters}>Xóa bộ lọc, xem tất cả</button>
