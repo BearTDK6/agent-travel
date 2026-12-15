@@ -968,8 +968,10 @@ input[type="date"]::-webkit-datetime-edit { text-align: left; }
     background: var(--bg); border: 1px solid var(--border);
     border-radius: 14px; padding: 10px 12px; min-width: 0;
   }
+  /* QA #184: mã đơn/tiền dài phải xuống dòng, không ellipsis cắt mất
+     mã khách cần đọc cho hỗ trợ. */
   .card.order .order-facts dd {
-    font-size: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    font-size: 16px; overflow-wrap: anywhere; line-height: 1.4;
   }
   .confirmation-steps { flex-direction: column; gap: 0; }
   .confirmation-steps li { position: relative; padding: 8px 0 8px 30px; }

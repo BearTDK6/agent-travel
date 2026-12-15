@@ -20,7 +20,9 @@ describe("#170 slice 13 order screen mobile", () => {
 
   it("order-facts thẻ 2 cột, số tiền không cắt", () => {
     expect(slice).toContain(".card.order .order-facts { grid-template-columns: 1fr 1fr;");
-    expect(slice).toContain("white-space: nowrap; overflow: hidden; text-overflow: ellipsis;");
+    // QA #184: mã đơn dài xuống dòng thay vì ellipsis cắt mất mã.
+    expect(slice).toContain("overflow-wrap: anywhere; line-height: 1.4;");
+    expect(slice).not.toContain("text-overflow: ellipsis");
     expect(app).toContain('className="order-facts"');
   });
 
