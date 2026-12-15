@@ -2483,14 +2483,14 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
   }, [p.orderId, pollRound]);
 
   if (!order && !error) return (
-    <section className="card">
+    <section className="card order-load-card">
       <p role="status">Đang tải đơn hàng…</p>
       <p className="muted">Mã trên đường dẫn: <strong>{p.orderId}</strong> — giữ lại mã này,
         tải lại trang vẫn mở đúng đơn và không gửi thêm yêu cầu giữ chỗ nào.</p>
     </section>
   );
   if (!order) return (
-    <section className="card">
+    <section className="card order-load-card">
       {/* OTA-048: a load failure must not lose the order reference. */}
       <h2>Chưa tải được đơn hàng</h2>
       <p>Mã trên đường dẫn: <strong className="hold-code">{p.orderId}</strong></p>
