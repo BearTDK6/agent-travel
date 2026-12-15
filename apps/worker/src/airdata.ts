@@ -210,6 +210,19 @@ const trimmedOrNull = (v: unknown, max: number): string | null => {
   return s ? s.slice(0, max) : null;
 };
 
+/** #171: a provider amount as a positive VND value, or 0. The
+ *  provider may send amounts as numeric strings (the QR amount
+ *  already tolerated that); blank/garbage/negative/zero values are
+ *  "no amount" so the next candidate wins instead of a negative
+ *  truthy value blocking the fallback, and a sub-đồng value that
+ *  would round to 0 never becomes a real total. */
+function amount(v: unknown): number {
+  const n = typeof v === "string" && v.trim() ? Number(v) : num(v);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  const rounded = Math.round(n);
+  return rounded > 0 ? rounded : 0;
+}
+
 /** #171: QR instructions from one record, or null unless the QR URL
  *  is a valid https URL (no credentials) and the amount is positive. */
 function instructionsFrom(rec: Rec): ProviderPaymentInstructions | null {
@@ -224,17 +237,15 @@ function instructionsFrom(rec: Rec): ProviderPaymentInstructions | null {
       url.username || url.password || qrCodeUrl.length > 2048) {
     return null;
   }
-  const rawAmount = typeof rec.paymentAmount === "string"
-    ? Number(rec.paymentAmount)
-    : num(rec.paymentAmount);
-  if (!Number.isFinite(rawAmount) || rawAmount <= 0) return null;
+  const paymentAmountVnd = amount(rec.paymentAmount);
+  if (!paymentAmountVnd) return null;
   return {
     qrCodeUrl,
     bankCode: trimmedOrNull(rec.bankCode, 64),
     bankAccountNo: trimmedOrNull(rec.bankAccountNo, 64),
     bankAccountName: trimmedOrNull(rec.bankAccountName, 128),
     paymentCode: trimmedOrNull(rec.paymentCode, 128),
-    paymentAmountVnd: Math.round(rawAmount),
+    paymentAmountVnd,
   };
 }
 
@@ -310,11 +321,15 @@ export function parseBookingResponse(body: unknown): ParsedBooking | null {
   // not block the real root fallback (same class as blank strings).
   const bookingPricing = isRec(booking.pricingInfo) ? booking.pricingInfo : {};
   const rootPricing = isRec(root.pricingInfo) ? root.pricingInfo : {};
+  // #171: amounts may arrive as numeric strings (as the QR amount
+  // can); a string/negative/sub-đồng paymentAmount must not hide
+  // the fare total — bookedTotal/priceDelta drive price-mismatch
+  // detection after payment.
   const fareTotal =
-    num(booking.paymentAmount) || num(root.paymentAmount) ||
-    num(booking.totalAmountToBePaid) || num(root.totalAmountToBePaid) ||
-    num(bookingPricing.total) || num(rootPricing.total) ||
-    num(booking.priceHold) || num(root.priceHold) || 0;
+    amount(booking.paymentAmount) || amount(root.paymentAmount) ||
+    amount(booking.totalAmountToBePaid) || amount(root.totalAmountToBePaid) ||
+    amount(bookingPricing.total) || amount(rootPricing.total) ||
+    amount(booking.priceHold) || amount(root.priceHold) || 0;
   const firstNonEmptyArray = (...values: unknown[]): unknown[] | null => {
     for (const v of values) if (Array.isArray(v) && v.length) return v;
     return null;

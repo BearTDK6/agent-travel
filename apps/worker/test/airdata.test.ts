@@ -472,6 +472,35 @@ describe("AirdataDevBookProvider (#162)", () => {
     expect(parsed?.fareTotalVnd).toBe(1940362);
     expect(parseBookingResponse({})).toBeNull();
   });
+
+  it("string/negative/sub-đồng amounts never hide the fare total (#171)", () => {
+    // QR amount as a numeric string: instructions AND fare total
+    // must both see it, or price-mismatch detection goes blind.
+    const stringAmount = parseBookingResponse({
+      ...QR_ORDER_RESPONSE, paymentAmount: " 1940362 ",
+    });
+    expect(stringAmount?.fareTotalVnd).toBe(1940362);
+    expect(stringAmount?.paymentInstructions?.paymentAmountVnd).toBe(1940362);
+    // A negative amount is truthy: it must fall through to the
+    // next candidate instead of nulling the fare total.
+    expect(parseBookingResponse({
+      bookingCode: "DRAFT-TEST1", paymentAmount: -5,
+      totalAmountToBePaid: "1500000",
+    })?.fareTotalVnd).toBe(1500000);
+    expect(parseBookingResponse({
+      bookingCode: "DRAFT-TEST1", paymentAmount: " ",
+      pricingInfo: { total: -1 }, priceHold: 1200000,
+    })?.fareTotalVnd).toBe(1200000);
+    // Sub-đồng amounts round to 0: no fare total, no QR amount.
+    const subDong = parseBookingResponse({
+      ...QR_ORDER_RESPONSE, paymentAmount: 0.4, pricingInfo: undefined,
+    });
+    expect(subDong?.fareTotalVnd).toBeNull();
+    expect(subDong?.paymentInstructions).toBeNull();
+    expect(parsePaymentInstructions({
+      ...QR_ORDER_RESPONSE, paymentAmount: "0.4",
+    })).toBeNull();
+  });
 });
 
 /** Minimal DB stand-in for the airdata dispatch/retrieve paths. */
