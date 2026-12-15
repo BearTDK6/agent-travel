@@ -497,7 +497,8 @@ async function confirmationFor(
 
 /** #171: provider (Airdata QR) already took the money. */
 function providerPaid(o: OrderRecord): boolean {
-  return o.status === "HELD" && Boolean(o.pnr) &&
+  // #171: whitespace-only PNR is not a confirmed hold.
+  return o.status === "HELD" && Boolean(o.pnr?.trim()) &&
     /^(PAID|SUCCESS|COMPLETED)$/.test(
       (o.providerPaymentStatus ?? "").trim().toUpperCase());
 }

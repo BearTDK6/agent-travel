@@ -10,6 +10,7 @@ import {
   isProviderPaidNotHeld,
   isProviderPaidStatus,
   orderStatusGuidance,
+  orderTrackingView,
 } from "../src/logic.js";
 
 /** #171: provider recorded the QR payment but the hold is not
@@ -57,6 +58,26 @@ describe("isProviderPaidNotHeld (#171)", () => {
     expect(isProviderPaidNotHeld(
       { status: "TICKETED", pnr: "ABC123", providerPaymentStatus: "PAID" }),
     ).toBe(false);
+  });
+
+  it("HELD + whitespace-only PNR paid is paid-not-held, guidance partial", () => {
+    const held = { status: "HELD", pnr: "   ", providerPaymentStatus: "PAID" };
+    expect(isProviderPaid(held)).toBe(false);
+    expect(isProviderPaidNotHeld(held)).toBe(true);
+    const tracking = orderTrackingView({
+      status: "HELD", holdCode: "FAKEHOLD", pnr: "   ",
+      bookedTotalPriceVnd: 1_900_000, providerPaymentStatus: "PAID",
+    });
+    expect(tracking.category).toBe("partial");
+    expect(tracking.missingConfirmation).toContain("mã đặt chỗ (PNR)");
+    expect(tracking.showPayment).toBeFalsy();
+    const g = orderStatusGuidance({
+      status: "HELD", holdCode: "FAKEHOLD", pnr: "   ",
+      bookedTotalPriceVnd: 1_900_000, providerPaymentStatus: "PAID",
+    });
+    expect(g.nextStep).toBe(PROVIDER_PAID_NOT_HELD_NOTICE);
+    expect(g.mayPay).toBe(false);
+    expect(g.doNotRebook).toBe(true);
   });
 
   it("unpaid / unknown provider statuses are not paid", () => {

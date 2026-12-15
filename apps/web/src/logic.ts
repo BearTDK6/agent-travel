@@ -653,7 +653,8 @@ export function isProviderPaid(order: {
   status: string; pnr?: string | null;
   providerPaymentStatus?: string | null;
 }): boolean {
-  return order.status === "HELD" && Boolean(order.pnr) &&
+  // #171: whitespace-only PNR is not a confirmed hold.
+  return order.status === "HELD" && Boolean(order.pnr?.trim()) &&
     isProviderPaidStatus(order.providerPaymentStatus);
 }
 /** #171: provider already took the money but the hold is NOT
@@ -1001,7 +1002,7 @@ export function orderTrackingView(order: {
       }
       const missing: string[] = [];
       if (!order.holdCode) missing.push("mã giữ chỗ");
-      if (!order.pnr) missing.push("mã đặt chỗ (PNR)");
+      if (!order.pnr?.trim()) missing.push("mã đặt chỗ (PNR)");
       if (typeof order.bookedTotalPriceVnd !== "number") missing.push("tổng tiền hãng xác nhận");
       if (missing.length > 0) {
         return { ...base, category: "partial", shouldPoll: true, doNotRebook: true, missingConfirmation: missing };

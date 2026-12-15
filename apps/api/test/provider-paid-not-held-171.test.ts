@@ -90,6 +90,20 @@ describe("#171 provider-paid-not-held support operations", () => {
     expect(ops.providerPaidAmountVnd).toBe(1_900_000);
   });
 
+  it("HELD + whitespace-only PNR paid is not a confirmed hold", () => {
+    const ops = deriveSupportOperations(
+      order({
+        status: "HELD", pnr: "   ", payBy: null,
+        bookedTotalPriceVnd: 1_900_000,
+      }),
+      NO_FACTS, NOW,
+    );
+    expect(ops.discrepancyReasons).toEqual(["PROVIDER_PAID_NOT_HELD"]);
+    expect(ops.queues).toEqual(["discrepancy"]);
+    expect(ops.providerPaidAmountVnd).toBe(0);
+    expect(ops.paidAmountVnd).toBe(0);
+  });
+
   it("TICKETED paid is the normal end state, no such reason", () => {
     const ops = deriveSupportOperations(
       order({ status: "TICKETED", pnr: "FAKEPNR", payBy: null }),

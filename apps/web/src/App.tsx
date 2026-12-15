@@ -3059,15 +3059,15 @@ function LookupScreen(p: { config: SystemConfig; onNewBooking: () => void }) {
         {/* OTA-048: the per-second countdown stays OUT of any live
             region; only the status label is announced, once. */}
         <p className="visually-hidden" role="status">
-          Đơn {order.orderCode}: {orderStatusGuidance({ ...order, confirmationComplete: Boolean(order.pnr && order.bookedTotalPriceVnd !== null) }).label}
+          Đơn {order.orderCode}: {orderStatusGuidance({ ...order, confirmationComplete: Boolean(order.pnr?.trim() && order.bookedTotalPriceVnd !== null) }).label}
         </p>
         <div className="status-banner info">
-          <h2>Đơn {order.orderCode} — {orderStatusGuidance({ ...order, confirmationComplete: Boolean(order.pnr && order.bookedTotalPriceVnd !== null) }).label}</h2>
+          <h2>Đơn {order.orderCode} — {orderStatusGuidance({ ...order, confirmationComplete: Boolean(order.pnr?.trim() && order.bookedTotalPriceVnd !== null) }).label}</h2>
           <p>Bạn đang xem đơn ở chế độ chỉ đọc. Quyền xem còn{" "}
             <strong>{formatCountdown(grantSecondsLeft)}</strong>; hết quyền, màn hình sẽ
             tự đóng và cần nhập lại mã OTP. Mã đơn <strong>{order.orderCode}</strong> vẫn
             dùng để tra cứu lại hoặc cung cấp cho hỗ trợ.</p>
-          <p><strong>Bước tiếp theo:</strong> {orderStatusGuidance({ ...order, confirmationComplete: Boolean(order.pnr && order.bookedTotalPriceVnd !== null) }).nextStep}</p>
+          <p><strong>Bước tiếp theo:</strong> {orderStatusGuidance({ ...order, confirmationComplete: Boolean(order.pnr?.trim() && order.bookedTotalPriceVnd !== null) }).nextStep}</p>
           {order.status === "HELD" && (
             <p><strong>{isProviderPaid(order)
               ? PROVIDER_PAID_NOT_TICKETED_NOTICE

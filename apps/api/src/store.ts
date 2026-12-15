@@ -967,7 +967,8 @@ function checkTicketingEligibility(input: {
   if (input.status !== "HELD") {
     throw errTicketingNotAllowed("Chỉ xuất vé cho đơn đang giữ chỗ thành công (HELD).");
   }
-  if (!input.pnr) {
+  // #171: a whitespace-only PNR is no PNR (worker btrim mirror).
+  if (!input.pnr?.trim()) {
     throw errTicketingNotAllowed("Đơn chưa có mã đặt chỗ (PNR) đã xác nhận nên chưa thể xuất vé.");
   }
   const deadline = input.holdUntil ?? input.payBy;
@@ -1046,7 +1047,8 @@ export function deriveSupportOperations(
   // instead of a misleading "nothing collected".
   const providerPaidStatus = /^(PAID|SUCCESS|COMPLETED)$/.test(
     (order.providerPaymentStatus ?? "").trim().toUpperCase());
-  const providerPaid = order.status === "HELD" && Boolean(order.pnr) &&
+  // #171: whitespace-only PNR is not a confirmed hold.
+  const providerPaid = order.status === "HELD" && Boolean(order.pnr?.trim()) &&
     providerPaidStatus;
   const providerPaidAmountVnd = providerPaid && collected.length === 0
     ? (order.bookedTotalPriceVnd ?? order.totalPriceVnd)
@@ -3632,7 +3634,7 @@ export class PgStore implements Store {
     // #171: provider-collected money (Airdata QR) — SQL mirror of the
     // providerPaid test in deriveSupportOperations.
     const providerPaidSql = `(o.status = 'HELD'
-      AND o.pnr IS NOT NULL AND o.pnr <> ''
+      AND btrim(COALESCE(o.pnr, '')) <> ''
       AND upper(trim(COALESCE(o.provider_payment_status, '')))
         IN ('PAID', 'SUCCESS', 'COMPLETED'))`;
     let queueJoins = "";
@@ -3722,7 +3724,7 @@ export class PgStore implements Store {
         // exactly when the order is HELD for the full party.
         const ticketingEligible = `(
           o.status = 'HELD'
-          AND o.pnr IS NOT NULL AND o.pnr <> ''
+          AND btrim(COALESCE(o.pnr, '')) <> ''
           AND COALESCE(o.hold_until, o.pay_by) > ${nowParam}
           AND NOT ${scheduleChanged}
           AND o.price_mismatch_at IS NULL
