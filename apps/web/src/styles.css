@@ -1369,3 +1369,34 @@ input[type="date"]::-webkit-datetime-edit { text-align: left; }
   .passenger-form > p.muted { font-size: 15px; line-height: 1.55; margin-bottom: 0; }
   .passenger-form > p.muted strong { overflow-wrap: anywhere; }
 }
+
+/* #170 slice 23: khối kịch bản demo + breakdown giá hai chiều
+   mobile app-like. Kịch bản demo chỉ hiện ở demo mode (trình diễn
+   trên điện thoại) vẫn fieldset/thẻ mặc định, radio bé; breakdown
+   khứ hồi chữ muted mặc định, tiền chưa tabular/nowrap. Chỉ CSS
+   mobile; nghiệp vụ, demo-mode ẩn, aria, câu chữ và desktop giữ
+   nguyên. Màu theo var(--primary) từ SystemConfig. */
+@media (max-width: 767px) {
+  .scenarios { border-radius: 16px; padding: 16px; }
+  .scenarios legend { padding: 0 8px; font-size: 16px; font-weight: 800; }
+  .scenarios .scenario-grid { gap: 12px; }
+  .scenarios .scenario {
+    border-width: 2px; border-radius: 14px; padding: 14px 16px;
+    min-height: 56px; font-size: 16px; line-height: 1.45;
+  }
+  .scenarios .scenario.active { border-color: var(--primary); }
+  .scenarios .scenario:focus-within {
+    outline: 3px solid var(--primary); outline-offset: 2px;
+  }
+  .scenarios .scenario input {
+    width: 22px; height: 22px; margin-right: 10px;
+    accent-color: var(--primary); vertical-align: -4px;
+  }
+  .scenarios .scenario small { font-size: 14px; line-height: 1.5; margin-top: 4px; }
+  .direction-prices { font-size: 15px; line-height: 1.6; }
+  .direction-prices li { font-variant-numeric: tabular-nums; }
+  .direction-prices li strong { white-space: nowrap; }
+}
+@media (max-width: 767px) and (prefers-reduced-motion: reduce) {
+  .scenarios .scenario { transition: none; }
+}
