@@ -29,9 +29,16 @@ describe("parseHashRoute (OTA-008)", () => {
     expect(parseHashRoute("#noi-dung")).toEqual({ kind: "anchor" });
   });
 
+  it("order route without an id parses as order with empty id (QA #191)", () => {
+    // Truncated order link -> "Thiếu mã đơn" state screen, not 404.
+    for (const h of ["#/don-hang", "#/don-hang/", "#/don-hang/?payment=success"]) {
+      expect(parseHashRoute(h), h).toEqual({ kind: "order", orderId: "" });
+    }
+  });
+
   it("foreign or malformed hashes are unknown, never the previous screen", () => {
     for (const h of [
-      "#/khong-co", "#/don-hang/", "#/don-hang/a/extra", "#/don-hang/%E0%A4%A",
+      "#/khong-co", "#/don-hang/a/extra", "#/don-hang/%E0%A4%A",
       "#/tra-cuu?code=123456", "#/ho-tro?token=x", "#/TRA-CUU", "#don-hang/ord-1",
     ]) {
       expect(parseHashRoute(h), h).toEqual({ kind: "unknown" });

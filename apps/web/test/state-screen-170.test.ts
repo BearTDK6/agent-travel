@@ -13,7 +13,7 @@ describe("#170 slice 20 state screens + steps scope", () => {
     expect(app).toContain("{stepIdx >= 0 && (");
     expect(app).toContain('className="steps" aria-label="Các bước đặt vé"');
     expect(app).toContain(
-      'const stepIdx = screen === "search" ? 0 : screen === "results" ? 1 : screen === "checkout" ? 2 : screen === "order" ? 3 : -1;',
+      'const stepIdx = screen === "search" ? 0 : screen === "results" ? 1 : screen === "checkout" ? 2 : screen === "order" && orderId ? 3 : -1;',
     );
   });
 

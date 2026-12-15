@@ -376,7 +376,9 @@ export default function App() {
     };
   }, [priceChange]);
 
-  const stepIdx = screen === "search" ? 0 : screen === "results" ? 1 : screen === "checkout" ? 2 : screen === "order" ? 3 : -1;
+  // #170 slice 20 QA #191: màn thiếu mã đơn (order không có id) là
+  // màn trạng thái như 404, không thuộc luồng đặt vé nên stepIdx=-1.
+  const stepIdx = screen === "search" ? 0 : screen === "results" ? 1 : screen === "checkout" ? 2 : screen === "order" && orderId ? 3 : -1;
   const styleVars = { "--primary": config.primaryColor, "--accent": config.accentColor } as React.CSSProperties;
   // OTA-071: support/terms links render only for clean https URLs from
   // SystemConfig; anything else stays plain text (safeExternalUrl).

@@ -1374,6 +1374,8 @@ export function parseOrderIdFromHash(hash: string): string | null {
 /** OTA-008: the SPA hash-route convention in one pure parser.
  *  - "" / "#" / "#/"            -> search (also where Back lands)
  *  - "#/don-hang/<id>[?hint]"   -> order (query is a hint only, OTA-058)
+ *  - "#/don-hang[/][?hint]"     -> order with empty id (#170 slice 20
+ *    QA #191: a truncated order link shows "Thiếu mã đơn", not 404)
  *  - "#/tra-cuu" / "#/ho-tro"   -> lookup / support (no query: a query
  *    there could only carry a token, which must never ride the URL)
  *  - "#noi-dung"                -> in-page anchor (skip link), not a route
@@ -1392,6 +1394,10 @@ export function parseHashRoute(hash: string): HashRoute {
   if (hash === "#noi-dung") return { kind: "anchor" };
   if (hash === "#/tra-cuu" || hash === "#/tra-cuu/") return { kind: "lookup" };
   if (hash === "#/ho-tro" || hash === "#/ho-tro/") return { kind: "support" };
+  // #170 slice 20 QA #191: order route without an id (truncated link)
+  // still belongs to the order screen, which explains the missing id;
+  // only the exact empty shape qualifies, malformed stays unknown.
+  if (/^#\/don-hang\/?(\?[^#]*)?$/.test(hash)) return { kind: "order", orderId: "" };
   const orderId = parseOrderIdFromHash(hash);
   // parseOrderIdFromHash tolerates a trailing query but also a trailing
   // path segment ("#/don-hang/<id>/extra"); only the exact shape (id
