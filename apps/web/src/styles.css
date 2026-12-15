@@ -1546,3 +1546,47 @@ input[type="date"]::-webkit-datetime-edit { text-align: left; }
   }
   .steps .step-label { line-height: 1.35; }
 }
+
+/* #170 slice 27: hàng đếm hành khách trong bottom-sheet mobile
+   app-like. Slice 8 đã làm sheet nhưng nút +/− vẫn 44px mặc định và
+   nhãn/gợi ý/số còn nhỏ. Chỉ CSS mobile scope trong sheet đang mở;
+   markup, aria-label Tăng/Giảm, aria-live, luật đếm khách và
+   desktop >=768px (fieldset inline) giữ nguyên. Màu theo token
+   var(--primary) từ SystemConfig. */
+@media (max-width: 767px) {
+  .passengers.pax-open .counter {
+    min-height: 64px; padding: 10px 0; gap: 12px;
+  }
+  .passengers.pax-open .counter > div:first-child { min-width: 0; }
+  .passengers.pax-open .counter strong {
+    font-size: 16px; font-weight: 700; line-height: 1.35;
+    overflow-wrap: anywhere;
+  }
+  .passengers.pax-open .counter small {
+    margin-top: 2px; font-size: 14px; line-height: 1.45;
+    overflow-wrap: anywhere;
+  }
+  .passengers.pax-open .counter-btns { gap: 10px; flex: none; }
+  .passengers.pax-open .counter-btns button {
+    width: 48px; height: 48px; font-size: 22px; font-weight: 700;
+    line-height: 1; touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    transition: transform .12s ease, background .12s ease;
+  }
+  .passengers.pax-open .counter-btns button:active:not(:disabled) {
+    transform: scale(.94); background: var(--bg);
+  }
+  .passengers.pax-open .counter-btns button:disabled {
+    opacity: .35; border-color: var(--border); color: var(--muted);
+  }
+  .passengers.pax-open .counter-btns span {
+    min-width: 32px; font-size: 20px; font-weight: 800;
+    font-variant-numeric: tabular-nums;
+  }
+}
+@media (max-width: 767px) and (prefers-reduced-motion: reduce) {
+  .passengers.pax-open .counter-btns button { transition: none; }
+  .passengers.pax-open .counter-btns button:active:not(:disabled) {
+    transform: none;
+  }
+}
