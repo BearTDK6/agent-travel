@@ -1734,3 +1734,18 @@ export function normalizeSystemConfig(payload: unknown): SystemConfig {
     termsUrl: nullableString(payload.termsUrl, d.termsUrl),
   };
 }
+
+/** PO 2026-12-15 (#163): the demo flow is hidden by default; pressing
+ *  the logo 5 times in quick succession toggles demo mode. Pure click
+ *  counter so the rule is unit-testable: clicks older than the window
+ *  drop out, and the 5th click inside the window toggles + resets. */
+export const DEMO_MODE_CLICKS = 5;
+export const DEMO_MODE_CLICK_WINDOW_MS = 3000;
+export function registerLogoClick(
+  clicks: number[], now: number,
+): { clicks: number[]; toggle: boolean } {
+  const recent = clicks.filter((t) => now - t < DEMO_MODE_CLICK_WINDOW_MS);
+  recent.push(now);
+  if (recent.length >= DEMO_MODE_CLICKS) return { clicks: [], toggle: true };
+  return { clicks: recent, toggle: false };
+}

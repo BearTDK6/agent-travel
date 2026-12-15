@@ -80,7 +80,7 @@ import {
   parseHashRoute, parsePaymentReturnHint, passengerTypeList, paymentCountdownSeconds, paymentScreenState,
   paymentStatusLabel, quoteVersionKey, resultsEmptyState, validateGatewayRedirect,
   reviewConsentValid, totalPassengers, visibleOffers,
-  validatePassengerForm, validateSearchCriteria,
+  validatePassengerForm, validateSearchCriteria, registerLogoClick,
   TRIP_TYPE_OPTIONS, adjustReturnDate, directionLabel, isRoundTripOffer,
   offerLegs, orderLegRows, packagePriceSummary, retrieveComparisonView,
   type FieldErrors, type SortMode, type TimeBucket,
@@ -145,6 +145,14 @@ export default function App() {
   const [cabinClass, setCabinClass] = useState<CabinClass>("ECONOMY");
   const [directOnly, setDirectOnly] = useState(false);
   const [scenario, setScenario] = useState<Scenario>("success");
+  // PO 2026-12-15 (#163): demo flow hidden by default; 5 quick logo
+  // clicks toggle demo mode (banner + demo scenarios), remembered in
+  // localStorage. Turning it off forces the normal search scenario.
+  const [demoMode, setDemoMode] = useState<boolean>(() => {
+    try { return window.localStorage.getItem("ota-demo-mode") === "1"; }
+    catch { return false; }
+  });
+  const logoClicks = useRef<number[]>([]);
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [result, setResult] = useState<SearchResult | null>(null);
@@ -172,7 +180,7 @@ export default function App() {
       await api.session();
       setSessionError(null);
     } catch {
-      setSessionError("Chưa kết nối được tới máy chủ demo — bạn vẫn xem được giao diện, tìm chuyến sẽ báo lỗi nếu API chưa sẵn sàng.");
+      setSessionError("Chưa kết nối được tới máy chủ — bạn vẫn xem được giao diện, tìm chuyến sẽ báo lỗi nếu API chưa sẵn sàng.");
     } finally {
       setSessionRetrying(false);
     }
@@ -236,6 +244,19 @@ export default function App() {
     setOrderId(null); setResult(null); setSelected(null); setQuote(null); setCheckoutDraft(null);
     setScreen("search"); window.scrollTo({ top: 0 });
   }, []);
+
+  const handleLogoClick = () => {
+    const r = registerLogoClick(logoClicks.current, Date.now());
+    logoClicks.current = r.clicks;
+    if (r.toggle) {
+      const next = !demoMode;
+      setDemoMode(next);
+      try { window.localStorage.setItem("ota-demo-mode", next ? "1" : "0"); }
+      catch { /* private mode: demo toggle just won't persist */ }
+      if (!next) setScenario("success");
+    }
+    resetToSearch();
+  };
 
   async function handleSearch() {
     if (searching) return;
@@ -357,10 +378,10 @@ export default function App() {
   return (
     <div className="app" style={styleVars}>
       <a className="skip-link" href="#noi-dung">Bỏ qua tới nội dung chính</a>
-      <div className="demo-banner" role="note">Dữ liệu giả lập — bản demo, không đặt vé thật</div>
+      {demoMode && <div className="demo-banner" role="note">Chế độ demo đang bật — dữ liệu giả lập, không đặt vé thật</div>}
       <header className="header">
         <div className="container header-inner">
-          <button type="button" className="brand" onClick={resetToSearch}>
+          <button type="button" className="brand" onClick={handleLogoClick}>
             <span className="brand-mark" aria-hidden="true">✈</span>
             <span><strong>{config.brandName}</strong><small>{config.brandTagline}</small></span>
           </button>
@@ -419,7 +440,7 @@ export default function App() {
             departureDate={departureDate} setDepartureDate={setDepartureDate}
             tripType={tripType} setTripType={setTripType}
             returnDate={returnDate} setReturnDate={setReturnDate}
-            counts={counts} setCounts={setCounts} scenario={scenario} setScenario={setScenario}
+            counts={counts} setCounts={setCounts} scenario={scenario} setScenario={setScenario} demoMode={demoMode}
             cabinClass={cabinClass} setCabinClass={setCabinClass}
             directOnly={directOnly} setDirectOnly={setDirectOnly}
             searching={searching} error={searchError} onSearch={handleSearch} />
@@ -453,7 +474,7 @@ export default function App() {
         )}
       </main>
       <footer className="container footer">
-        {config.brandName} · Bản demo dữ liệu giả lập ·{" "}
+        {config.brandName}{demoMode ? " · Bản demo dữ liệu giả lập" : ""} ·{" "}
         {termsUrl ? (
           <a href={termsUrl} target="_blank" rel="noopener noreferrer">
             Điều khoản phiên bản {config.termsVersion}</a>
@@ -610,7 +631,7 @@ function SearchScreen(p: {
   tripType: TripType; setTripType: (t: TripType) => void;
   returnDate: string; setReturnDate: (d: string) => void;
   counts: PassengerCounts; setCounts: (c: PassengerCounts) => void;
-  scenario: Scenario; setScenario: (s: Scenario) => void;
+  scenario: Scenario; setScenario: (s: Scenario) => void; demoMode: boolean;
   cabinClass: CabinClass; setCabinClass: (c: CabinClass) => void;
   directOnly: boolean; setDirectOnly: (v: boolean) => void;
   searching: boolean; error: string | null; onSearch: () => void;
@@ -620,7 +641,7 @@ function SearchScreen(p: {
   return (
     <section className="card hero">
       <h1>Tìm vé máy bay nội địa</h1>
-      <p className="muted">{p.tripType === "RT" ? "Khứ hồi" : "Một chiều"} · giá hiển thị là tổng cho cả nhóm khách · giữ chỗ trước, thanh toán sau (demo).</p>
+      <p className="muted">{p.tripType === "RT" ? "Khứ hồi" : "Một chiều"} · giá hiển thị là tổng cho cả nhóm khách · giữ chỗ trước, thanh toán sau{p.demoMode ? " (demo)" : ""}.</p>
       {/* OTA-RT-01: trip type as a real radio group (keyboard/screen
           reader friendly); khứ hồi reveals the return-date field. */}
       <fieldset className="trip-type">
@@ -674,7 +695,7 @@ function SearchScreen(p: {
               <option key={o.id} value={o.id}>{o.label}</option>
             ))}
           </select>
-          <small className="muted">Bản demo dữ liệu giả hiện chỉ có hạng Phổ thông.</small>
+          {p.demoMode && <small className="muted">Bản demo dữ liệu giả hiện chỉ có hạng Phổ thông.</small>}
         </div>
         <label className="direct-only">
           <input type="checkbox" checked={p.directOnly}
@@ -694,6 +715,7 @@ function SearchScreen(p: {
           onChange={(v) => p.setCounts({ ...p.counts, infants: v })} />
         {(!enabled.CHD || !enabled.INF) && <p className="muted">Một số loại khách đang tạm đóng theo cấu hình hệ thống.</p>}
       </fieldset>
+      {p.demoMode && (
       <fieldset className="scenarios">
         <legend>Kịch bản demo (dành cho buổi trình diễn)</legend>
         <div className="scenario-grid">
@@ -706,6 +728,7 @@ function SearchScreen(p: {
           ))}
         </div>
       </fieldset>
+      )}
       {p.error && (
         <p className="alert error" role="alert">{p.error}{" "}
           {/* OTA-008: searching is a safe read — explicit retry. */}
