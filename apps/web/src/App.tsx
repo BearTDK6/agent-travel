@@ -2858,7 +2858,11 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
                 {p.config.supportPhone ? ` · ${p.config.supportPhone}` : ""}
                 {p.config.supportEmail ? ` · ${p.config.supportEmail}` : ""}.</p>
             )}
-            {order.nextStep && <p>{order.nextStep}</p>}
+            {/* #171: when the provider already recorded the payment,
+                the raw API nextStep still says "awaiting payment" —
+                never render it under the paid notice. */}
+            {!awaitingPanel.providerPaid && order.nextStep &&
+              <p>{order.nextStep}</p>}
             <p>
               <button type="button" className="btn primary" disabled={retrieveBusy}
                 onClick={() => void requestRetrieve()}>

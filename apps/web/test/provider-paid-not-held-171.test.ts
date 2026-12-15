@@ -130,4 +130,14 @@ describe("App awaiting banner provider-paid (#171)", () => {
     expect(app).toContain("PROVIDER_PAID_NOT_HELD_NOTICE");
     expect(app).toContain("!awaitingPanel.providerPaid && (");
   });
+
+  it("never renders the raw API nextStep under the paid notice", () => {
+    const app = readFileSync(
+      new URL("../src/App.tsx", import.meta.url), "utf8");
+    // The API nextStep for AWAITING_PAYMENT still says "awaiting
+    // payment" even when the provider recorded the money; the
+    // awaiting banner must suppress it when providerPaid.
+    expect(app).toContain(
+      "!awaitingPanel.providerPaid && order.nextStep");
+  });
 });
