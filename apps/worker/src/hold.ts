@@ -1574,15 +1574,25 @@ const MARK_ORDER_UNKNOWN_SQL = `
   WHERE id = $2 AND status NOT IN ('HELD', 'TICKETED')`;
 
 /** OTA-031 (TC-25): retrieve-request outbox (see docs/retrieve.md). */
-/** #171: candidates for an automatic provider re-read (see
- *  awaitingPaymentAutoRetrieveDue for the bounds). Oldest sync first;
- *  the JS predicate is the authority, this only narrows the scan. */
+/** #171: candidates for an automatic provider re-read. The bounds are
+ *  filtered in SQL, mirroring awaitingPaymentAutoRetrieveDue exactly
+ *  ($1 = oldest created_at still inside the 48h window, $2 = latest
+ *  last-sync still due the 60s interval, $3 = oldest provider deadline
+ *  still inside the 2h grace; a missing deadline invents none), so the
+ *  LIMIT 20 oldest-first scan can never be starved by stale orders
+ *  that are no longer due. The JS predicate re-checks every row and
+ *  stays the authority. */
 const AWAITING_PAYMENT_AUTO_RETRIEVE_CANDIDATES_SQL = `
   SELECT id, session_id, status, provider_booking_code, created_at,
          last_retrieved_at, pay_by, hold_until
   FROM orders
   WHERE status = 'AWAITING_PAYMENT'
     AND provider_booking_code IS NOT NULL
+    AND btrim(provider_booking_code) <> ''
+    AND created_at >= $1::timestamptz
+    AND COALESCE(last_retrieved_at, created_at) <= $2::timestamptz
+    AND (COALESCE(pay_by, hold_until) IS NULL
+         OR COALESCE(pay_by, hold_until) >= $3::timestamptz)
   ORDER BY COALESCE(last_retrieved_at, created_at) ASC
   LIMIT 20`;
 
@@ -1609,7 +1619,11 @@ async function enqueueDueAwaitingPaymentRetrieves(
     last_retrieved_at: Date | string | null;
     pay_by: Date | string | null;
     hold_until: Date | string | null;
-  }>(AWAITING_PAYMENT_AUTO_RETRIEVE_CANDIDATES_SQL);
+  }>(AWAITING_PAYMENT_AUTO_RETRIEVE_CANDIDATES_SQL, [
+    new Date(now.getTime() - AWAITING_PAYMENT_AUTO_RETRIEVE_MAX_AGE_MS),
+    new Date(now.getTime() - AWAITING_PAYMENT_AUTO_RETRIEVE_INTERVAL_MS),
+    new Date(now.getTime() - AWAITING_PAYMENT_AUTO_RETRIEVE_DEADLINE_GRACE_MS),
+  ]);
   for (const row of candidates.rows) {
     const due = awaitingPaymentAutoRetrieveDue(
       {

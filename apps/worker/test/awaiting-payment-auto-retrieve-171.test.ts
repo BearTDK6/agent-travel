@@ -155,6 +155,28 @@ describe("processOnce auto-retrieve enqueue (#171)", () => {
     expect(inserts[0].params[2]).toBe("s1");
   });
 
+  it("filters the bounds in SQL so stale orders cannot starve the LIMIT scan", async () => {
+    const db = new FakeDb(candidateRow());
+    await processOnce(db, NOW);
+    const candidates = db.queries.filter((q) =>
+      q.sql.includes("provider_booking_code IS NOT NULL"));
+    expect(candidates).toHaveLength(1);
+    const { sql, params } = candidates[0];
+    // Mirror of awaitingPaymentAutoRetrieveDue: 48h age, 60s interval,
+    // 2h deadline grace, blank booking code excluded — all before LIMIT.
+    expect(sql).toContain("btrim(provider_booking_code) <> ''");
+    expect(sql).toContain("created_at >= $1::timestamptz");
+    expect(sql).toContain("COALESCE(last_retrieved_at, created_at) <= $2::timestamptz");
+    expect(sql).toContain("COALESCE(pay_by, hold_until) IS NULL");
+    expect(sql).toContain("COALESCE(pay_by, hold_until) >= $3::timestamptz");
+    expect(sql.indexOf("created_at >= $1")).toBeLessThan(sql.indexOf("LIMIT 20"));
+    expect(params).toEqual([
+      ago(48 * HOUR),
+      ago(MIN),
+      ago(2 * HOUR),
+    ]);
+  });
+
   it("queues nothing when the last retrieve is fresh", async () => {
     const db = new FakeDb(candidateRow({ last_retrieved_at: ago(10_000) }));
     const outcome = await processOnce(db, NOW);
