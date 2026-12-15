@@ -292,6 +292,14 @@ export function resultsEmptyState(totalOffers: number, filteredCount: number): R
   return "no-match";
 }
 export type SortMode = "price" | "departure" | "duration";
+/** #170 slice 5: one source for the sort labels — the desktop select
+ *  and the mobile sort chips render the same options and drive the
+ *  same `sort` state, so they can never drift apart. */
+export const SORT_OPTIONS: { id: SortMode; label: string }[] = [
+  { id: "price", label: "Giá thấp nhất" },
+  { id: "departure", label: "Giờ bay sớm nhất" },
+  { id: "duration", label: "Thời lượng ngắn nhất" },
+];
 export function filterAndSortOffers(
   offers: Offer[],
   opts: { airlines: Set<string>; buckets: Set<TimeBucket>; sort: SortMode },

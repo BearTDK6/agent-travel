@@ -69,7 +69,7 @@ import {
 } from "./format.js";
 import {
   CABIN_LABELS, CABIN_OPTIONS, LOOKUP_GRANT_EXPIRED_MESSAGE, LOOKUP_MAX_SENDS,
-  LOOKUP_SENT_MESSAGE, TIME_BUCKETS, buildIdLabel, holdGate, safeExternalUrl,
+  LOOKUP_SENT_MESSAGE, SORT_OPTIONS, TIME_BUCKETS, buildIdLabel, holdGate, safeExternalUrl,
   OFFER_PAGE_SIZE, canResendLookupOtp, comparePackages, displayName, filterAndSortOffers, firstErrorField,
   formatCountdown, isCompleteLookupOtp, lookupErrorMessage, lookupResendCooldownSeconds,
   maskLookupContactInput, nextShownCount, normalizeLookupOtpInput, passengerReviewRows, secondsUntil,
@@ -813,7 +813,9 @@ function LegSummary({ leg, label }: { leg: OfferLeg; label?: string }) {
         <div className="duration">
           <small>{formatDuration(leg.durationMinutes)}</small>
           <span className="line" aria-hidden="true" />
-          <small>{leg.stops === 0 ? "Bay thẳng" : `${leg.stops} điểm dừng`}</small>
+          <small className={leg.stops === 0 ? "stops direct" : "stops connecting"}>
+            {leg.stops === 0 ? "Bay thẳng" : `${leg.stops} điểm dừng`}
+          </small>
         </div>
         <div>
           <strong>{formatTime(leg.arrivalAt)}{offset > 0 && <sup> +{offset} ngày</sup>}</strong>
@@ -1058,6 +1060,16 @@ function ResultsScreen(p: {
         onClick={() => setFiltersOpen(!filtersOpen)}>
         Bộ lọc{activeFilterCount > 0 ? ` (${activeFilterCount} đang bật)` : ""}
       </button>
+      {/* #170 slice 5: app-like sort chips on mobile (<=640px,
+          styles.css) — always visible above the list, horizontally
+          scrollable, same `sort` state as the desktop select. */}
+      <div className="sort-chips" role="group" aria-label="Sắp xếp chuyến bay">
+        {SORT_OPTIONS.map((o) => (
+          <button key={o.id} type="button" aria-pressed={sort === o.id}
+            className={sort === o.id ? "chip sort-chip active" : "chip sort-chip"}
+            onClick={() => setSort(o.id)}>{o.label}</button>
+        ))}
+      </div>
       <div id="results-filters"
         className={filtersOpen ? "card filters open" : "card filters"}
         onKeyDown={(e) => {
@@ -1086,12 +1098,12 @@ function ResultsScreen(p: {
               onClick={() => toggle(bucketFilter, b.id, setBucketFilter)}>{b.label}</button>
           ))}
         </div>
-        <div className="filter-group">
+        <div className="filter-group sort-group">
           <label htmlFor="sort">Sắp xếp</label>
           <select id="sort" value={sort} onChange={(e) => setSort(e.target.value as SortMode)}>
-            <option value="price">Giá thấp nhất</option>
-            <option value="departure">Giờ bay sớm nhất</option>
-            <option value="duration">Thời lượng ngắn nhất</option>
+            {SORT_OPTIONS.map((o) => (
+              <option key={o.id} value={o.id}>{o.label}</option>
+            ))}
           </select>
           {hasFilters && (
             <button type="button" className="btn ghost" onClick={clearFilters}>Xóa bộ lọc</button>

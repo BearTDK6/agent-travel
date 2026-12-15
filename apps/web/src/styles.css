@@ -612,3 +612,43 @@ input[type="date"]::-webkit-datetime-edit { text-align: left; }
   }
   .checkout-sticky .btn:active { transform: scale(.98); }
 }
+
+/* #170 slice 5: màn kết quả app-like trên mobile. Hàng chip sắp xếp
+   cuộn ngang luôn hiện <=640px (thay select trong drawer Bộ lọc,
+   desktop giữ select); card chuyến bay quét nhanh: giờ + giá to
+   hơn, nhãn bay thẳng/điểm dừng là pill phân biệt màu. */
+.sort-chips { display: none; }
+.stops {
+  display: inline-block; padding: 2px 9px; border-radius: var(--radius-pill);
+  font-weight: 700; white-space: nowrap;
+}
+.stops.direct { background: var(--success-bg); color: var(--success-text); }
+.stops.connecting { background: var(--warning-bg); color: var(--warning-text); }
+@media (max-width: 640px) {
+  .sort-chips {
+    display: flex; gap: var(--space-2); max-width: 100%;
+    overflow-x: auto; -webkit-overflow-scrolling: touch;
+    scrollbar-width: none; padding-bottom: 2px; margin-bottom: var(--space-3);
+  }
+  .sort-chips::-webkit-scrollbar { display: none; }
+  .sort-chip {
+    flex: 0 0 auto; white-space: nowrap;
+    min-height: var(--touch-target); padding: 7px 16px;
+    touch-action: manipulation; -webkit-tap-highlight-color: transparent;
+    transition: transform .12s ease;
+  }
+  .sort-chip:active { transform: scale(.97); }
+  /* Chip đã thay select ở mobile: ẩn select + label trong drawer
+     (nút Xóa bộ lọc cùng nhóm vẫn hiện khi có bộ lọc). */
+  .sort-group > label, .sort-group select { display: none; }
+  /* Card quét nhanh: giờ đi/đến là điểm nhấn chính. */
+  .times > div > strong { font-size: 24px; letter-spacing: -.01em; }
+  .times small { font-size: 13px; }
+  .duration { min-width: 64px; }
+  .airline strong { font-size: 16px; }
+  /* Giá gói to, không ngắt giữa số tiền (cụm giá xuống dòng nguyên
+     khối nếu chật, nút Chọn gói vẫn full hàng dưới). */
+  .package-price strong {
+    font-size: 24px; white-space: nowrap; overflow-wrap: normal;
+  }
+}
