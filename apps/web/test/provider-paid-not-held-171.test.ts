@@ -10,6 +10,7 @@ import {
   isProviderPaidNotHeld,
   isProviderPaidStatus,
   lookupProviderPaid,
+  paymentBlockedException,
   orderStatusGuidance,
   orderTrackingView,
 } from "../src/logic.js";
@@ -259,7 +260,7 @@ describe("lookup view provider-paid (#171)", () => {
       'order.status === "HELD" && !isProviderPaidNotHeld(order)');
     // Blocked alert: TICKETED+paid is neither isProviderPaid nor
     // paid-not-held, so the gate is lookupProviderPaid (any state).
-    const alertStart = lookup.indexOf("order.paymentBlocked ||");
+    const alertStart = lookup.indexOf("paymentBlockedException(order)");
     const alert = lookup.slice(alertStart, lookup.indexOf("</p>", alertStart));
     expect(alert).toContain("!lookupProviderPaid(order)");
     expect(alert).toContain("vui lòng chưa thanh toán");
@@ -269,5 +270,32 @@ describe("lookup view provider-paid (#171)", () => {
     expect(footer).toContain("không thanh toán lại");
     expect(footer.indexOf("không thanh toán lại"))
       .toBeLessThan(footer.indexOf("thiết bị đã đặt vé"));
+  });
+
+  it("paymentBlocked alone is no exception: awaiting-QR/ticketed/paid stay clean", () => {
+    // API paymentBlocked=true also for AWAITING_PAYMENT, TICKETED and
+    // provider-paid; only PARTIAL/schedule/price are exceptions whose
+    // surfaces may print "blocked — do not pay".
+    for (const status of ["AWAITING_PAYMENT", "TICKETED", "HELD",
+      "EXPIRED", "UNKNOWN", "SUPPORT_REVIEW"]) {
+      expect(paymentBlockedException({ status })).toBe(false);
+    }
+    expect(paymentBlockedException({ status: "PARTIAL" })).toBe(true);
+    expect(paymentBlockedException(
+      { status: "HELD", scheduleChanged: true })).toBe(true);
+    expect(paymentBlockedException(
+      { status: "AWAITING_PAYMENT", priceMismatch: true })).toBe(true);
+    // Lookup alert + legs panels + support flags gate on the helper,
+    // never on the raw flag alone.
+    const app = readFileSync(
+      new URL("../src/App.tsx", import.meta.url), "utf8");
+    expect(app.match(/paymentBlockedException\(order\)/g)).toHaveLength(3);
+    expect(app).not.toContain("order.paymentBlocked ||");
+    const support = readFileSync(
+      new URL("../src/SupportScreen.tsx", import.meta.url), "utf8");
+    expect(support).toContain("paymentBlockedException(c)");
+    expect(support).toContain("paymentBlockedException(detail)");
+    expect(support).not.toContain("c.paymentBlocked ?");
+    expect(support).not.toContain("detail.paymentBlocked ?");
   });
 });

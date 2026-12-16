@@ -77,7 +77,8 @@ import {
   CHECKOUT_HOLD_NOTICE, HELD_NOT_PAID_NOT_TICKETED_NOTICE,
   PROVIDER_PAID_CANCEL_REFUND_NOTICE, PROVIDER_PAID_NOT_HELD_NOTICE,
   PROVIDER_PAID_NOT_TICKETED_NOTICE,
-  isProviderPaid, isProviderPaidNotHeld, lookupProviderPaid, serviceFeeNote,
+  isProviderPaid, isProviderPaidNotHeld, lookupProviderPaid,
+  paymentBlockedException, serviceFeeNote,
   AWAITING_PAYMENT_QR_IMAGE_ERROR_NOTICE, AWAITING_PAYMENT_QR_NOTICE,
   AWAITING_PAYMENT_QR_REMAINDER_NOTICE, AWAITING_PAYMENT_QR_SCAN_NOTICE,
   awaitingPaymentDeadlinePending, awaitingPaymentDeadlineRemainingLabel,
@@ -2916,7 +2917,7 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
       </dl>
       {order.offer && (<><h3>Hành trình</h3><OfferSummary offer={order.offer} /></>)}
       <OrderLegsPanel legs={order.legs} offer={order.offer}
-        paymentBlocked={order.paymentBlocked && !isProviderPaid(order) &&
+        paymentBlocked={paymentBlockedException(order) && !isProviderPaid(order) &&
           !isProviderPaidNotHeld(order)} />
       <RetrieveComparisonPanel order={order} />
       {order.passengers && order.passengers.length > 0 && (
@@ -3099,7 +3100,7 @@ function LookupScreen(p: { config: SystemConfig; onNewBooking: () => void }) {
               {p.config.supportEmail ? ` · ${p.config.supportEmail}` : ""}.</p>
           )}
         </div>
-        {(order.paymentBlocked || order.scheduleChanged || order.priceMismatch) &&
+        {paymentBlockedException(order) &&
           !lookupProviderPaid(order) && (
           <p className="alert warn" role="alert">
             Đơn đang cần bộ phận hỗ trợ kiểm tra
@@ -3170,7 +3171,7 @@ function LookupScreen(p: { config: SystemConfig; onNewBooking: () => void }) {
             here; the lookup view carries whatever leg fields the API
             sends, masked contact stays masked). */}
         <OrderLegsPanel legs={order.legs} offer={order.offer}
-          paymentBlocked={order.paymentBlocked && !isProviderPaid(order) &&
+          paymentBlocked={paymentBlockedException(order) && !isProviderPaid(order) &&
           !isProviderPaidNotHeld(order)} />
         {order.passengers.length > 0 && (
           <>

@@ -10,7 +10,8 @@ import {
   parseSupportRefundAmount, sortSupportCasesByDeadline, supportDeadline,
   supportDeadlineState, supportDiscrepancyReasonLabel, supportErrorMessage,
   supportAgencyRefundSummary, supportLastCheckedAt, supportPaymentStateLabel,
-  supportPayByLabel, supportProviderPaidAmountVnd,
+  paymentBlockedException, supportPayByLabel,
+  supportProviderPaidAmountVnd,
   supportProviderPaidNotHeld,
   supportRefundFingerprint,
   supportStatusLabel, supportTicketingFingerprint, supportTicketingStateLabel,
@@ -425,11 +426,11 @@ export default function SupportScreen(p: { onExit: () => void }) {
                           .map(supportDiscrepancyReasonLabel).join(" · ")}
                       </small>
                     )}
-                    {(c.paymentBlocked || c.scheduleChanged || c.priceMismatch) && (
+                    {paymentBlockedException(c) && (
                       <small className="support-flags">
                         {c.scheduleChanged ? "Giờ bay đã đổi. " : ""}
                         {c.priceMismatch ? "Giá hãng xác nhận chênh lệch. " : ""}
-                        {c.paymentBlocked ? "Đang chặn thanh toán." : ""}
+                        {"Đang chặn thanh toán."}
                       </small>
                     )}
                   </button>
@@ -523,11 +524,11 @@ export default function SupportScreen(p: { onExit: () => void }) {
                     .map(supportDiscrepancyReasonLabel).join(" · ")}.
                 </p>
               )}
-              {(detail.paymentBlocked || detail.scheduleChanged || detail.priceMismatch) && (
+              {paymentBlockedException(detail) && (
                 <p className="alert warn" role="alert">
                   {detail.scheduleChanged ? "Giờ bay đã thay đổi. " : ""}
                   {detail.priceMismatch ? "Giá hãng xác nhận có chênh lệch. " : ""}
-                  {detail.paymentBlocked ? "Đơn đang bị chặn thanh toán — xử lý theo quy trình ngoại lệ ngoài hệ thống." : ""}
+                  {"Đơn đang bị chặn thanh toán — xử lý theo quy trình ngoại lệ ngoài hệ thống."}
                 </p>
               )}
               {detail.passengers.length > 0 && (

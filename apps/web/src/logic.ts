@@ -684,6 +684,22 @@ export function lookupProviderPaid(order: {
 }): boolean {
   return isProviderPaidStatus(order.providerPaymentStatus);
 }
+/** #171: the API's paymentBlocked flag also fires for ordinary
+ *  states — AWAITING_PAYMENT (waiting for the provider QR scan),
+ *  TICKETED, and provider-already-paid — not only for the exception
+ *  states (PARTIAL / schedule change / price mismatch) where staff
+ *  must intervene and the traveller must not pay. Surfaces that
+ *  print "blocked / do not pay / exception process" wording gate on
+ *  this, never on paymentBlocked alone, or a normal awaiting-QR or
+ *  ticketed order reads as a payment exception. */
+export function paymentBlockedException(order: {
+  status: string;
+  scheduleChanged?: boolean;
+  priceMismatch?: boolean;
+}): boolean {
+  return order.status === "PARTIAL" ||
+    Boolean(order.scheduleChanged || order.priceMismatch);
+}
 export const PROVIDER_PAID_NOT_HELD_NOTICE =
   "Hãng/agency đã ghi nhận thanh toán cho đơn này, nhưng chưa xác " +
   "nhận giữ chỗ/mã đặt chỗ. Vui lòng KHÔNG thanh toán lại và không " +
