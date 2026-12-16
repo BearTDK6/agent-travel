@@ -647,7 +647,7 @@ export interface OrderTrackingView {
 export function isProviderPaidStatus(
   status: string | null | undefined,
 ): boolean {
-  return /^(PAID|PAID[_\s-]+FULL|FULLY[_\s-]+PAID|SUCCESS|SUCCESSFUL|PAYMENT[_\s-]+(SUCCESS(FUL)?|PAID|COMPLETED|COMPLETE|DONE)|COMPLETED|COMPLETE|DONE)$/.test(
+  return /^(PAID|PAID[_\s-]+(IN[_\s-]+)?FULL|FULLY[_\s-]+PAID|SUCCESS|SUCCESSFUL|PAYMENT[_\s-]+(SUCCESS(FUL)?|PAID|COMPLETED|COMPLETE|DONE|IN[_\s-]+FULL)|COMPLETED|COMPLETE|DONE)$/.test(
     (status ?? "").trim().toUpperCase());
 }
 /** #171: provider (Airdata QR) already took the money — HELD with

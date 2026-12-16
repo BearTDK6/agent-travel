@@ -546,7 +546,10 @@ describe("AirdataDevBookProvider (#162)", () => {
       "Payment  Successful",
       // Symmetric PAYMENT_* spellings of the same paid state.
       "PAYMENT_PAID", "Payment Completed", "PAYMENT-COMPLETE",
-      "payment done"]) {
+      "payment done",
+      // Canonical "paid in full" spellings of the same state.
+      "PAID_IN_FULL", "Paid in Full", "PAID-IN-FULL",
+      "PAYMENT_IN_FULL", "Payment in Full"]) {
       const provider = new AirdataDevBookProvider(CONFIG, (async () => ({
         ok: true, status: 200,
         json: async () => ({ ...QR_ORDER_RESPONSE, paymentStatus: paid }),
@@ -554,11 +557,12 @@ describe("AirdataDevBookProvider (#162)", () => {
       const booked = await provider.book(INPUT);
       expect(booked).toMatchObject({ paymentInstructions: null });
       expect(normalizePaymentStatus(paid)).toMatch(
-        /^(PAID_FULL|FULLY_PAID|SUCCESSFUL|PAYMENT_SUCCESS|PAYMENT_SUCCESSFUL|PAYMENT_PAID|PAYMENT_COMPLETED|PAYMENT_COMPLETE|PAYMENT_DONE|COMPLETE)$/);
+        /^(PAID_FULL|PAID_IN_FULL|FULLY_PAID|SUCCESSFUL|PAYMENT_SUCCESS|PAYMENT_SUCCESSFUL|PAYMENT_PAID|PAYMENT_COMPLETED|PAYMENT_COMPLETE|PAYMENT_DONE|PAYMENT_IN_FULL|COMPLETE)$/);
     }
     // Part payment / unpaid still invite the QR as usual.
     for (const unpaid of ["PAID_PARTIAL", "UNPAID", "PENDING_PAYMENT",
-      "PAYMENT_PENDING", "PAYMENT_PARTIAL"]) {
+      "PAYMENT_PENDING", "PAYMENT_PARTIAL", "PAID_IN_PART",
+      "PARTIALLY_PAID"]) {
       const provider = new AirdataDevBookProvider(CONFIG, (async () => ({
         ok: true, status: 200,
         json: async () => ({ ...QR_ORDER_RESPONSE, paymentStatus: unpaid }),
