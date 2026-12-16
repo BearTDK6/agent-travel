@@ -329,6 +329,29 @@ function instructionsFrom(rec: Rec): ProviderPaymentInstructions | null {
   };
 }
 
+/** #171 QA #297: a terminal status (paid-like or cancelled) in ANY
+ *  candidate beats an ordinary status (PENDING_PAYMENT/CONFIRMING/
+ *  HELD/DRAFT) in an earlier wrapper — firstNonBlank let a stale
+ *  PENDING_PAYMENT on a placeholder data.booking hide DONE in the
+ *  real booking behind it (second QR invite), and a HELD wrapper
+ *  hide CANCELLED (dead draft reported held). Among terminal
+ *  statuses the existing candidate order still decides, so a
+ *  declared CANCELED stays visible over a later DONE and vice
+ *  versa; with no terminal status the first declared one wins. */
+function firstDeclaredStatus(
+  values: unknown[],
+  isTerminal: (s: string) => boolean,
+): string {
+  let first = "";
+  for (const v of values) {
+    const status = firstNonBlank(v);
+    if (!status) continue;
+    if (isTerminal(status)) return status;
+    if (!first) first = status;
+  }
+  return first;
+}
+
 /**
  * #171: parse QR payment instructions from a book/order response.
  * Verified shape (dev 2026-12-16): the Order fields sit at the root;
@@ -378,11 +401,10 @@ function parseOrderPaymentStatus(body: unknown): string {
     ...bookingsRecs(field(data?.order, "booking")),
     ...bookingsRecs(data?.booking),
   ];
-  for (const candidate of candidates) {
-    if (!isRec(candidate)) continue;
-    const status = firstNonBlank(candidate.paymentStatus);
-    if (status) return status;
-  }
+  const declared = firstDeclaredStatus(
+    candidates.filter(isRec).map((c) => c.paymentStatus),
+    (s) => isPaidStatus(s) || CANCELLED_RE.test(s));
+  if (declared) return declared;
   // #171: no declared paymentStatus anywhere, but a bookings[0]
   // (or wrapper) isPaidFull:true is the same paid evidence as in
   // parseBookingResponse — returning "" handed back a scannable
@@ -694,11 +716,13 @@ export function parseBookingResponse(body: unknown): ParsedBooking | null {
     // (BookingInfo/Booking, docs/airdata-adapter.md §3.3), not
     // status — a CANCELLED sitting only there was invisible, so a
     // dead draft could still invite a QR payment / report held.
-    status: firstNonBlank(...sources.flatMap(
-      (s) => [s.status, s.bookingStatus, s.statusCode])),
+    status: firstDeclaredStatus(
+      sources.flatMap((s) => [s.status, s.bookingStatus, s.statusCode]),
+      (s) => CANCELLED_RE.test(s)),
     paymentStatus: (() => {
-      const declared = firstNonBlank(
-        ...sources.map((s) => s.paymentStatus));
+      const declared = firstDeclaredStatus(
+        sources.map((s) => s.paymentStatus),
+        (s) => isPaidStatus(s) || CANCELLED_RE.test(s));
       if (declared) return declared;
       // #171: paymentStatus is an Order field; a booking retrieve
       // carries BookingInfo.isPaidFull instead (spec §3.3), which

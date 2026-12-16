@@ -849,7 +849,7 @@ describe("AirdataDevBookProvider (#162)", () => {
     });
   });
 
-  it("singular booking wrapper beside data/order is a candidate (#171)", () => {
+  it("singular booking wrapper beside data/order is a candidate (#171)", async () => {
     // With a `data` wrapper present root=data and body.booking /
     // order.booking / data.order.booking were never read: parse
     // returned null (book UNKNOWN, retrieve inconclusive) and the
@@ -883,6 +883,44 @@ describe("AirdataDevBookProvider (#162)", () => {
       data: { paymentStatus: "PENDING_PAYMENT" },
       booking: { bookingCode: "N/A" },
     })).toBeNull();
+    // QA #297: an ordinary status in an earlier wrapper must not
+    // hide a terminal one in the real booking behind it — stale
+    // PENDING_PAYMENT on a placeholder data.booking hid DONE
+    // (second QR invite); HELD hid CANCELLED (dead draft held).
+    expect(parseBookingResponse({
+      data: { booking: {
+        bookingCode: "N/A", paymentStatus: "PENDING_PAYMENT" } },
+      booking: real,
+    })?.paymentStatus).toBe("DONE");
+    const cancelled = parseBookingResponse({
+      data: { booking: { bookingCode: "DRAFT-TEST1", status: "HELD" } },
+      booking: { ...real, pnr: undefined, bookingStatus: "CANCELLED",
+        paymentStatus: "PENDING_PAYMENT" },
+    });
+    expect(cancelled?.status).toBe("CANCELLED");
+    // Among terminal statuses candidate order still decides.
+    expect(parseBookingResponse({
+      data: { booking: {
+        bookingCode: "DRAFT-TEST1", paymentStatus: "CANCELED" } },
+      booking: real,
+    })?.paymentStatus).toBe("CANCELED");
+    // Retrieve Order lookup: PENDING at the Order root must not
+    // hide DONE in its booking — no QR handed back.
+    const provider = new AirdataDevBookProvider(CONFIG,
+      (async (url: string) => ({
+        ok: true, status: 200,
+        json: async () => (url.includes("/order/")
+          ? { ...QR_ORDER_RESPONSE, paymentStatus: "PENDING_PAYMENT",
+              booking: { paymentStatus: "DONE" } }
+          : { ...DRAFT_RESPONSE, orderId: 424242 }),
+      })) as unknown as typeof fetch);
+    expect(await provider.retrieve("DRAFT-TEST1", {
+      orderTotalVnd: INPUT.orderTotalVnd,
+      serviceFeeVnd: INPUT.serviceFeeVnd,
+    })).toMatchObject({
+      found: true, kind: "awaiting-payment", paymentStatus: "DONE",
+      paymentInstructions: null,
+    });
   });
 
   it("parseBookingResponse tolerates nested booking shape", () => {
@@ -1031,7 +1069,10 @@ describe("AirdataDevBookProvider (#162)", () => {
     expect(cancelled?.status).toBe("CANCELLED");
     expect(cancelled?.paymentStatus).toBe("PENDING_PAYMENT");
     expect(cancelled?.pnr).toBe("XYZ789");
-    // Booking/root still win over body when they carry real values.
+    // QA #297: terminal evidence wins over an ordinary status in
+    // any wrapper — HELD/PENDING_PAYMENT inside must not hide
+    // CANCELLED/PAID at body level (dead draft held, second QR
+    // invite). Non-status fields keep specificity order (PNR).
     const inner = parseBookingResponse({
       status: "CANCELLED", paymentStatus: "PAID", pnr: "OUTER1",
       data: {
@@ -1039,8 +1080,8 @@ describe("AirdataDevBookProvider (#162)", () => {
         booking: { bookingCode: "DRAFT-TEST1", pnr: "INNER1" },
       },
     });
-    expect(inner?.status).toBe("HELD");
-    expect(inner?.paymentStatus).toBe("PENDING_PAYMENT");
+    expect(inner?.status).toBe("CANCELLED");
+    expect(inner?.paymentStatus).toBe("PAID");
     expect(inner?.pnr).toBe("INNER1");
   });
 
