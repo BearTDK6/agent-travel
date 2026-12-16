@@ -866,7 +866,20 @@ export function lookupPaymentWording(order: {
 }): string | null {
   const refund = recordedRefundBanner(order);
   if (refund) {
-    return `${refund.label} — vui lòng không thanh toán lại cho đơn này`;
+    // #445: this line prints in the lookup facts table and the
+    // read-only payment box, next to the PNR/total — it carried
+    // only the do-not-pay guard while the banner (#413/#437), the
+    // footer (#419) and the PNR note (#435) also warn not to fly
+    // on the codes/order. Partial keeps the not-yet guard and
+    // never invites a new trip; full may book a new trip
+    // (#395/#397). Recorded is not banked: no timing promise.
+    return order.confirmation?.stage === "refunded"
+      ? `${refund.label} — vui lòng không thanh toán lại cho đơn ` +
+        "này và không dựa vào các mã/đơn này để làm thủ tục bay. " +
+        "Nếu vẫn cần đi, bạn có thể đặt chuyến mới"
+      : `${refund.label} — vui lòng không thanh toán lại, chưa ` +
+        "dựa vào các mã/đơn này để làm thủ tục bay và chưa đặt " +
+        "lại cho tới khi bộ phận hỗ trợ xác nhận";
   }
   if (lookupProviderPaid(order)) {
     return "Đã ghi nhận thanh toán qua hãng/agency — vui lòng " +
