@@ -82,6 +82,7 @@ import {
   lookupProviderPaid,
   providerPaidCancelRefundVisible,
   recordedPaymentStage, recordedRefundBanner,
+  retrieveComparisonRefundNote,
   partialBannerCheckSuffix, paymentBlockedException, serviceFeeNote,
   AWAITING_PAYMENT_QR_IMAGE_ERROR_NOTICE, AWAITING_PAYMENT_QR_NOTICE,
   AWAITING_PAYMENT_QR_REMAINDER_NOTICE, AWAITING_PAYMENT_QR_SCAN_NOTICE,
@@ -2411,6 +2412,8 @@ function OrderLegsPanel(p: {
 function RetrieveComparisonPanel(p: { order: Order }) {
   const view = retrieveComparisonView(p.order.retrieveComparison);
   if (!view) return null;
+  // #385: a recorded refund outranks the mismatch note below.
+  const refundNote = retrieveComparisonRefundNote(p.order);
   return (
     <div className="payment-box retrieve-comparison">
       <h3>Đối chiếu với hãng (Retrieve)</h3>
@@ -2453,7 +2456,9 @@ function RetrieveComparisonPanel(p: { order: Order }) {
         {view.bookedTotalPriceVnd !== null && (
           <> · tổng hãng xác nhận: <strong>{formatVnd(view.bookedTotalPriceVnd)}</strong></>
         )}</p>
-      {!view.matched && (
+      {refundNote ? (
+        <p className="alert warn" role="alert">{refundNote}</p>
+      ) : !view.matched && (
         <p className="muted">Thông tin hãng trả về chưa khớp hoàn toàn với đơn —
           bộ phận hỗ trợ sẽ kiểm tra; vui lòng chưa thanh toán thêm và không đặt lại.</p>
       )}

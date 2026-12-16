@@ -840,6 +840,39 @@ export function lookupPaymentWording(order: {
   }
   return null;
 }
+/** #385: Retrieve-comparison panel note under a recorded refund.
+ *  The panel still prints the airline PNR/hold code and, when the
+ *  comparison mismatched, "chưa thanh toán thêm và không đặt lại"
+ *  — after a fully recorded refund that both invites flying on a
+ *  dead PNR and forbids the rebooking the refund notice allows.
+ *  Channel stays true via the agency amount (#349); a partial
+ *  refund keeps the do-not-pay/rebook guard while support owns
+ *  the remainder. Null when no refund stage, so the panel keeps
+ *  its prior mismatch note. */
+export function retrieveComparisonRefundNote(order: {
+  confirmation?: {
+    stage?: string; agencyRefundedTotalVnd?: number;
+  } | null;
+}): string | null {
+  const stage = order.confirmation?.stage;
+  if (stage !== "refunded" && stage !== "refund-processing") return null;
+  const agency = (order.confirmation?.agencyRefundedTotalVnd ?? 0) > 0;
+  if (stage === "refunded") {
+    return (agency
+      ? "Agency đã ghi nhận hoàn thủ công đủ cho đơn này"
+      : "Đơn này đã được ghi nhận hoàn tiền đầy đủ") +
+      " — PNR/mã giữ chỗ ở trên chỉ còn để đối chiếu, vui lòng " +
+      "không dựa vào đơn này để làm thủ tục bay. Bạn có thể đặt " +
+      "chuyến khác nếu vẫn cần đi.";
+  }
+  return (agency
+    ? "Agency đã ghi nhận hoàn thủ công một phần cho đơn này; " +
+      "phần còn lại (nếu có) vẫn xử lý thủ công qua agency"
+    : "Một phần tiền của đơn này đã được ghi nhận hoàn; phần " +
+      "còn lại bộ phận hỗ trợ đang xử lý") +
+    " — vui lòng chưa thanh toán thêm và không đặt lại cho tới " +
+    "khi bộ phận hỗ trợ xác nhận.";
+}
 /** #171: cancel/refund for provider-paid (Airdata QR) orders is a
  *  manual agency flow — the partner has no cancel/refund API and the
  *  money sits with the agency/airline, not the OTA gateway. The page
