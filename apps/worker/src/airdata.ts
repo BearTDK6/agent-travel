@@ -418,8 +418,14 @@ function flightDigits(raw: unknown): string {
  *  `object`; shape below is the 2026-12-14 runtime shape). */
 export function parseBookingResponse(body: unknown): ParsedBooking | null {
   if (!isRec(body)) return null;
-  const root = firstRec(body.data, body.booking, body);
-  const booking = firstRec(root.booking, root);
+  // QA #292: the QR instructions parse already tolerates an `order`
+  // wrapper (body.order / data.order — the book response IS the
+  // Airdata Order), but this parse did not: {order:{bookingCode,…}}
+  // returned null, so book went UNKNOWN and retrieve stayed
+  // inconclusive, losing the QR the instructions had found. `order`
+  // is a wrapper peer of `booking`; body stays the last fallback.
+  const root = firstRec(body.data, body.booking, body.order, body);
+  const booking = firstRec(root.booking, root.order, root);
   const bookingCode = firstCode(
     128, booking.bookingCode, root.bookingCode, body.bookingCode);
   if (!bookingCode) return null;
@@ -433,13 +439,18 @@ export function parseBookingResponse(body: unknown): ParsedBooking | null {
   // PAID/CANCELLED/PNR sitting at body level behind a data/booking
   // wrapper was dropped, inviting a second QR payment or missing
   // the held state.
+  // QA #292: a scalar supplierPNRs (one string/number, not an
+  // array) was dropped entirely, missing the held state; it counts
+  // as one candidate and codeOrNull still filters garbage.
+  const supplierPnrs = (v: unknown): unknown[] =>
+    Array.isArray(v) ? v : [v];
   const pnrCandidates: unknown[] = [
     booking.pnr, booking.recordLocatorBookingCode,
-    ...(Array.isArray(booking.supplierPNRs) ? booking.supplierPNRs : []),
+    ...supplierPnrs(booking.supplierPNRs),
     root.pnr, root.recordLocatorBookingCode,
-    ...(Array.isArray(root.supplierPNRs) ? root.supplierPNRs : []),
+    ...supplierPnrs(root.supplierPNRs),
     body.pnr, body.recordLocatorBookingCode,
-    ...(Array.isArray(body.supplierPNRs) ? body.supplierPNRs : []),
+    ...supplierPnrs(body.supplierPNRs),
   ];
   const pnr = firstCode(64, ...pnrCandidates);
   // #171: a garbage timeHold ("N/A", "not-a-date") is non-blank, so
@@ -551,7 +562,14 @@ export function parseBookingResponse(body: unknown): ParsedBooking | null {
   }
   return {
     bookingCode,
-    status: firstNonBlank(booking.status, root.status, body.status),
+    // QA #292: the spec names the field bookingStatus/statusCode
+    // (BookingInfo/Booking, docs/airdata-adapter.md §3.3), not
+    // status — a CANCELLED sitting only there was invisible, so a
+    // dead draft could still invite a QR payment / report held.
+    status: firstNonBlank(
+      booking.status, booking.bookingStatus, booking.statusCode,
+      root.status, root.bookingStatus, root.statusCode,
+      body.status, body.bookingStatus, body.statusCode),
     paymentStatus: firstNonBlank(
       booking.paymentStatus, root.paymentStatus, body.paymentStatus),
     paymentInstructions: parsePaymentInstructions(body),

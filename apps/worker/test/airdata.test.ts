@@ -788,6 +788,53 @@ describe("AirdataDevBookProvider (#162)", () => {
     })?.pnr).toBe("ABC123");
   });
 
+  it("order wrapper, scalar supplierPNRs, bookingStatus parse (QA #292)", () => {
+    // The QR instructions parse tolerates an order wrapper, but the
+    // booking parse returned null for it — book UNKNOWN, QR lost.
+    const wrapped = parseBookingResponse({
+      order: {
+        bookingCode: "DRAFT-ORD1", pnr: "XYZ789",
+        paymentStatus: "PAID", bookingStatus: "HELD",
+      },
+    });
+    expect(wrapped?.bookingCode).toBe("DRAFT-ORD1");
+    expect(wrapped?.pnr).toBe("XYZ789");
+    expect(wrapped?.paymentStatus).toBe("PAID");
+    expect(wrapped?.status).toBe("HELD");
+    const dataWrapped = parseBookingResponse({
+      data: { order: { bookingCode: 123456, pnr: 789012 } },
+    });
+    expect(dataWrapped?.bookingCode).toBe("123456");
+    expect(dataWrapped?.pnr).toBe("789012");
+    // An empty order wrapper never hides the body-level code.
+    expect(parseBookingResponse({
+      bookingCode: "DRAFT-BODY1", order: {},
+    })?.bookingCode).toBe("DRAFT-BODY1");
+    // Scalar supplierPNRs is one candidate, garbage still filtered.
+    expect(parseBookingResponse({
+      bookingCode: "DRAFT-1", supplierPNRs: "ABC123",
+    })?.pnr).toBe("ABC123");
+    expect(parseBookingResponse({
+      bookingCode: "DRAFT-1", supplierPNRs: 789012,
+    })?.pnr).toBe("789012");
+    expect(parseBookingResponse({
+      bookingCode: "DRAFT-1", pnr: "XYZ789",
+      data: { booking: { bookingCode: "DRAFT-1", supplierPNRs: "N/A" } },
+    })?.pnr).toBe("XYZ789");
+    // Spec field names: a CANCELLED only in bookingStatus/statusCode
+    // must surface, placeholder there still falls through.
+    expect(parseBookingResponse({
+      bookingCode: "DRAFT-1", bookingStatus: "CANCELLED", pnr: "ABC123",
+    })?.status).toBe("CANCELLED");
+    expect(parseBookingResponse({
+      bookingCode: "DRAFT-1", statusCode: "CANCELLED",
+    })?.status).toBe("CANCELLED");
+    expect(parseBookingResponse({
+      bookingCode: "DRAFT-1", status: "CANCELLED",
+      data: { booking: { bookingCode: "DRAFT-1", bookingStatus: "N/A" } },
+    })?.status).toBe("CANCELLED");
+  });
+
   it("placeholder N/A/UNKNOWN never hides real fallback (#171)", () => {
     // A placeholder is non-blank, so it used to win over root/body:
     // pnr "N/A" reported held on a fake locator, status "UNKNOWN"
