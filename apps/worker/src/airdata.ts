@@ -443,10 +443,31 @@ function field(v: unknown, key: string): unknown {
   return isRec(v) ? v[key] : undefined;
 }
 
-function bookingsRecs(v: unknown): Rec[] {
-  if (!isRec(v) || !Array.isArray(v.bookings)) return [];
-  return v.bookings.filter(
-    (b): b is Rec => isRec(b) && Object.keys(b).length > 0);
+function bookingsRecs(v: unknown, depth = 0): Rec[] {
+  if (!isRec(v) || depth > 3) return [];
+  // #171: the spec's Booking also carries `roundtripBooking`
+  // (singular return leg) and `multiCityBookings[]`
+  // (docs/airdata-adapter.md §3.3) — nested booking records peer
+  // of `bookings[]`. Reading only `bookings[]` hid a
+  // bookingCode/PNR/timeHold/isPaidFull/CANCELLED/QR sitting only
+  // on the return/multi-city leg: book UNKNOWN, retrieve
+  // inconclusive, held evidence lost after QR, or a QR invite
+  // for a dead/paid leg. Secondary legs come after `bookings[]`
+  // entries so the primary record still wins per-field; nested
+  // legs inside an entry are candidates too (depth-capped).
+  const out: Rec[] = [];
+  for (const key of ["bookings", "multiCityBookings"] as const) {
+    if (!Array.isArray(v[key])) continue;
+    for (const entry of v[key]) {
+      if (!isRec(entry) || Object.keys(entry).length === 0) continue;
+      out.push(entry, ...bookingsRecs(entry, depth + 1));
+    }
+  }
+  const roundtrip = v.roundtripBooking;
+  if (isRec(roundtrip) && Object.keys(roundtrip).length > 0) {
+    out.push(roundtrip, ...bookingsRecs(roundtrip, depth + 1));
+  }
+  return out;
 }
 
 /** First record with actual content; an empty wrapper is no data. */

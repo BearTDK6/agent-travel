@@ -962,6 +962,73 @@ describe("AirdataDevBookProvider (#162)", () => {
     });
   });
 
+  it("roundtripBooking/multiCityBookings legs are candidates (#171)", async () => {
+    // Spec §3.3: Booking carries roundtripBooking (return leg)
+    // and multiCityBookings[] — code/PNR/timeHold/isPaidFull/
+    // CANCELLED/QR only there was invisible to every parse.
+    const leg = {
+      ...QR_ORDER_RESPONSE,
+      bookingCode: "DRAFT-TEST1", pnr: "ABC123",
+      bookingStatus: "HELD", paymentStatus: "DONE",
+      timeHold: "2026-12-20T19:00:00.000Z",
+    };
+    for (const wrapped of [
+      { bookingCode: "N/A", roundtripBooking: leg },
+      { booking: { bookingCode: "N/A", roundtripBooking: leg } },
+      { data: { roundtripBooking: leg } },
+      { order: { roundtripBooking: leg } },
+      { bookings: [{ bookingCode: "N/A", roundtripBooking: leg }] },
+      { bookingCode: "N/A",
+        multiCityBookings: [null, {}, { bookingCode: "N/A" }, leg] },
+      { data: { booking: { multiCityBookings: [leg] } } },
+      { bookings: [{ bookingCode: "N/A",
+        multiCityBookings: [leg] }] },
+    ]) {
+      const parsed = parseBookingResponse(wrapped);
+      expect(parsed?.bookingCode).toBe("DRAFT-TEST1");
+      expect(parsed?.pnr).toBe("ABC123");
+      expect(parsed?.paymentStatus).toBe("DONE");
+      expect(parsed?.holdUntil).toBe("2026-12-20T19:00:00.000Z");
+      expect(parsed?.paymentInstructions).toEqual(QR_INSTRUCTIONS);
+    }
+    expect(parsePaymentInstructions({ roundtripBooking: leg }))
+      .toEqual(QR_INSTRUCTIONS);
+    expect(parsePaymentInstructions({ multiCityBookings: [leg] }))
+      .toEqual(QR_INSTRUCTIONS);
+    // A cancelled/paid return leg beats an ordinary outbound
+    // status — no QR invite for a dead or already-paid leg.
+    expect(parseBookingResponse({
+      bookingCode: "DRAFT-TEST1", bookingStatus: "HELD",
+      roundtripBooking: { bookingStatus: "CANCELLED" },
+    })?.status).toBe("CANCELLED");
+    expect(parseBookingResponse({
+      bookingCode: "DRAFT-TEST1", paymentStatus: "PENDING_PAYMENT",
+      multiCityBookings: [{ isPaidFull: true }],
+    })?.paymentStatus).toBe("DONE");
+    // Placeholder-only legs invent nothing.
+    expect(parseBookingResponse({
+      roundtripBooking: { bookingCode: "N/A" },
+      multiCityBookings: [{ bookingCode: "UNKNOWN" }],
+    })).toBeNull();
+    // Retrieve Order lookup sees the leg too: DONE there means
+    // no scannable QR handed back.
+    const provider = new AirdataDevBookProvider(CONFIG,
+      (async (url: string) => ({
+        ok: true, status: 200,
+        json: async () => (url.includes("/order/")
+          ? { ...QR_ORDER_RESPONSE, paymentStatus: "PENDING_PAYMENT",
+              bookings: [{ roundtripBooking: { isPaidFull: true } }] }
+          : { ...DRAFT_RESPONSE, orderId: 424242 }),
+      })) as unknown as typeof fetch);
+    expect(await provider.retrieve("DRAFT-TEST1", {
+      orderTotalVnd: INPUT.orderTotalVnd,
+      serviceFeeVnd: INPUT.serviceFeeVnd,
+    })).toMatchObject({
+      found: true, kind: "awaiting-payment", paymentStatus: "DONE",
+      paymentInstructions: null,
+    });
+  });
+
   it("parseBookingResponse tolerates nested booking shape", () => {
     const parsed = parseBookingResponse({ booking: DRAFT_RESPONSE });
     expect(parsed?.bookingCode).toBe("DRAFT-TEST1");
