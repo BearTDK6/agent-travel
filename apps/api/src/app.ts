@@ -463,7 +463,7 @@ function orderView(o: OrderRecord, confirmation: OrderConfirmationSummary): Orde
   const scheduleChanged = orderScheduleChanged(o);
   const priceMismatch = orderPriceMismatch(o);
   const paymentBlocked = orderPaymentBlocked(o);
-  const { nextStep, actions } = orderPresentation(o.status, { scheduleChanged, priceMismatch, providerPaid: providerPaid(o), providerPaymentRecorded: providerPaymentRecorded(o) });
+  const { nextStep, actions } = orderPresentation(o.status, { scheduleChanged, priceMismatch, providerPaid: providerPaid(o), providerPaymentRecorded: providerPaymentRecorded(o), confirmationStage: confirmation.stage });
   return {
     orderId: o.orderId,
     orderCode: o.orderCode,
@@ -624,7 +624,7 @@ function lookupOrderView(
   const scheduleChanged = orderScheduleChanged(o);
   const priceMismatch = orderPriceMismatch(o);
   const paymentBlocked = orderPaymentBlocked(o);
-  const { nextStep } = orderPresentation(o.status, { scheduleChanged, priceMismatch, providerPaid: providerPaid(o), providerPaymentRecorded: providerPaymentRecorded(o) });
+  const { nextStep } = orderPresentation(o.status, { scheduleChanged, priceMismatch, providerPaid: providerPaid(o), providerPaymentRecorded: providerPaymentRecorded(o), confirmationStage: confirmation.stage });
   return {
     orderCode: o.orderCode,
     status: o.status,

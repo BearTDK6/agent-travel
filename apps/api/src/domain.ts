@@ -419,6 +419,8 @@ export function orderPresentation(
   opts: {
     scheduleChanged?: boolean; priceMismatch?: boolean;
     providerPaid?: boolean; providerPaymentRecorded?: boolean;
+    /** OTA-059 confirmation stage (server-derived). */
+    confirmationStage?: string;
   } = {},
 ): { nextStep: string; actions: string[] } {
   // #171: the provider (Airdata QR) already recorded the payment.
@@ -435,6 +437,24 @@ export function orderPresentation(
     }
     return {
       nextStep: "Hãng/agency đã ghi nhận thanh toán cho đơn này, nhưng chưa xác nhận giữ chỗ/mã đặt chỗ. Vui lòng KHÔNG thanh toán lại và không đặt lại — hệ thống đang kiểm tra lại với hãng và bộ phận hỗ trợ sẽ liên hệ nếu cần. Đơn này chưa có vé; nếu cần hủy/hoàn, việc xử lý thực hiện thủ công qua agency theo điều kiện gói cước, không cam kết trước số tiền/thời gian hoàn.",
+      actions: ["CONTACT_SUPPORT"],
+    };
+  }
+  // #329: money already recorded through our own gateway
+  // (confirmation stage past awaiting-payment) must never read as
+  // "chưa thu tiền — thanh toán trước hạn" either — the provider-QR
+  // branch above only covers Airdata-collected money. Refund/late
+  // stages are support-owned; payment-received/ticketing is simply
+  // paid awaiting ticketing. TICKETED keeps its own wording.
+  if (status !== "TICKETED" && opts.confirmationStage &&
+      opts.confirmationStage !== "awaiting-payment" &&
+      opts.confirmationStage !== "ticketed") {
+    if (opts.confirmationStage === "payment-received" ||
+        opts.confirmationStage === "ticketing") {
+      return { nextStep: "Đã ghi nhận thanh toán — vui lòng không thanh toán lại và không đặt lại. Vé đang được xử lý xuất; chứng từ sẽ gửi qua kênh liên hệ đã đăng ký.", actions: [] };
+    }
+    return {
+      nextStep: "Khoản thanh toán của đơn này đã được ghi nhận và đang chờ bộ phận hỗ trợ đối soát/xử lý hoàn. Vui lòng KHÔNG thanh toán lại và không đặt lại — bộ phận hỗ trợ sẽ liên hệ với bạn. Đơn này chưa có vé.",
       actions: ["CONTACT_SUPPORT"],
     };
   }

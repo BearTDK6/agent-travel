@@ -76,8 +76,10 @@ import {
   validateLookupRequest,
   CHECKOUT_HOLD_NOTICE, HELD_NOT_PAID_NOT_TICKETED_NOTICE,
   PROVIDER_PAID_CANCEL_REFUND_NOTICE, PROVIDER_PAID_NOT_HELD_NOTICE,
-  PROVIDER_PAID_NOT_TICKETED_NOTICE,
-  isProviderPaid, isProviderPaidNotHeld, lookupProviderPaid,
+  PROVIDER_PAID_NOT_TICKETED_NOTICE, RECORDED_PAYMENT_NOT_TICKETED_NOTICE,
+  RECORDED_PAYMENT_SUPPORT_NOTICE,
+  isProviderPaid, isProviderPaidNotHeld, isRecordedPayment, lookupProviderPaid,
+  recordedPaymentStage,
   paymentBlockedException, serviceFeeNote,
   AWAITING_PAYMENT_QR_IMAGE_ERROR_NOTICE, AWAITING_PAYMENT_QR_NOTICE,
   AWAITING_PAYMENT_QR_REMAINDER_NOTICE, AWAITING_PAYMENT_QR_SCAN_NOTICE,
@@ -2564,6 +2566,12 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
   const awaitingPanel = awaitingPaymentPanelView(order, new Date(nowMs));
   const qrCopyFields = awaitingPaymentQrCopyFields(awaitingPanel);
   const guidance = orderStatusGuidance(order);
+  // #329: gateway-recorded money reads as paid on the held banner
+  // too, not only provider-QR money.
+  const recordedStage = recordedPaymentStage(order);
+  const recordedSupportOwned = recordedStage !== null &&
+    recordedStage !== "payment-received" && recordedStage !== "ticketing";
+  const heldPaid = isProviderPaid(order) || recordedStage !== null;
   return (
     <section className="card order">
       {/* OTA-048: announce only the status label on change, not the
@@ -2574,15 +2582,19 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
       <div>
         {tracking.category === "held" && (
           <div className="status-banner success">
-            <h2>{isProviderPaid(order)
+            <h2>{recordedSupportOwned
+              ? "Đã ghi nhận thanh toán — đang chờ hỗ trợ đối soát"
+              : heldPaid
               ? "✓ Đã ghi nhận thanh toán — đang chờ xuất vé"
               : "✓ Đã giữ chỗ thành công"}</h2>
             <p>Mã giữ chỗ: <strong className="hold-code">{order.holdCode ?? "—"}</strong></p>
             {order.pnr?.trim() && (
               <p>Mã đặt chỗ (PNR): <strong className="hold-code">{order.pnr.trim()}</strong></p>
             )}
-            {isProviderPaid(order) ? (
-              <p>Thanh toán qua QR đã được hãng ghi nhận
+            {heldPaid ? (
+              <p>{isProviderPaid(order)
+                ? "Thanh toán qua QR đã được hãng ghi nhận"
+                : "Thanh toán đã được hệ thống ghi nhận"}
                 {order.holdUntil ? <> · hạn giữ tới <strong>{formatDateTimeVi(order.holdUntil)}</strong></> : null}
                 . Vui lòng không thanh toán lại.</p>
             ) : (order.holdUntil || order.payBy) ? (
@@ -2595,8 +2607,12 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
                 {p.config.supportPhone ? ` · ${p.config.supportPhone}` : ""}
                 {p.config.supportEmail ? ` · ${p.config.supportEmail}` : ""} kèm mã đơn.</p>
             )}
-            <p><strong>{isProviderPaid(order)
+            <p><strong>{recordedSupportOwned
+              ? RECORDED_PAYMENT_SUPPORT_NOTICE
+              : isProviderPaid(order)
               ? PROVIDER_PAID_NOT_TICKETED_NOTICE
+              : recordedStage
+              ? RECORDED_PAYMENT_NOT_TICKETED_NOTICE
               : HELD_NOT_PAID_NOT_TICKETED_NOTICE}</strong></p>
             {typeof order.bookedTotalPriceVnd === "number" && order.bookedTotalPriceVnd !== order.totalPriceVnd && (
               <p>Tổng tiền hãng xác nhận: <strong>{formatVnd(order.bookedTotalPriceVnd)}</strong>
@@ -2605,7 +2621,9 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
                 )}
               </p>
             )}
-            <p>{isProviderPaid(order)
+            <p>{recordedSupportOwned
+              ? "Bộ phận hỗ trợ đang đối soát khoản thanh toán này — vui lòng không thanh toán lại."
+              : heldPaid
               ? "Vé đang được xử lý xuất — trạng thái sẽ tự cập nhật tại đây."
               : order.nextStep ?? "Vui lòng thanh toán trước hạn giữ để xuất vé (bản demo không thu tiền thật)."}</p>
             {isProviderPaid(order) && (
@@ -3091,6 +3109,8 @@ function LookupScreen(p: { config: SystemConfig; onNewBooking: () => void }) {
           {order.status === "HELD" && !isProviderPaidNotHeld(order) && (
             <p><strong>{isProviderPaid(order)
               ? PROVIDER_PAID_NOT_TICKETED_NOTICE
+              : isRecordedPayment(order)
+              ? RECORDED_PAYMENT_NOT_TICKETED_NOTICE
               : HELD_NOT_PAID_NOT_TICKETED_NOTICE}</strong></p>
           )}
           {order.status === "HELD" && isProviderPaid(order) && (
@@ -3126,9 +3146,11 @@ function LookupScreen(p: { config: SystemConfig; onNewBooking: () => void }) {
             order.bookedTotalPriceVnd !== order.totalPriceVnd && (
             <div><dt>Tổng tiền hãng xác nhận</dt><dd>{formatVnd(order.bookedTotalPriceVnd)}</dd></div>
           )}
-          {lookupProviderPaid(order) ? (
+          {lookupProviderPaid(order) || isRecordedPayment(order) ? (
             <div><dt>Thanh toán</dt>
-              <dd>Đã ghi nhận thanh toán qua hãng/agency — vui lòng
+              <dd>{lookupProviderPaid(order)
+                ? "Đã ghi nhận thanh toán qua hãng/agency"
+                : "Đã ghi nhận thanh toán"} — vui lòng
                 không thanh toán lại cho đơn này</dd></div>
           ) : (order.holdUntil || order.payBy) ? (
             <div><dt>Hạn giữ / thanh toán</dt>
@@ -3145,9 +3167,11 @@ function LookupScreen(p: { config: SystemConfig; onNewBooking: () => void }) {
         {order.paymentStatus && (
           <div className="payment-box">
             <h3>Thanh toán (chỉ xem)</h3>
-            {lookupProviderPaid(order) &&
+            {(lookupProviderPaid(order) || isRecordedPayment(order)) &&
               order.paymentStatus.status !== "PAID" ? (
-              <p>Đã ghi nhận thanh toán qua hãng/agency — vui lòng
+              <p>{lookupProviderPaid(order)
+                ? "Đã ghi nhận thanh toán qua hãng/agency"
+                : "Đã ghi nhận thanh toán"} — vui lòng
                 không thanh toán lại cho đơn này.</p>
             ) : (
             <p>{paymentStatusLabel(order.paymentStatus.status)}
@@ -3190,8 +3214,8 @@ function LookupScreen(p: { config: SystemConfig; onNewBooking: () => void }) {
           <button type="button" className="btn ghost" onClick={startOver}>Tra cứu đơn khác</button>
           <button type="button" className="btn ghost" onClick={p.onNewBooking}>Đặt chuyến mới</button>
         </div>
-        <p className="muted">{lookupProviderPaid(order)
-          ? "Tra cứu chỉ để xem đơn — thanh toán đã được hãng/agency ghi nhận, vui lòng không thanh toán lại."
+        <p className="muted">{lookupProviderPaid(order) || isRecordedPayment(order)
+          ? "Tra cứu chỉ để xem đơn — thanh toán đã được ghi nhận, vui lòng không thanh toán lại."
           : <>Tra cứu chỉ để xem đơn — thanh toán/giữ chỗ vẫn thực hiện trên
             thiết bị đã đặt vé hoặc qua {p.config.supportChannelLabel}.</>}</p>
       </section>

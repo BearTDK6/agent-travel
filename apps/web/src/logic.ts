@@ -700,6 +700,31 @@ export function paymentBlockedException(order: {
   return order.status === "PARTIAL" ||
     Boolean(order.scheduleChanged || order.priceMismatch);
 }
+/** #329: money already recorded through our own gateway — the
+ *  server confirmation stage is past awaiting-payment (but the
+ *  order is not ticketed yet). Provider-QR gates above do not cover
+ *  this rail, so guidance/banner/lookup wording keyed only on
+ *  isProviderPaid still read "chưa thu tiền — thanh toán trước hạn"
+ *  for a customer who already paid. */
+export function recordedPaymentStage(order: {
+  confirmation?: { stage?: string } | null;
+}): string | null {
+  const stage = order.confirmation?.stage;
+  return stage && stage !== "awaiting-payment" && stage !== "ticketed"
+    ? stage : null;
+}
+export function isRecordedPayment(order: {
+  confirmation?: { stage?: string } | null;
+}): boolean {
+  return recordedPaymentStage(order) !== null;
+}
+export const RECORDED_PAYMENT_NOT_TICKETED_NOTICE =
+  "Đã ghi nhận thanh toán — vui lòng không thanh toán lại và không " +
+  "đặt lại. Vé chưa được xuất; chứng từ sẽ gửi qua kênh liên hệ đã đăng ký.";
+export const RECORDED_PAYMENT_SUPPORT_NOTICE =
+  "Khoản thanh toán của đơn này đã được ghi nhận và đang chờ bộ phận " +
+  "hỗ trợ đối soát/xử lý hoàn. Vui lòng KHÔNG thanh toán lại và " +
+  "không đặt lại — bộ phận hỗ trợ sẽ liên hệ với bạn. Đơn này chưa có vé.";
 export const PROVIDER_PAID_NOT_HELD_NOTICE =
   "Hãng/agency đã ghi nhận thanh toán cho đơn này, nhưng chưa xác " +
   "nhận giữ chỗ/mã đặt chỗ. Vui lòng KHÔNG thanh toán lại và không " +
@@ -1700,6 +1725,8 @@ export function orderStatusGuidance(order: {
   scheduleChanged?: boolean;
   priceMismatch?: boolean;
   providerPaymentStatus?: string | null;
+  /** #329: server confirmation summary (gateway-recorded money). */
+  confirmation?: { stage?: string } | null;
   nextStep?: string | null;
   /** OTA-046 lookup view has no holdCode field; the caller states
    *  whether provider confirmation is complete (PNR + booked total)
@@ -1766,6 +1793,25 @@ export function orderStatusGuidance(order: {
     return {
       label: "Đã ghi nhận thanh toán — đang chờ xuất vé",
       nextStep: PROVIDER_PAID_NOT_TICKETED_NOTICE,
+      doNotRebook: true,
+      mayPay: false,
+    };
+  }
+  // #329: gateway-recorded money outranks the stale "chưa thu
+  // tiền" held wording and any API nextStep, exactly like the
+  // provider-paid branches above. Ticketed keeps its own guidance
+  // (recordedPaymentStage excludes it).
+  const recordedStage = recordedPaymentStage(order);
+  if (recordedStage) {
+    const supportOwned = recordedStage !== "payment-received" &&
+      recordedStage !== "ticketing";
+    return {
+      label: supportOwned
+        ? "Đã ghi nhận thanh toán — đang chờ hỗ trợ đối soát"
+        : "Đã ghi nhận thanh toán — đang chờ xuất vé",
+      nextStep: supportOwned
+        ? RECORDED_PAYMENT_SUPPORT_NOTICE
+        : RECORDED_PAYMENT_NOT_TICKETED_NOTICE,
       doNotRebook: true,
       mayPay: false,
     };
