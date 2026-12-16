@@ -2667,18 +2667,22 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
         )}
         {tracking.category === "partial" && (
           <div className="status-banner warn">
-            <h2>Đã giữ chỗ một phần — đang chờ xác nhận đầy đủ</h2>
-            {tracking.missingConfirmation.length > 0 ? (
+            <h2>{refundBanner ? refundBanner.label : "Đã giữ chỗ một phần — đang chờ xác nhận đầy đủ"}</h2>
+            {refundBanner ? (
+              <p><strong>{refundBanner.notice}</strong></p>
+            ) : tracking.missingConfirmation.length > 0 ? (
               <p>Hãng đã ghi nhận giữ chỗ nhưng còn thiếu: <strong>{tracking.missingConfirmation.join(", ")}</strong>.</p>
             ) : (
               <p>Hãng đã giữ chỗ nhưng đơn đang cần kiểm tra thêm
                 {partialBannerCheckSuffix(order)}.</p>
             )}
+            {refundBanner ? null : (
             <p><strong>{paidNotHeld
               ? "Đã ghi nhận thanh toán — vui lòng không thanh toán lại và không đặt lại"
               : "Vui lòng không đặt lại và chưa thanh toán"}</strong> — đơn chưa có vé,
               hệ thống đang đối soát
               {polling ? "…" : ", bạn có thể bấm “Tải lại trạng thái” để kiểm tra lại."}</p>
+            )}
             {order.holdCode && <p>Mã giữ chỗ: <strong className="hold-code">{order.holdCode}</strong></p>}
             {order.pnr?.trim() && <p>Mã đặt chỗ (PNR): <strong className="hold-code">{order.pnr.trim()}</strong></p>}
             <p>Nếu cần hỗ trợ, liên hệ {p.config.supportChannelLabel}
@@ -2688,7 +2692,10 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
         )}
         {order.status === "SUPPORT_REVIEW" && (
           <div className="status-banner warn">
-            <h2>Đang chuyển bộ phận hỗ trợ kiểm tra</h2>
+            <h2>{refundBanner ? refundBanner.label : "Đang chuyển bộ phận hỗ trợ kiểm tra"}</h2>
+            {refundBanner ? (
+              <p><strong>{refundBanner.notice}</strong></p>
+            ) : (
             <p><strong>{paidNotHeld
               ? "Đã ghi nhận thanh toán — vui lòng không thanh toán lại và không đặt lại."
               : "Vui lòng không đặt lại và chưa thanh toán."}</strong> Hệ thống đã kiểm tra nhiều lần nhưng chưa xác minh được
@@ -2696,14 +2703,18 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
               Liên hệ {p.config.supportChannelLabel}
               {p.config.supportPhone ? ` · ${p.config.supportPhone}` : ""}
               {p.config.supportEmail ? ` · ${p.config.supportEmail}` : ""} và cung cấp mã đơn bên dưới.</p>
-            {order.nextStep && <p>{order.nextStep}</p>}
+            )}
+            {!refundBanner && order.nextStep && <p>{order.nextStep}</p>}
           </div>
         )}
         {order.status === "EXPIRED" && (
           <div className="status-banner warn">
-            <h2>{paidNotHeld
+            <h2>{refundBanner ? refundBanner.label : paidNotHeld
               ? "Đã ghi nhận thanh toán — đang chờ hãng xác nhận giữ chỗ"
               : "Hạn giữ chỗ đã hết"}</h2>
+            {refundBanner ? (
+              <p><strong>{refundBanner.notice}</strong></p>
+            ) : (<>
             <p>{paidNotHeld
               ? (isProviderPaidNotHeld(order)
                 ? PROVIDER_PAID_NOT_HELD_NOTICE
@@ -2714,11 +2725,15 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
               : "Nếu bạn đã thanh toán, vui lòng không thanh toán lại"} — liên hệ {p.config.supportChannelLabel}
               {p.config.supportPhone ? ` · ${p.config.supportPhone}` : ""}
               {p.config.supportEmail ? ` · ${p.config.supportEmail}` : ""} kèm mã đơn để đối soát.</p>
+            </>)}
           </div>
         )}
         {order.status === "UNKNOWN" && (
           <div className="status-banner info">
-            <h2>Đang kiểm tra đặt chỗ</h2>
+            <h2>{refundBanner ? refundBanner.label : "Đang kiểm tra đặt chỗ"}</h2>
+            {refundBanner ? (
+              <p><strong>{refundBanner.notice}</strong></p>
+            ) : (<>
             <p><strong>{paidNotHeld
               ? "Đã ghi nhận thanh toán — vui lòng không thanh toán lại và không đặt lại"
               : "Đang kiểm tra đặt chỗ, vui lòng không đặt lại và chưa thanh toán"}</strong> — chưa rõ hãng đã giữ chỗ hay chưa, và chưa có vé.</p>
@@ -2727,11 +2742,15 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
               {p.config.supportPhone ? ` · ${p.config.supportPhone}` : ""}
               {p.config.supportEmail ? ` · ${p.config.supportEmail}` : ""}.</p>
             {order.nextStep && <p>{order.nextStep}</p>}
+            </>)}
           </div>
         )}
         {tracking.category === "processing" && (
           <div className="status-banner info">
-            <h2>Đang xử lý giữ chỗ…</h2>
+            <h2>{refundBanner ? refundBanner.label : "Đang xử lý giữ chỗ…"}</h2>
+            {refundBanner ? (
+              <p><strong>{refundBanner.notice}</strong></p>
+            ) : (<>
             <p>{order.nextStep ?? "Vui lòng chờ trong giây lát, trạng thái sẽ tự cập nhật."}</p>
             <p><strong>{paidNotHeld
               ? "Đã ghi nhận thanh toán — vui lòng không thanh toán lại và không đặt lại"
@@ -2739,21 +2758,29 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
               {paidNotHeld
                 ? " khoản thanh toán đã được ghi nhận nhưng chưa có vé"
                 : " chưa thu tiền và chưa có vé"}; tải lại trang cũng không gửi thêm yêu cầu nào.</p>
+            </>)}
           </div>
         )}
         {tracking.category === "not-sent" && (
           <div className="status-banner warn">
-            <h2>Đơn chưa gửi yêu cầu giữ chỗ</h2>
+            <h2>{refundBanner ? refundBanner.label : "Đơn chưa gửi yêu cầu giữ chỗ"}</h2>
+            {refundBanner ? (
+              <p><strong>{refundBanner.notice}</strong></p>
+            ) : (<>
             <p>{paidNotHeld
               ? "Thanh toán cho đơn này đã được ghi nhận nhưng chưa xác nhận giữ chỗ và chưa có vé — vui lòng không thanh toán lại và không đặt lại."
               : "Đơn này mới được lưu, chưa có yêu cầu giữ chỗ nào được gửi tới hãng, chưa phát sinh thanh toán và chưa có vé."}
               {" "}Tải lại trang sẽ không tự gửi yêu cầu giữ chỗ.</p>
             {order.nextStep && <p>{order.nextStep}</p>}
+            </>)}
           </div>
         )}
         {tracking.category === "failed" && (
           <div className="status-banner warn">
-            <h2>Giữ chỗ không thành công</h2>
+            <h2>{refundBanner ? refundBanner.label : "Giữ chỗ không thành công"}</h2>
+            {refundBanner ? (
+              <p><strong>{refundBanner.notice}</strong></p>
+            ) : (<>
             <p>{order.nextStep ?? "Hãng đã từ chối giữ chỗ. Vui lòng chọn chuyến khác."}</p>
             <p>{paidNotHeld
               ? "Khoản thanh toán đã được ghi nhận nhưng chưa có vé — vui lòng không thanh toán lại và không đặt lại; bộ phận hỗ trợ sẽ xử lý thủ công qua agency nếu cần hủy/hoàn."
@@ -2761,14 +2788,17 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
               {" "}Nếu cần kiểm tra thêm, liên hệ {p.config.supportChannelLabel}
               {p.config.supportPhone ? ` · ${p.config.supportPhone}` : ""}
               {p.config.supportEmail ? ` · ${p.config.supportEmail}` : ""} kèm mã đơn.</p>
+            </>)}
           </div>
         )}
         {tracking.category === "awaiting-payment" && (
           <div className="status-banner info">
-            <h2>{awaitingPanel.recordedPayment
+            <h2>{refundBanner ? refundBanner.label : awaitingPanel.recordedPayment
               ? "Đã ghi nhận thanh toán — đang chờ hãng xác nhận giữ chỗ"
               : "Đang chờ thanh toán — chưa có mã đặt chỗ"}</h2>
-            {awaitingPanel.recordedPayment ? (
+            {refundBanner ? (
+              <p><strong>{refundBanner.notice}</strong></p>
+            ) : awaitingPanel.recordedPayment ? (
               <p><strong>{awaitingPanel.providerPaid
                 ? PROVIDER_PAID_NOT_HELD_NOTICE
                 : recordedSupportOwned
@@ -2821,7 +2851,7 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
                 </p>
               ) : null;
             })()}
-            {awaitingPanel.qrCodeUrl &&
+            {!refundBanner && awaitingPanel.qrCodeUrl &&
               awaitingPanel.deadlineState !== "passed" && (
               <div>
                 {failedQrUrl === awaitingPanel.qrCodeUrl ? (
@@ -2898,7 +2928,7 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
                 )}
               </div>
             )}
-            {awaitingPanel.recordedPayment ? null
+            {refundBanner || awaitingPanel.recordedPayment ? null
             : awaitingPanel.deadlineState === "passed" ? (
               <p role="alert"><strong>Hạn thanh toán đã qua — vui lòng không
                 thanh toán nữa.</strong> Liên hệ {p.config.supportChannelLabel}
@@ -2920,8 +2950,9 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
             {/* #171: when the provider already recorded the payment,
                 the raw API nextStep still says "awaiting payment" —
                 never render it under the paid notice. */}
-            {!awaitingPanel.recordedPayment && order.nextStep &&
+            {!refundBanner && !awaitingPanel.recordedPayment && order.nextStep &&
               <p>{order.nextStep}</p>}
+            {!refundBanner && (
             <p>
               <button type="button" className="btn primary" disabled={retrieveBusy}
                 onClick={() => void requestRetrieve()}>
@@ -2929,17 +2960,22 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
                   : awaitingPaymentRecheckLabel(awaitingPanel)}
               </button>
             </p>
+            )}
             {retrieveNote && <p role="status">{retrieveNote}</p>}
           </div>
         )}
         {tracking.category === "unknown" && order.status !== "UNKNOWN" && order.status !== "SUPPORT_REVIEW" && (
           <div className="status-banner info">
-            <h2>Đang kiểm tra đặt chỗ</h2>
+            <h2>{refundBanner ? refundBanner.label : "Đang kiểm tra đặt chỗ"}</h2>
+            {refundBanner ? (
+              <p><strong>{refundBanner.notice}</strong></p>
+            ) : (<>
             <p><strong>{paidNotHeld
               ? "Đã ghi nhận thanh toán — vui lòng không thanh toán lại và không đặt lại."
               : "Vui lòng không đặt lại và chưa thanh toán."}</strong> Trạng thái đơn ({order.status})
               chưa xác định được và chưa có vé, hệ thống đang kiểm tra lại{polling ? "…" : "."}</p>
             {!paidNotHeld && order.nextStep && <p>{order.nextStep}</p>}
+            </>)}
           </div>
         )}
       </div>
