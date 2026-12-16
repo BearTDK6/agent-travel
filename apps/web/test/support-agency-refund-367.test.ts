@@ -76,7 +76,14 @@ describe("#367 support console agency-refund wording", () => {
       const view = supportAgencyMoneyView(payment);
       expect(view.listSuffix).toBeNull();
       expect(view.heldLabel).toBe("Còn có thể ghi hoàn");
-      expect(view.notice).toBeNull();
+      // #443: a recorded gateway refund now carries its own guard
+      // notice — still never any agency wording.
+      if (payment && payment.refundedTotalVnd > 0) {
+        expect(view.notice).toContain("qua cổng thanh toán");
+        expect(view.notice).not.toContain("agency");
+      } else {
+        expect(view.notice).toBeNull();
+      }
       expect(view.agencyHeldAmountVnd).toBe(0);
     }
   });

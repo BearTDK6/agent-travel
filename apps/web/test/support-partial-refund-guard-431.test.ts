@@ -55,7 +55,10 @@ describe("#431 support partial agency-refund guard", () => {
       state: "partially-refunded", providerPaidAmountVnd: 0,
       refundedTotalVnd: 400_000, refundableVnd: 640_000,
     });
-    expect(gatewayPartial.notice).toBeNull();
+    // #443: gateway partial now carries its own guard notice.
+    expect(gatewayPartial.notice).toContain(
+      "chưa hướng dẫn khách dựa vào đơn/vé này để làm thủ tục bay");
+    expect(gatewayPartial.notice).not.toContain("agency");
     expect(gatewayPartial.listSuffix).toBeNull();
   });
 });

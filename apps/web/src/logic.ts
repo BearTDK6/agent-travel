@@ -1927,6 +1927,33 @@ export function supportAgencyMoneyView(payment: {
       notice: SUPPORT_PROVIDER_PAID_NOTICE,
     };
   }
+  // #443: gateway-rail recorded refund — the agency branches above
+  // carry a customer guard (#367/#431) but gateway money returned
+  // notice=null, so staff saw no warning against guiding the
+  // traveller onto the old order/ticket or a rebook while the
+  // remainder is unsettled (customer surfaces #409/#437/#441).
+  // Never claim the agency holds gateway money; recorded is not
+  // banked, so no amount/timing promise. Unknown refundableVnd
+  // (older payload) keeps the prior null notice.
+  if (refunded > 0 && refundable !== null) {
+    return {
+      fullyRefunded, partiallyRefunded, agencyHeldAmountVnd,
+      listSuffix: null,
+      heldLabel: "Còn có thể ghi hoàn",
+      notice: refundable === 0
+        ? "Đơn này đã được ghi nhận hoàn đủ qua cổng thanh toán. " +
+          "Không thu lại tiền và không hướng dẫn khách dựa vào " +
+          "đơn/vé này để làm thủ tục bay; nếu vẫn cần đi, khách " +
+          "có thể đặt chuyến mới. Thời điểm tiền về tài khoản " +
+          "phụ thuộc ngân hàng/cổng thanh toán xử lý."
+        : "Một phần tiền của đơn này đã được ghi nhận hoàn qua " +
+          "cổng thanh toán; phần còn lại bộ phận hỗ trợ đang xử " +
+          "lý, không cam kết trước số tiền/thời gian hoàn. Không " +
+          "thu lại tiền và chưa hướng dẫn khách dựa vào đơn/vé " +
+          "này để làm thủ tục bay hoặc đặt lại cho tới khi phần " +
+          "còn lại được xác nhận.",
+    };
+  }
   return {
     fullyRefunded, partiallyRefunded, agencyHeldAmountVnd,
     listSuffix: null,
