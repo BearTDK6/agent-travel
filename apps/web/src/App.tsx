@@ -2652,7 +2652,9 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
         {order.status === "SUPPORT_REVIEW" && (
           <div className="status-banner warn">
             <h2>Đang chuyển bộ phận hỗ trợ kiểm tra</h2>
-            <p><strong>Vui lòng không đặt lại và chưa thanh toán.</strong> Hệ thống đã kiểm tra nhiều lần nhưng chưa xác minh được
+            <p><strong>{isProviderPaidNotHeld(order)
+              ? "Đã ghi nhận thanh toán — vui lòng không thanh toán lại và không đặt lại."
+              : "Vui lòng không đặt lại và chưa thanh toán."}</strong> Hệ thống đã kiểm tra nhiều lần nhưng chưa xác minh được
               trạng thái giữ chỗ với hãng, nên đơn đã được chuyển cho bộ phận hỗ trợ.
               Liên hệ {p.config.supportChannelLabel}
               {p.config.supportPhone ? ` · ${p.config.supportPhone}` : ""}
@@ -2662,10 +2664,15 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
         )}
         {order.status === "EXPIRED" && (
           <div className="status-banner warn">
-            <h2>Hạn giữ chỗ đã hết</h2>
-            <p>{order.nextStep ?? "Hạn giữ chỗ / thanh toán đã hết, vui lòng tìm chuyến và đặt lại."}</p>
-            <p>Chỗ không còn được giữ và đơn này chưa có vé. Nếu bạn đã thanh toán,
-              vui lòng không thanh toán lại — liên hệ {p.config.supportChannelLabel}
+            <h2>{isProviderPaidNotHeld(order)
+              ? "Đã ghi nhận thanh toán — đang chờ hãng xác nhận giữ chỗ"
+              : "Hạn giữ chỗ đã hết"}</h2>
+            <p>{isProviderPaidNotHeld(order)
+              ? PROVIDER_PAID_NOT_HELD_NOTICE
+              : order.nextStep ?? "Hạn giữ chỗ / thanh toán đã hết, vui lòng tìm chuyến và đặt lại."}</p>
+            <p>Chỗ chưa được xác nhận giữ và đơn này chưa có vé. {isProviderPaidNotHeld(order)
+              ? "Khoản thanh toán đã được hãng/agency ghi nhận — vui lòng không thanh toán lại và không đặt lại; việc hủy/hoàn (nếu cần) xử lý thủ công qua agency."
+              : "Nếu bạn đã thanh toán, vui lòng không thanh toán lại"} — liên hệ {p.config.supportChannelLabel}
               {p.config.supportPhone ? ` · ${p.config.supportPhone}` : ""}
               {p.config.supportEmail ? ` · ${p.config.supportEmail}` : ""} kèm mã đơn để đối soát.</p>
           </div>
@@ -2673,7 +2680,9 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
         {order.status === "UNKNOWN" && (
           <div className="status-banner info">
             <h2>Đang kiểm tra đặt chỗ</h2>
-            <p><strong>Đang kiểm tra đặt chỗ, vui lòng không đặt lại và chưa thanh toán</strong> — chưa rõ hãng đã giữ chỗ hay chưa, và chưa có vé.</p>
+            <p><strong>{isProviderPaidNotHeld(order)
+              ? "Đã ghi nhận thanh toán — vui lòng không thanh toán lại và không đặt lại"
+              : "Đang kiểm tra đặt chỗ, vui lòng không đặt lại và chưa thanh toán"}</strong> — chưa rõ hãng đã giữ chỗ hay chưa, và chưa có vé.</p>
             <p>Hệ thống chưa nhận được phản hồi xác nhận từ hãng. Chúng tôi đang đối soát tự động
               {polling ? "…" : "."} Nếu cần hỗ trợ, liên hệ {p.config.supportChannelLabel}
               {p.config.supportPhone ? ` · ${p.config.supportPhone}` : ""}
@@ -2685,16 +2694,21 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
           <div className="status-banner info">
             <h2>Đang xử lý giữ chỗ…</h2>
             <p>{order.nextStep ?? "Vui lòng chờ trong giây lát, trạng thái sẽ tự cập nhật."}</p>
-            <p><strong>Vui lòng không đặt lại và chưa thanh toán</strong> — yêu cầu giữ chỗ đã được gửi,
-              chưa thu tiền và chưa có vé; tải lại trang cũng không gửi thêm yêu cầu nào.</p>
+            <p><strong>{isProviderPaidNotHeld(order)
+              ? "Đã ghi nhận thanh toán — vui lòng không thanh toán lại và không đặt lại"
+              : "Vui lòng không đặt lại và chưa thanh toán"}</strong> — yêu cầu giữ chỗ đã được gửi,
+              {isProviderPaidNotHeld(order)
+                ? " hãng/agency đã ghi nhận khoản thanh toán nhưng chưa có vé"
+                : " chưa thu tiền và chưa có vé"}; tải lại trang cũng không gửi thêm yêu cầu nào.</p>
           </div>
         )}
         {tracking.category === "not-sent" && (
           <div className="status-banner warn">
             <h2>Đơn chưa gửi yêu cầu giữ chỗ</h2>
-            <p>Đơn này mới được lưu, chưa có yêu cầu giữ chỗ nào được gửi tới hãng,
-              chưa phát sinh thanh toán và chưa có vé.
-              Tải lại trang sẽ không tự gửi yêu cầu giữ chỗ.</p>
+            <p>{isProviderPaidNotHeld(order)
+              ? "Hãng/agency đã ghi nhận thanh toán cho đơn này nhưng chưa xác nhận giữ chỗ và chưa có vé — vui lòng không thanh toán lại và không đặt lại."
+              : "Đơn này mới được lưu, chưa có yêu cầu giữ chỗ nào được gửi tới hãng, chưa phát sinh thanh toán và chưa có vé."}
+              {" "}Tải lại trang sẽ không tự gửi yêu cầu giữ chỗ.</p>
             {order.nextStep && <p>{order.nextStep}</p>}
           </div>
         )}
@@ -2702,8 +2716,10 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
           <div className="status-banner warn">
             <h2>Giữ chỗ không thành công</h2>
             <p>{order.nextStep ?? "Hãng đã từ chối giữ chỗ. Vui lòng chọn chuyến khác."}</p>
-            <p>Chưa có khoản thanh toán nào phát sinh cho đơn này và chưa có vé.
-              Nếu cần kiểm tra thêm, liên hệ {p.config.supportChannelLabel}
+            <p>{isProviderPaidNotHeld(order)
+              ? "Khoản thanh toán đã được hãng/agency ghi nhận nhưng chưa có vé — vui lòng không thanh toán lại và không đặt lại; bộ phận hỗ trợ sẽ xử lý thủ công qua agency nếu cần hủy/hoàn."
+              : "Chưa có khoản thanh toán nào phát sinh cho đơn này và chưa có vé."}
+              {" "}Nếu cần kiểm tra thêm, liên hệ {p.config.supportChannelLabel}
               {p.config.supportPhone ? ` · ${p.config.supportPhone}` : ""}
               {p.config.supportEmail ? ` · ${p.config.supportEmail}` : ""} kèm mã đơn.</p>
           </div>

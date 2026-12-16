@@ -179,3 +179,29 @@ describe("App awaiting banner provider-paid (#171)", () => {
       "!awaitingPanel.providerPaid && order.nextStep");
   });
 });
+
+describe("App status banners provider-paid-not-held (#171)", () => {
+  it("no banner claims unpaid when provider recorded payment", () => {
+    const app = readFileSync(
+      new URL("../src/App.tsx", import.meta.url), "utf8");
+    // Each banner that hard-codes an unpaid claim must gate it behind
+    // isProviderPaidNotHeld(order): a paid-then-cancelled/expired/
+    // support-review order must never read "chưa thanh toán".
+    const blocks: Array<[string, string]> = [
+      ['order.status === "SUPPORT_REVIEW"', 'order.status === "EXPIRED"'],
+      ['order.status === "EXPIRED"', 'order.status === "UNKNOWN"'],
+      ['order.status === "UNKNOWN"', 'tracking.category === "processing"'],
+      ['tracking.category === "processing"', 'tracking.category === "not-sent"'],
+      ['tracking.category === "not-sent"', 'tracking.category === "failed"'],
+      ['tracking.category === "failed"', 'tracking.category === "awaiting-payment"'],
+    ];
+    for (const [start, end] of blocks) {
+      const block = app.slice(app.indexOf(start), app.indexOf(end));
+      expect(block, start).toContain("isProviderPaidNotHeld(order)");
+      expect(block, start).toContain("không thanh toán lại");
+    }
+    // The unpaid claims survive only as the unpaid branch.
+    expect(app).toContain(
+      '"Chưa có khoản thanh toán nào phát sinh cho đơn này và chưa có vé."');
+  });
+});
