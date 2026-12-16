@@ -718,6 +718,26 @@ export function isRecordedPayment(order: {
 }): boolean {
   return recordedPaymentStage(order) !== null;
 }
+/** #337: suffix of the partial-hold banner's "cần kiểm tra thêm"
+ *  line. Schedule/price wording keeps its own reason; the generic
+ *  "trước khi thanh toán" tail only fits an order nobody has paid
+ *  yet — a PARTIAL order whose money was already recorded (provider
+ *  QR or our gateway) must not read as still awaiting payment. */
+export function partialBannerCheckSuffix(order: {
+  status: string;
+  pnr?: string | null;
+  providerPaymentStatus?: string | null;
+  confirmation?: { stage?: string } | null;
+  paymentBlocked?: boolean;
+  scheduleChanged?: boolean;
+  priceMismatch?: boolean;
+}): string {
+  if (order.scheduleChanged) return " vì giờ bay đã thay đổi";
+  if (order.priceMismatch) return " vì giá hãng xác nhận có chênh lệch";
+  if (!order.paymentBlocked) return "";
+  if (isProviderPaidNotHeld(order) || isRecordedPayment(order)) return "";
+  return " trước khi thanh toán";
+}
 export const RECORDED_PAYMENT_NOT_TICKETED_NOTICE =
   "Đã ghi nhận thanh toán — vui lòng không thanh toán lại và không " +
   "đặt lại. Vé chưa được xuất; chứng từ sẽ gửi qua kênh liên hệ đã đăng ký.";

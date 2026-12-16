@@ -1184,7 +1184,11 @@ export function deriveSupportOperations(
   // a QR paid just before the deadline may not be recorded yet, so
   // staff need to re-check (retrieve) instead of the order sitting
   // invisible. A missing/unparseable deadline never invents one.
-  if (order.status === "AWAITING_PAYMENT") {
+  // #337: gateway money already recorded makes the QR-deadline
+  // reason the wrong channel (and it suppressed PAID_NOT_TICKETABLE
+  // below); provider-QR money keeps combining with
+  // PROVIDER_PAID_NOT_HELD as before.
+  if (order.status === "AWAITING_PAYMENT" && collected.length === 0) {
     const rawDeadline = order.payBy ?? order.holdUntil;
     const deadlineMs = rawDeadline ? Date.parse(rawDeadline) : Number.NaN;
     if (!Number.isNaN(deadlineMs) && deadlineMs <= Date.parse(nowIso)) {

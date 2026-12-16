@@ -80,6 +80,34 @@ describe("#171 awaiting-payment expired support operations", () => {
     }
   });
 
+  it("#337 gateway money recorded past the QR deadline is PAID_NOT_TICKETABLE, not QR-expired", () => {
+    const tx = (status: string, refundedTotalVnd = 0) => ({
+      transactions: [{
+        paymentTransactionId: "fake-tx-337",
+        status, amountVnd: 1_900_000, currency: "VND",
+        refundedTotalVnd, resultAt: NOW, expiresAt: NOW, createdAt: NOW,
+      }],
+      ticketing: null,
+    }) as SupportOperationsFacts;
+    const paid = deriveSupportOperations(order(), tx("PAID"), NOW);
+    expect(paid.discrepancyReasons).toEqual(["PAID_NOT_TICKETABLE"]);
+    expect(paid.queues).toEqual(["paid-not-ticketed", "discrepancy"]);
+    expect(paid.paymentState).toBe("paid");
+    // Fully refunded gateway money is resolved: no QR-expired
+    // reason resurrects the case.
+    const refunded = deriveSupportOperations(
+      order(), tx("REFUNDED", 1_900_000), NOW);
+    expect(refunded.discrepancyReasons).toEqual([]);
+    expect(refunded.queues).toEqual([]);
+    // Provider-QR money keeps the combined reasons (pinned in
+    // provider-paid-not-held-171.test.ts).
+    const provider = deriveSupportOperations(
+      order({ providerPaymentStatus: "PAID" }), NO_FACTS, NOW);
+    expect(provider.discrepancyReasons).toEqual([
+      "AWAITING_PAYMENT_EXPIRED", "PROVIDER_PAID_NOT_HELD",
+    ]);
+  });
+
   it("other statuses past their deadline get no such reason", () => {
     for (const status of ["HELD", "EXPIRED", "TICKETED", "DRAFT"]) {
       const ops = deriveSupportOperations(order({ status }), NO_FACTS, NOW);

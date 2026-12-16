@@ -6,7 +6,8 @@
  */
 import { describe, expect, it } from "vitest";
 import {
-  isRecordedPayment, orderStatusGuidance, recordedPaymentStage,
+  isRecordedPayment, orderStatusGuidance, partialBannerCheckSuffix,
+  recordedPaymentStage,
 } from "../src/logic.js";
 
 const held = {
@@ -55,5 +56,39 @@ describe("#329 recorded payment guidance", () => {
     });
     expect(g.label).toBe("Đã giữ chỗ thành công");
     expect(g.mayPay).toBe(true);
+  });
+});
+
+describe("#337 partial banner check suffix", () => {
+  const partial = { status: "PARTIAL", paymentBlocked: true };
+  it("unpaid partial keeps the before-payment tail", () => {
+    expect(partialBannerCheckSuffix(partial))
+      .toBe(" trước khi thanh toán");
+    expect(partialBannerCheckSuffix({
+      ...partial, confirmation: { stage: "awaiting-payment" },
+    })).toBe(" trước khi thanh toán");
+  });
+  it("recorded money on either rail drops the tail", () => {
+    expect(partialBannerCheckSuffix({
+      ...partial, providerPaymentStatus: "PAID",
+    })).toBe("");
+    for (const stage of [
+      "payment-received", "ticketing", "refund-processing",
+      "refunded", "late-payment-support",
+    ]) {
+      expect(partialBannerCheckSuffix({
+        ...partial, confirmation: { stage },
+      }), stage).toBe("");
+    }
+  });
+  it("schedule/price reasons keep their own wording, paid or not", () => {
+    expect(partialBannerCheckSuffix({
+      ...partial, scheduleChanged: true,
+      confirmation: { stage: "payment-received" },
+    })).toBe(" vì giờ bay đã thay đổi");
+    expect(partialBannerCheckSuffix({
+      ...partial, priceMismatch: true, providerPaymentStatus: "PAID",
+    })).toBe(" vì giá hãng xác nhận có chênh lệch");
+    expect(partialBannerCheckSuffix({ status: "PARTIAL" })).toBe("");
   });
 });

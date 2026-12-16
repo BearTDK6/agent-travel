@@ -80,7 +80,7 @@ import {
   RECORDED_PAYMENT_SUPPORT_NOTICE,
   isProviderPaid, isProviderPaidNotHeld, isRecordedPayment, lookupProviderPaid,
   recordedPaymentStage,
-  paymentBlockedException, serviceFeeNote,
+  partialBannerCheckSuffix, paymentBlockedException, serviceFeeNote,
   AWAITING_PAYMENT_QR_IMAGE_ERROR_NOTICE, AWAITING_PAYMENT_QR_NOTICE,
   AWAITING_PAYMENT_QR_REMAINDER_NOTICE, AWAITING_PAYMENT_QR_SCAN_NOTICE,
   awaitingPaymentDeadlinePending, awaitingPaymentDeadlineRemainingLabel,
@@ -2652,10 +2652,7 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
               <p>Hãng đã ghi nhận giữ chỗ nhưng còn thiếu: <strong>{tracking.missingConfirmation.join(", ")}</strong>.</p>
             ) : (
               <p>Hãng đã giữ chỗ nhưng đơn đang cần kiểm tra thêm
-                {order.scheduleChanged ? " vì giờ bay đã thay đổi" : ""}
-                {order.priceMismatch ? " vì giá hãng xác nhận có chênh lệch" : ""}
-                {order.paymentBlocked && !order.scheduleChanged && !order.priceMismatch
-                  ? " trước khi thanh toán" : ""}.</p>
+                {partialBannerCheckSuffix(order)}.</p>
             )}
             <p><strong>{paidNotHeld
               ? "Đã ghi nhận thanh toán — vui lòng không thanh toán lại và không đặt lại"
