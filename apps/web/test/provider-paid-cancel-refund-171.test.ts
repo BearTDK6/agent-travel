@@ -47,6 +47,26 @@ describe("#171 provider-paid cancel/refund notice", () => {
       .toBe(false);
   });
 
+  it("#351: fully recorded agency refund hides the notice; partial keeps it", () => {
+    const ticketed = {
+      status: "TICKETED", pnr: "ABC123", providerPaymentStatus: "DONE",
+    };
+    expect(providerPaidCancelRefundVisible(
+      { ...ticketed, confirmation: { stage: "refunded" } })).toBe(false);
+    expect(providerPaidCancelRefundVisible({
+      status: "HELD", pnr: "ABC123", providerPaymentStatus: "PAID",
+      confirmation: { stage: "refunded" },
+    })).toBe(false);
+    // Partial manual refund: the remainder is still agency-handled.
+    expect(providerPaidCancelRefundVisible(
+      { ...ticketed, confirmation: { stage: "refund-processing" } }))
+      .toBe(true);
+    expect(providerPaidCancelRefundVisible(
+      { ...ticketed, confirmation: { stage: "ticketed" } })).toBe(true);
+    expect(providerPaidCancelRefundVisible(
+      { ...ticketed, confirmation: null })).toBe(true);
+  });
+
   it("only provider-paid HELD orders get the notice", () => {
     const paid = {
       status: "HELD", pnr: "ABC123", providerPaymentStatus: "PAID",

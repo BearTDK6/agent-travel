@@ -726,6 +726,7 @@ function itineraryView(
   record: ItineraryRecord,
   brand: { brandName: string; supportChannelLabel: string },
   linkExpiresAt: string,
+  agencyRefundFullyRecorded = false,
 ) {
   const o = record.order;
   return {
@@ -745,7 +746,12 @@ function itineraryView(
     // TICKET_ISSUED email in #345, whose link lands here).
     // Gateway-recorded money alone never claims the agency
     // holds it; no amount/timeline is promised either way.
-    cancelRefundNotice: providerPaymentRecorded(o)
+    // #351: once a manual agency refund covering the agency-held
+    // sum is recorded (#349), the notice must not keep inviting
+    // the traveller to request cancel/refund again. A partial
+    // recorded refund keeps it: the remainder is still manual.
+    cancelRefundNotice: providerPaymentRecorded(o) &&
+        !agencyRefundFullyRecorded
       ? "Khoản đã trả cho đơn này đang do hãng/agency giữ. " +
         "Nếu cần hủy/hoàn, việc xử lý thực hiện thủ công qua " +
         "agency theo điều kiện gói cước — không tự động trên " +
@@ -1983,7 +1989,23 @@ export function createApp(
       );
     }
     const config = await store.getSystemConfig();
-    res.json(itineraryView(record, config, claims.expiresAt));
+    // #351: same agency-refund derivation as the customer
+    // confirmation (#349) — only read support notes when provider
+    // money was recorded, and never expose evidenceRef here.
+    let agencyRefundFullyRecorded = false;
+    if (providerPaymentRecorded(record.order)) {
+      const supportCase = await store.getSupportCase(record.order.orderId);
+      if (supportCase) {
+        const agencyHeldVnd = record.order.bookedTotalPriceVnd ??
+          record.order.totalPriceVnd;
+        const recorded = agencyRefundSummary(
+          supportCase.notes, agencyHeldVnd).recordedRefundedVnd;
+        agencyRefundFullyRecorded =
+          recorded > 0 && recorded >= agencyHeldVnd;
+      }
+    }
+    res.json(itineraryView(
+      record, config, claims.expiresAt, agencyRefundFullyRecorded));
   }));
 
   // OTA-042 (#43): support console backend (docs/support-console.md).

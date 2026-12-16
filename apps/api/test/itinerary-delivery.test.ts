@@ -368,6 +368,29 @@ describe("OTA-057 itinerary delivery (#58, TC-38)", () => {
       .toContain("không cam kết trước số tiền/thời gian hoàn");
     expect(qrGot.body.cancelRefundNotice)
       .toContain(qrGot.body.supportChannelLabel);
+    // #351: a partial recorded agency refund keeps the notice (the
+    // remainder is still manual); once recorded REFUNDED notes cover
+    // the agency-held sum it disappears, evidenceRef never leaks.
+    const heldVnd = qr.record.bookedTotalPriceVnd ??
+      qr.record.totalPriceVnd;
+    const partialVnd = Math.floor(heldVnd / 2);
+    await store.supportAddNote(
+      qr.order.orderId, "agent1", "support",
+      `[agency-refund] outcome=REFUNDED amountVnd=${partialVnd} ` +
+        "evidenceRef=AG-351-PART");
+    const partialGot = await ctx.bareGet(
+      `/api/v1/itinerary/${tokenFor(qr.order.orderId, qrIssued.body.attemptId)}`);
+    expect(partialGot.body.cancelRefundNotice)
+      .toContain("thủ công qua agency");
+    await store.supportAddNote(
+      qr.order.orderId, "agent1", "support",
+      "[agency-refund] outcome=REFUNDED " +
+        `amountVnd=${heldVnd - partialVnd} evidenceRef=AG-351-FULL`);
+    const refundedGot = await ctx.bareGet(
+      `/api/v1/itinerary/${tokenFor(qr.order.orderId, qrIssued.body.attemptId)}`);
+    expect(refundedGot.status).toBe(200);
+    expect(refundedGot.body.cancelRefundNotice).toBeNull();
+    expect(JSON.stringify(refundedGot.body)).not.toContain("AG-351");
     // Gateway-recorded money alone: never claim the agency holds it.
     const gw = await paidOrder(store, ctx);
     expect(gw.record.providerPaymentStatus ?? null).toBeNull();

@@ -770,7 +770,14 @@ export const PROVIDER_PAID_NOT_TICKETED_NOTICE =
 export function providerPaidCancelRefundVisible(order: {
   status: string; pnr?: string | null;
   providerPaymentStatus?: string | null;
+  confirmation?: { stage?: string } | null;
 }): boolean {
+  // #351: a fully recorded manual agency refund (#349 stage
+  // "refunded") must not keep inviting the traveller to contact
+  // support to request cancel/refund again. A partial refund
+  // ("refund-processing") still shows it: the remainder is still
+  // handled manually through the agency.
+  if (order.confirmation?.stage === "refunded") return false;
   return isProviderPaid(order) ||
     (order.status === "TICKETED" &&
       isProviderPaidStatus(order.providerPaymentStatus));
