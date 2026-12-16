@@ -753,9 +753,13 @@ export function renderNotification(
           // claims the agency holds it.
           ...(refundLine
             ? [refundLine,
-               ...(refundFully
-                 ? ["Vui lòng không dựa vào vé/hành trình này để bay."]
-                 : [])]
+               // #405: a partial recorded refund must not leave the
+               // ticket/itinerary above reading as still flyable —
+               // same guard as refundHoldWarning (#401/#403).
+               refundFully
+                 ? "Vui lòng không dựa vào vé/hành trình này để bay."
+                 : "Vui lòng chưa dựa vào vé/hành trình này để bay " +
+                   "cho tới khi bộ phận hỗ trợ xác nhận."]
             : payload.providerPaid
               ? ["Khoản đã trả cho đơn này đang do hãng/agency giữ. Nếu cần hủy/hoàn, việc xử lý thực hiện thủ công qua agency theo điều kiện gói cước — không tự động trên trang và không cam kết trước số tiền/thời gian hoàn."]
               : []),
