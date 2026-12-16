@@ -558,7 +558,9 @@ export default function SupportScreen(p: { onExit: () => void }) {
                       <li key={leg.direction}>
                         {leg.direction === "return" ? "Chiều về" : "Chiều đi"}: {leg.status}
                         {" · "}{leg.passengerCount} khách
-                        {leg.pnrMasked ? ` · PNR ${leg.pnrMasked}` : ""}
+                        {leg.pnrMasked
+                          ? ` · ${supportTotalLabel(detail.operations.payment, "PNR")} ${leg.pnrMasked}`
+                          : ""}
                         {leg.departureAt ? ` · khởi hành ${formatDateTimeVi(leg.departureAt)}` : ""}
                         {leg.scheduleChanged && leg.previousDepartureAt
                           ? ` (giờ cũ ${formatDateTimeVi(leg.previousDepartureAt)})` : ""}
