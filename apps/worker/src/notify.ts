@@ -439,6 +439,15 @@ export function renderNotification(
         "tiền về phụ thuộc hãng/agency xử lý — vui lòng KHÔNG thanh " +
         "toán lại cho đơn này."
       : null;
+  // #379: the subject must follow the recorded agency refund too
+  // (#361 only fixed the body) — a fully refunded traveller scanning
+  // the inbox must not read "Đã ghi nhận thanh toán và giữ chỗ" /
+  // "Vé điện tử" as a still-usable order. Recorded, not banked: no
+  // timing promise. Null keeps every prior subject unchanged.
+  const refundSubject = agencyRefundLine
+    ? `[${brand.brandName}] Agency đã ghi nhận hoàn thủ công ` +
+      `${agencyRefundFully ? "đủ" : "một phần"} đơn ${payload.maskedOrderCode}`
+    : null;
   const receiptLine = agencyRefundLine ?? paidReceipt;
   const manualLine = agencyRefundLine
     ? (agencyRefundFully ? null : paidManual)
@@ -475,7 +484,7 @@ export function renderNotification(
       };
     case "PROVIDER_PAID_HELD":
       return {
-        subject: `[${brand.brandName}] Đã ghi nhận thanh toán và giữ chỗ đơn ${payload.maskedOrderCode}`,
+        subject: refundSubject ?? `[${brand.brandName}] Đã ghi nhận thanh toán và giữ chỗ đơn ${payload.maskedOrderCode}`,
         body: [
           `Đơn ${payload.maskedOrderCode}${route}${depart} đã được ghi nhận thanh toán qua kênh của hãng/agency và đã giữ chỗ.`,
           ...(agencyRefundLine ? [agencyRefundLine] : ["Vui lòng KHÔNG thanh toán lại cho đơn này."]),
@@ -488,7 +497,7 @@ export function renderNotification(
       };
     case "PROVIDER_PAID_NOT_HELD":
       return {
-        subject: `[${brand.brandName}] Đã ghi nhận thanh toán đơn ${payload.maskedOrderCode} — đang chờ hãng xác nhận giữ chỗ`,
+        subject: refundSubject ?? `[${brand.brandName}] Đã ghi nhận thanh toán đơn ${payload.maskedOrderCode} — đang chờ hãng xác nhận giữ chỗ`,
         body: [
           `Đơn ${payload.maskedOrderCode}${route}${depart} đã được ghi nhận thanh toán qua kênh của hãng/agency, nhưng hãng chưa xác nhận giữ chỗ/mã đặt chỗ cho đơn này.`,
           ...(agencyRefundLine
@@ -516,7 +525,7 @@ export function renderNotification(
       };
     case "ORDER_REJECTED":
       return {
-        subject: `[${brand.brandName}] Chưa giữ được chỗ đơn ${payload.maskedOrderCode}`,
+        subject: refundSubject ?? `[${brand.brandName}] Chưa giữ được chỗ đơn ${payload.maskedOrderCode}`,
         body: [
           `Rất tiếc, hãng chưa giữ được chỗ cho đơn ${payload.maskedOrderCode}${route}${depart}.`,
           anyPaid
@@ -531,7 +540,7 @@ export function renderNotification(
       };
     case "ORDER_PARTIAL":
       return {
-        subject: `[${brand.brandName}] Đơn ${payload.maskedOrderCode} mới giữ được một chiều`,
+        subject: refundSubject ?? `[${brand.brandName}] Đơn ${payload.maskedOrderCode} mới giữ được một chiều`,
         body: [
           `Đơn ${payload.maskedOrderCode}${route}${depart} mới giữ được một chiều; chiều còn lại hãng chưa giữ được.`,
           anyPaid
@@ -546,7 +555,7 @@ export function renderNotification(
       };
     case "SCHEDULE_CHANGED":
       return {
-        subject: `[${brand.brandName}] Giờ bay của đơn ${payload.maskedOrderCode} đã thay đổi`,
+        subject: refundSubject ?? `[${brand.brandName}] Giờ bay của đơn ${payload.maskedOrderCode} đã thay đổi`,
         body: [
           `Hãng đã thay đổi giờ khởi hành của đơn ${payload.maskedOrderCode}${route}.`,
           anyPaid
@@ -561,7 +570,7 @@ export function renderNotification(
       };
     case "PRICE_MISMATCH":
       return {
-        subject: `[${brand.brandName}] Giá xác nhận của đơn ${payload.maskedOrderCode} có thay đổi`,
+        subject: refundSubject ?? `[${brand.brandName}] Giá xác nhận của đơn ${payload.maskedOrderCode} có thay đổi`,
         body: [
           `Tổng tiền hãng xác nhận cho đơn ${payload.maskedOrderCode}${route}${depart} khác với tổng tiền bạn đã đồng ý.`,
           anyPaid
@@ -576,7 +585,7 @@ export function renderNotification(
       };
     case "ORDER_EXPIRED":
       return {
-        subject: `[${brand.brandName}] Đơn ${payload.maskedOrderCode} đã hết hạn giữ chỗ`,
+        subject: refundSubject ?? `[${brand.brandName}] Đơn ${payload.maskedOrderCode} đã hết hạn giữ chỗ`,
         body: [
           `Đơn ${payload.maskedOrderCode}${route}${depart} đã hết hạn giữ chỗ và chỗ đã được nhả.`,
           anyPaid
@@ -599,7 +608,7 @@ export function renderNotification(
         ? `Chứng từ vé (che một phần): ${payload.documentsMasked.join(", ")}.`
         : "";
       return {
-        subject: `[${brand.brandName}] Vé điện tử đơn ${payload.maskedOrderCode}`,
+        subject: refundSubject ?? `[${brand.brandName}] Vé điện tử đơn ${payload.maskedOrderCode}`,
         body: [
           `Vé cho đơn ${payload.maskedOrderCode}${route}${depart} đã được xuất.`,
           ...(documents ? [documents] : []),

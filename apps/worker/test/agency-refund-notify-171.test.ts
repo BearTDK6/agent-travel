@@ -104,4 +104,45 @@ describe("renderNotification agency refund recorded (#361)", () => {
     expect(body).not.toContain("hoàn thủ công qua agency");
     expect(body).toContain("đã được ghi nhận thanh toán");
   });
+
+  // #379: subject follows the recorded refund like the body (#361).
+  it.each([
+    "ORDER_REJECTED",
+    "ORDER_PARTIAL",
+    "SCHEDULE_CHANGED",
+    "PRICE_MISMATCH",
+    "ORDER_EXPIRED",
+    "PROVIDER_PAID_HELD",
+    "PROVIDER_PAID_NOT_HELD",
+  ] as const)("%s: fully refunded subject reads recorded refund", (kind) => {
+    const { subject } = renderNotification(kind, full, brand);
+    expect(subject).toContain("Agency đã ghi nhận hoàn thủ công đủ đơn");
+    expect(subject).not.toContain("Vé điện tử");
+    expect(subject).not.toContain("Đã ghi nhận thanh toán");
+  });
+
+  it("TICKET_ISSUED fully/partial refund subject, no e-ticket claim", () => {
+    const link = {
+      link: "https://example.com/i/token",
+      expiresAt: "2026-12-23T01:00:00.000Z",
+    };
+    expect(renderNotification("TICKET_ISSUED", full, brand, link).subject)
+      .toContain("hoàn thủ công đủ");
+    const partialSubject =
+      renderNotification("TICKET_ISSUED", partial, brand, link).subject;
+    expect(partialSubject).toContain("hoàn thủ công một phần");
+    expect(partialSubject).not.toContain("Vé điện tử");
+  });
+
+  it("no refund / gateway-only: subject unchanged", () => {
+    expect(renderNotification("PROVIDER_PAID_HELD", payload, brand).subject)
+      .toContain("Đã ghi nhận thanh toán và giữ chỗ");
+    expect(renderNotification("ORDER_EXPIRED", {
+      ...payload,
+      providerPaid: false,
+      recordedPayment: true,
+      agencyRefundedTotalVnd: 970_181,
+      agencyRefundFullyRecorded: true,
+    }, brand).subject).toContain("đã hết hạn giữ chỗ");
+  });
 });
