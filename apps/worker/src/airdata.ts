@@ -343,10 +343,12 @@ export function parsePaymentInstructions(
   const candidates: unknown[] = [
     body, body.order, body.booking, ...bookingsRecs(body),
     ...bookingsRecs(body.order),
+    field(body.order, "booking"),
     ...bookingsRecs(field(body.order, "booking")),
     ...bookingsRecs(body.booking),
     data, data?.order, data?.booking, ...bookingsRecs(data),
     ...bookingsRecs(data?.order),
+    field(data?.order, "booking"),
     ...bookingsRecs(field(data?.order, "booking")),
     ...bookingsRecs(data?.booking),
   ];
@@ -367,10 +369,12 @@ function parseOrderPaymentStatus(body: unknown): string {
   const candidates: unknown[] = [
     body, body.order, body.booking, ...bookingsRecs(body),
     ...bookingsRecs(body.order),
+    field(body.order, "booking"),
     ...bookingsRecs(field(body.order, "booking")),
     ...bookingsRecs(body.booking),
     data, data?.order, data?.booking, ...bookingsRecs(data),
     ...bookingsRecs(data?.order),
+    field(data?.order, "booking"),
     ...bookingsRecs(field(data?.order, "booking")),
     ...bookingsRecs(data?.booking),
   ];
@@ -543,8 +547,23 @@ export function parseBookingResponse(body: unknown): ParsedBooking | null {
     root.booking, ...bookingEntries, root.order, root, body);
   // #171: every bookings[] entry is a candidate source (see
   // bookingsRecs); root/order/body stay the last fallbacks.
+  // A singular `booking` wrapper is a candidate too, wherever it
+  // sits: with a `data` wrapper present, root=data and a real
+  // body.booking / order.booking / data.order.booking record was
+  // never read — parse returned null (book UNKNOWN, retrieve
+  // inconclusive, QR/PNR lost) even though the QR parse could
+  // see body.booking. The specific booking records precede the
+  // generic root wrapper so a DONE inside the booking is not
+  // hidden by a PENDING_PAYMENT on the data wrapper; placeholder
+  // fields still fall through to the next candidate.
+  const bookingWrappers: unknown[] = [
+    root.booking, body.booking, dataRec?.booking,
+    field(root.order, "booking"), field(body.order, "booking"),
+    field(dataRec?.order, "booking"),
+  ];
   const sources: Rec[] = [...new Set(
-    [booking, ...bookingEntries, root, orderRec, body])];
+    [...bookingWrappers, ...bookingEntries, booking, root, orderRec, body]
+      .filter(isRec))];
   const bookingCode = firstCode(
     128, ...sources.map((s) => s.bookingCode));
   if (!bookingCode) return null;

@@ -849,6 +849,42 @@ describe("AirdataDevBookProvider (#162)", () => {
     });
   });
 
+  it("singular booking wrapper beside data/order is a candidate (#171)", () => {
+    // With a `data` wrapper present root=data and body.booking /
+    // order.booking / data.order.booking were never read: parse
+    // returned null (book UNKNOWN, retrieve inconclusive) and the
+    // QR parse missed order.booking entirely.
+    const real = {
+      ...QR_ORDER_RESPONSE,
+      bookingCode: "DRAFT-TEST1", pnr: "ABC123",
+      bookingStatus: "HELD", paymentStatus: "DONE",
+    };
+    for (const wrapped of [
+      // DONE inside the booking must not be hidden by the generic
+      // data wrapper's PENDING_PAYMENT.
+      { data: { paymentStatus: "PENDING_PAYMENT" }, booking: real },
+      { data: { paymentStatus: "PENDING_PAYMENT" },
+        order: { booking: real } },
+      { data: { order: { booking: real } } },
+      { data: { booking: { bookingCode: "N/A" } }, booking: real },
+    ]) {
+      const parsed = parseBookingResponse(wrapped);
+      expect(parsed?.bookingCode).toBe("DRAFT-TEST1");
+      expect(parsed?.pnr).toBe("ABC123");
+      expect(parsed?.paymentStatus).toBe("DONE");
+      expect(parsed?.paymentInstructions).toEqual(QR_INSTRUCTIONS);
+    }
+    expect(parsePaymentInstructions({ order: { booking: real } }))
+      .toEqual(QR_INSTRUCTIONS);
+    expect(parsePaymentInstructions(
+      { data: { order: { booking: real } } })).toEqual(QR_INSTRUCTIONS);
+    // Placeholder-only wrappers still invent nothing.
+    expect(parseBookingResponse({
+      data: { paymentStatus: "PENDING_PAYMENT" },
+      booking: { bookingCode: "N/A" },
+    })).toBeNull();
+  });
+
   it("parseBookingResponse tolerates nested booking shape", () => {
     const parsed = parseBookingResponse({ booking: DRAFT_RESPONSE });
     expect(parsed?.bookingCode).toBe("DRAFT-TEST1");
