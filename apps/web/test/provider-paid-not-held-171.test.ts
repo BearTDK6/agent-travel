@@ -92,11 +92,13 @@ describe("isProviderPaidNotHeld (#171)", () => {
       "SUCCESSFUL", "PAYMENT_SUCCESS", "Payment Successful",
       "COMPLETE", "PAID  FULL", "PAID - FULL", "PAID__FULL",
       "PAYMENT_PAID", "Payment Completed", "PAYMENT-DONE",
-      "PAID_IN_FULL", "Paid in Full", "PAYMENT_IN_FULL"]) {
+      "PAID_IN_FULL", "Paid in Full", "PAYMENT_IN_FULL",
+      "SETTLED", "Payment Settled", "FULLY-SETTLED"]) {
       expect(isProviderPaidStatus(s)).toBe(true);
     }
     for (const s of [null, undefined, "", "PENDING", "UNPAID",
-      "PAID_PARTIAL", "FAILED"]) {
+      "PAID_PARTIAL", "FAILED", "UNSETTLED",
+      "SETTLEMENT_PENDING", "PARTIALLY_SETTLED"]) {
       expect(isProviderPaidStatus(s)).toBe(false);
       expect(isProviderPaidNotHeld(
         { status: "AWAITING_PAYMENT", providerPaymentStatus: s })).toBe(false);

@@ -653,11 +653,12 @@ function firstCode(max: number, ...values: unknown[]): string | null {
  *  is a free string, so the full-payment spellings count too —
  *  PAID_FULL/FULLY_PAID/SUCCESSFUL/PAYMENT_SUCCESS(FUL) and the
  *  symmetric PAYMENT_PAID/PAYMENT_COMPLETE(D)/PAYMENT_DONE and
- *  the canonical PAID_IN_FULL/PAYMENT_IN_FULL (any
+ *  the canonical PAID_IN_FULL/PAYMENT_IN_FULL and the gateway
+ *  settlement spellings SETTLED/PAYMENT_SETTLED/FULLY_SETTLED (any
  *  separator) read as unpaid invited a second QR scan for money
  *  already taken. PAID_PARTIAL stays unpaid: part payment is not
  *  enough. Keep every mirror (notify/hold/api/web + SQL) in step. */
-const PAID_STATUS_RE = /^(PAID|PAID[_\s-]+(IN[_\s-]+)?FULL|FULLY[_\s-]+PAID|SUCCESS|SUCCESSFUL|PAYMENT[_\s-]+(SUCCESS(FUL)?|PAID|COMPLETED|COMPLETE|DONE|IN[_\s-]+FULL)|COMPLETED|COMPLETE|DONE)$/;
+const PAID_STATUS_RE = /^(PAID|PAID[_\s-]+(IN[_\s-]+)?FULL|FULLY[_\s-]+(PAID|SETTLED)|SUCCESS|SUCCESSFUL|PAYMENT[_\s-]+(SUCCESS(FUL)?|PAID|COMPLETED|COMPLETE|DONE|SETTLED|IN[_\s-]+FULL)|COMPLETED|COMPLETE|DONE|SETTLED)$/;
 const isPaidStatus = (s: string): boolean =>
   PAID_STATUS_RE.test(s.trim().toUpperCase());
 

@@ -662,7 +662,7 @@ export async function enqueueNotification(
 export function isProviderPaidStatus(
   status: string | null | undefined,
 ): boolean {
-  return /^(PAID|PAID[_\s-]+(IN[_\s-]+)?FULL|FULLY[_\s-]+PAID|SUCCESS|SUCCESSFUL|PAYMENT[_\s-]+(SUCCESS(FUL)?|PAID|COMPLETED|COMPLETE|DONE|IN[_\s-]+FULL)|COMPLETED|COMPLETE|DONE)$/.test(
+  return /^(PAID|PAID[_\s-]+(IN[_\s-]+)?FULL|FULLY[_\s-]+(PAID|SETTLED)|SUCCESS|SUCCESSFUL|PAYMENT[_\s-]+(SUCCESS(FUL)?|PAID|COMPLETED|COMPLETE|DONE|SETTLED|IN[_\s-]+FULL)|COMPLETED|COMPLETE|DONE|SETTLED)$/.test(
     (status ?? "").trim().toUpperCase(),
   );
 }
@@ -901,7 +901,7 @@ export async function enqueueDueReminders(db: Db, now: Date = new Date()): Promi
     await client.query("BEGIN");
     // SQL mirror of isProviderPaidStatus (keep the two in step).
     const providerPaidSql =
-      "regexp_replace(upper(trim(COALESCE(provider_payment_status, ''))), '[\\s_-]+', '_', 'g') IN ('PAID', 'PAID_FULL', 'PAID_IN_FULL', 'FULLY_PAID', 'PAYMENT_IN_FULL', 'SUCCESS', 'SUCCESSFUL', 'PAYMENT_SUCCESS', 'PAYMENT_SUCCESSFUL', 'PAYMENT_PAID', 'PAYMENT_COMPLETED', 'PAYMENT_COMPLETE', 'PAYMENT_DONE', 'COMPLETED', 'COMPLETE', 'DONE')";
+      "regexp_replace(upper(trim(COALESCE(provider_payment_status, ''))), '[\\s_-]+', '_', 'g') IN ('PAID', 'PAID_FULL', 'PAID_IN_FULL', 'FULLY_PAID', 'PAYMENT_IN_FULL', 'SUCCESS', 'SUCCESSFUL', 'PAYMENT_SUCCESS', 'PAYMENT_SUCCESSFUL', 'PAYMENT_PAID', 'PAYMENT_COMPLETED', 'PAYMENT_COMPLETE', 'PAYMENT_DONE', 'COMPLETED', 'COMPLETE', 'DONE', 'SETTLED', 'FULLY_SETTLED', 'PAYMENT_SETTLED')";
     const { rows } = await client.query<{ id: string }>(
       `SELECT id FROM orders
        WHERE status = 'HELD' AND schedule_changed_at IS NULL AND price_mismatch_at IS NULL AND hold_until IS NOT NULL
