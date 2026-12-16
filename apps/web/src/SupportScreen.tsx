@@ -462,8 +462,10 @@ export default function SupportScreen(p: { onExit: () => void }) {
                 <div><dt>{supportTotalLabel(detail.operations.payment, "Tổng tiền")}</dt><dd>{formatVnd(detail.totalPriceVnd)}</dd></div>
                 {typeof detail.bookedTotalPriceVnd === "number" && (
                   <div><dt>{supportTotalLabel(detail.operations.payment, "Tổng hãng xác nhận")}</dt><dd>{formatVnd(detail.bookedTotalPriceVnd)}
+                    {/* #485: delta suffix reference-only after refund. */}
                     {typeof detail.priceDeltaVnd === "number" && detail.priceDeltaVnd !== 0
-                      ? ` (chênh ${detail.priceDeltaVnd > 0 ? "+" : ""}${formatVnd(detail.priceDeltaVnd)})`
+                      ? ` (${supportTotalLabel(detail.operations.payment,
+                          `chênh ${detail.priceDeltaVnd > 0 ? "+" : ""}${formatVnd(detail.priceDeltaVnd)}`)})`
                       : ""}</dd></div>
                 )}
                 {/* #371: fully refunded — no hold/pay deadline fact. */}

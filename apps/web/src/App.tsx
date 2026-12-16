@@ -2658,8 +2658,10 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
               : HELD_NOT_PAID_NOT_TICKETED_NOTICE}</strong></p>
             {typeof order.bookedTotalPriceVnd === "number" && order.bookedTotalPriceVnd !== order.totalPriceVnd && (
               <p>{orderTotalLabel(order, "Tổng tiền hãng xác nhận")}: <strong>{formatVnd(order.bookedTotalPriceVnd)}</strong>
+                {/* #485: delta suffix reference-only after refund. */}
                 {typeof order.priceDeltaVnd === "number" && order.priceDeltaVnd !== 0 && (
-                  <> (chênh {order.priceDeltaVnd > 0 ? "+" : ""}{formatVnd(order.priceDeltaVnd)} so với lúc đặt)</>
+                  <> ({orderTotalLabel(order,
+                    `chênh ${order.priceDeltaVnd > 0 ? "+" : ""}${formatVnd(order.priceDeltaVnd)} so với lúc đặt`)})</>
                 )}
               </p>
             )}
