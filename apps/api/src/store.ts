@@ -1068,11 +1068,18 @@ export function deriveSupportOperations(
   // was collected, so the two rails can never double-count. Support
   // must see the case (ticketing watch, manual agency cancel/refund)
   // instead of a misleading "nothing collected".
+  // #339: TICKETED + PNR is the same recorded fact one step later —
+  // excluding it dropped payment.state to "none" ("chưa thu tiền",
+  // đã thu 0đ) and hid the manual agency-refund recording for an
+  // order the provider already collected and ticketed. The
+  // paid-not-ticketed queue and the gateway refund candidate stay
+  // closed for ticketed orders below.
   const providerPaidStatus =
     isProviderPaymentRecordedStatus(order.providerPaymentStatus);
   // #171: whitespace-only PNR is not a confirmed hold.
-  const providerPaid = order.status === "HELD" && Boolean(order.pnr?.trim()) &&
-    providerPaidStatus;
+  const providerPaid =
+    (order.status === "HELD" || order.status === "TICKETED") &&
+    Boolean(order.pnr?.trim()) && providerPaidStatus;
   const providerPaidAmountVnd = providerPaid && collected.length === 0
     ? (order.bookedTotalPriceVnd ?? order.totalPriceVnd)
     : 0;
@@ -3689,7 +3696,7 @@ export class PgStore implements Store {
     // lateral aggregates only run their joins for queue searches.
     // #171: provider-collected money (Airdata QR) — SQL mirror of the
     // providerPaid test in deriveSupportOperations.
-    const providerPaidSql = `(o.status = 'HELD'
+    const providerPaidSql = `(o.status IN ('HELD', 'TICKETED')
       AND btrim(COALESCE(o.pnr, '')) <> ''
       AND regexp_replace(upper(trim(COALESCE(o.provider_payment_status, ''))), '[\\s_-]+', '_', 'g')
         IN ('PAID', 'PAID_FULL', 'PAID_IN_FULL', 'FULLY_PAID', 'PAYMENT_IN_FULL', 'SUCCESS', 'SUCCESSFUL', 'PAYMENT_SUCCESS', 'PAYMENT_SUCCESSFUL', 'PAYMENT_PAID', 'PAYMENT_COMPLETED', 'PAYMENT_COMPLETE', 'PAYMENT_DONE', 'COMPLETED', 'COMPLETE', 'DONE', 'SETTLED', 'FULLY_SETTLED', 'PAYMENT_SETTLED'))`;

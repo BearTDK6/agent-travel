@@ -112,6 +112,48 @@ describe("#171 provider-paid-not-held support operations", () => {
     expect(ops.discrepancyReasons).not.toContain("PROVIDER_PAID_NOT_HELD");
   });
 
+  // #339: the provider collected the QR money and ticketed — support
+  // must still read "đã thu" with the agency-held amount, never
+  // payment.state "none" / đã thu 0đ. Ticketed stays out of the
+  // paid-not-ticketed queue and never offers a gateway refund.
+  it("TICKETED + PNR paid reads paid with the agency-held amount", () => {
+    const ops = deriveSupportOperations(
+      order({
+        status: "TICKETED", pnr: "FAKEPNR", payBy: null,
+        bookedTotalPriceVnd: 1_850_000,
+      }),
+      NO_FACTS, NOW,
+    );
+    expect(ops.paymentState).toBe("paid");
+    expect(ops.providerPaidAmountVnd).toBe(1_850_000);
+    expect(ops.paidAmountVnd).toBe(1_850_000);
+    expect(ops.queues).toEqual([]);
+    expect(ops.discrepancyReasons).toEqual([]);
+    expect(ops.refundTransactionId).toBeNull();
+  });
+
+  it("TICKETED provider-paid with gateway money never double-counts", () => {
+    const ops = deriveSupportOperations(
+      order({
+        status: "TICKETED", pnr: "FAKEPNR", payBy: null,
+        bookedTotalPriceVnd: 1_850_000,
+      }),
+      {
+        transactions: [{
+          paymentTransactionId: "tx-fake-1", status: "PAID",
+          amountVnd: 1_900_000, currency: "VND", refundedTotalVnd: 0,
+          expiresAt: NOW, resultAt: NOW, createdAt: NOW,
+        }],
+        ticketing: null,
+      } as SupportOperationsFacts,
+      NOW,
+    );
+    expect(ops.paymentState).toBe("paid");
+    expect(ops.providerPaidAmountVnd).toBe(0);
+    expect(ops.paidAmountVnd).toBe(1_900_000);
+    expect(ops.queues).toEqual([]);
+  });
+
   it("combines with AWAITING_PAYMENT_EXPIRED when the deadline also passed", () => {
     const ops = deriveSupportOperations(
       order({ payBy: "2026-12-16T04:00:00.000Z" }), NO_FACTS, NOW,
