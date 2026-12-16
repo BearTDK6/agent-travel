@@ -762,6 +762,19 @@ export const PROVIDER_PAID_NOT_TICKETED_NOTICE =
  *  refund, and must never promise a refund amount or timeline: both
  *  depend on the fare conditions and the agency's handling. The
  *  support channel itself comes from SystemConfig at render time. */
+/** #341: who sees the manual-agency cancel/refund notice below.
+ *  HELD+PNR provider-paid as before, plus TICKETED provider-paid:
+ *  the ticketed banner/lookup gated only on isProviderPaid (HELD),
+ *  so a traveller with a ticket paid by provider QR never saw that
+ *  cancel/refund is manual through the agency (mirrors #339). */
+export function providerPaidCancelRefundVisible(order: {
+  status: string; pnr?: string | null;
+  providerPaymentStatus?: string | null;
+}): boolean {
+  return isProviderPaid(order) ||
+    (order.status === "TICKETED" &&
+      isProviderPaidStatus(order.providerPaymentStatus));
+}
 export const PROVIDER_PAID_CANCEL_REFUND_NOTICE =
   "Nếu cần hủy hoặc hoàn tiền: khoản đã trả đang do hãng/agency giữ, " +
   "việc hủy/hoàn được xử lý thủ công qua agency theo điều kiện gói cước " +

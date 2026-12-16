@@ -79,6 +79,7 @@ import {
   PROVIDER_PAID_NOT_TICKETED_NOTICE, RECORDED_PAYMENT_NOT_TICKETED_NOTICE,
   RECORDED_PAYMENT_SUPPORT_NOTICE,
   isProviderPaid, isProviderPaidNotHeld, isRecordedPayment, lookupProviderPaid,
+  providerPaidCancelRefundVisible,
   recordedPaymentStage,
   partialBannerCheckSuffix, paymentBlockedException, serviceFeeNote,
   AWAITING_PAYMENT_QR_IMAGE_ERROR_NOTICE, AWAITING_PAYMENT_QR_NOTICE,
@@ -2627,7 +2628,7 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
               : heldPaid
               ? "Vé đang được xử lý xuất — trạng thái sẽ tự cập nhật tại đây."
               : order.nextStep ?? "Vui lòng thanh toán trước hạn giữ để xuất vé (bản demo không thu tiền thật)."}</p>
-            {isProviderPaid(order) && (
+            {providerPaidCancelRefundVisible(order) && (
               <p>{PROVIDER_PAID_CANCEL_REFUND_NOTICE}{" "}
                 {p.config.supportChannelLabel}
                 {p.config.supportPhone ? ` · ${p.config.supportPhone}` : ""}
@@ -2643,6 +2644,12 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
             )}
             <p>Chứng từ từng chặng/khách ở mục xác nhận bên dưới; bản hành trình
               được gửi qua kênh liên hệ đã đăng ký (không có liên kết công khai).</p>
+            {providerPaidCancelRefundVisible(order) && (
+              <p>{PROVIDER_PAID_CANCEL_REFUND_NOTICE}{" "}
+                {p.config.supportChannelLabel}
+                {p.config.supportPhone ? ` · ${p.config.supportPhone}` : ""}
+                {p.config.supportEmail ? ` · ${p.config.supportEmail}` : ""}.</p>
+            )}
           </div>
         )}
         {tracking.category === "partial" && (
@@ -3117,7 +3124,7 @@ function LookupScreen(p: { config: SystemConfig; onNewBooking: () => void }) {
               ? RECORDED_PAYMENT_NOT_TICKETED_NOTICE
               : HELD_NOT_PAID_NOT_TICKETED_NOTICE}</strong></p>
           )}
-          {order.status === "HELD" && isProviderPaid(order) && (
+          {providerPaidCancelRefundVisible(order) && (
             <p>{PROVIDER_PAID_CANCEL_REFUND_NOTICE}{" "}
               {p.config.supportChannelLabel}
               {p.config.supportPhone ? ` · ${p.config.supportPhone}` : ""}

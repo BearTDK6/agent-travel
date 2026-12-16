@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   PROVIDER_PAID_CANCEL_REFUND_NOTICE, isProviderPaid,
+  providerPaidCancelRefundVisible,
 } from "../src/logic.js";
 
 /** #171: a traveller who already paid via the provider QR must see
@@ -25,6 +26,27 @@ describe("#171 provider-paid cancel/refund notice", () => {
       .toContain("do hãng/agency xác nhận");
   });
 
+  it("#341: TICKETED provider-paid also gets the notice", () => {
+    const ticketed = {
+      status: "TICKETED", pnr: "ABC123", providerPaymentStatus: "DONE",
+    };
+    expect(providerPaidCancelRefundVisible(ticketed)).toBe(true);
+    expect(providerPaidCancelRefundVisible(
+      { ...ticketed, providerPaymentStatus: "PENDING_PAYMENT" }))
+      .toBe(false);
+    expect(providerPaidCancelRefundVisible(
+      { ...ticketed, providerPaymentStatus: null })).toBe(false);
+    expect(providerPaidCancelRefundVisible(
+      { status: "HELD", pnr: "ABC123", providerPaymentStatus: "PAID" }))
+      .toBe(true);
+    expect(providerPaidCancelRefundVisible(
+      { status: "HELD", pnr: null, providerPaymentStatus: "PAID" }))
+      .toBe(false);
+    expect(providerPaidCancelRefundVisible(
+      { status: "EXPIRED", pnr: null, providerPaymentStatus: "PAID" }))
+      .toBe(false);
+  });
+
   it("only provider-paid HELD orders get the notice", () => {
     const paid = {
       status: "HELD", pnr: "ABC123", providerPaymentStatus: "PAID",
@@ -43,9 +65,9 @@ describe("#171 provider-paid cancel/refund notice", () => {
     // Import + held banner + read-only lookup screen.
     expect(app.split("PROVIDER_PAID_CANCEL_REFUND_NOTICE").length - 1)
       .toBeGreaterThanOrEqual(3);
-    expect(app).toContain("isProviderPaid(order) && (\n              <p>{PROVIDER_PAID_CANCEL_REFUND_NOTICE}");
-    expect(app).toContain(
-      'order.status === "HELD" && isProviderPaid(order) && (');
+    // Held banner + ticketed banner + lookup all gate on the helper.
+    expect(app.split("providerPaidCancelRefundVisible(order) && (")
+      .length - 1).toBe(3);
     // Support channel comes from SystemConfig, never hard-coded.
     expect(app).toContain("p.config.supportChannelLabel");
     expect(app).toContain("p.config.supportPhone");
