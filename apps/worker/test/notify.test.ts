@@ -113,11 +113,20 @@ describe("reminder guard (TC-30: no reminder after expiry or once ticketed)", ()
     expect(skipReason("HOLD_EXPIRY_REMINDER", "REJECTED", future, now)).not.toBeNull();
   });
 
-  it("PRICE_MISMATCH (OTA-044) only while HELD + flagged; held/reminder suppressed", () => {
+  it("PRICE_MISMATCH (OTA-044) only while HELD/AWAITING_PAYMENT + flagged; held/reminder suppressed", () => {
     const flagged = new Date("2026-12-12T09:55:00Z");
     expect(skipReason("PRICE_MISMATCH", "HELD", future, now, null, flagged)).toBeNull();
     expect(skipReason("PRICE_MISMATCH", "HELD", future, now)).toMatch(/no price mismatch/);
     expect(skipReason("PRICE_MISMATCH", "EXPIRED", past, now, null, flagged)).toMatch(/EXPIRED/);
+    // #171: flagged on the AWAITING_PAYMENT draft (book/retrieve) —
+    // the queued notice must go out there, not be skipped and burn
+    // the dedupe key before the order ever reaches HELD.
+    expect(skipReason("PRICE_MISMATCH", "AWAITING_PAYMENT", future, now, null, flagged))
+      .toBeNull();
+    expect(skipReason("PRICE_MISMATCH", "AWAITING_PAYMENT", future, now))
+      .toMatch(/no price mismatch/);
+    expect(skipReason("PRICE_MISMATCH", "REJECTED", past, now, null, flagged))
+      .toMatch(/REJECTED/);
     expect(skipReason("ORDER_HELD", "HELD", future, now, null, flagged)).toMatch(/price mismatch/);
     expect(skipReason("HOLD_EXPIRY_REMINDER", "HELD", future, now, null, flagged))
       .toMatch(/price mismatch/);

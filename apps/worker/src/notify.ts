@@ -1170,7 +1170,18 @@ export function skipReason(
       if (orderStatus !== "HELD") return `order is ${orderStatus}, not HELD`;
       return scheduleChangedAt ? null : "no schedule change recorded";
     case "PRICE_MISMATCH":
-      if (orderStatus !== "HELD") return `order is ${orderStatus}, not HELD`;
+      // #171: the mismatch is also flagged (and this notice queued)
+      // while the Airdata draft is still AWAITING_PAYMENT — book and
+      // retrieve both call applyPriceMismatch there. Requiring HELD
+      // skipped that row and burned the dedupe key, and the later
+      // HELD transition never re-queues (flag already set), so the
+      // customer got no mismatch notice at all. The template claims
+      // no hold and carries provider-paid / unpaid variants, so it
+      // is truthful in both states; terminal states keep their own
+      // notices (ORDER_EXPIRED / ORDER_REJECTED).
+      if (orderStatus !== "HELD" && orderStatus !== "AWAITING_PAYMENT") {
+        return `order is ${orderStatus}, not HELD or AWAITING_PAYMENT`;
+      }
       return priceMismatchAt ? null : "no price mismatch recorded";
     case "HOLD_EXPIRY_REMINDER":
       if (isProviderPaidStatus(providerPaymentStatus)) {
