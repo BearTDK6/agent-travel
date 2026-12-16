@@ -752,6 +752,71 @@ describe("AirdataDevBookProvider (#162)", () => {
     });
   });
 
+  it("later bookings[] entries are never hidden by a placeholder first entry (#171)", async () => {
+    // Entry đầu "có nội dung" nhưng toàn placeholder/rác: mã/PNR/
+    // hạn thật ở entry sau vẫn phải thắng, không book UNKNOWN.
+    const parsed = parseBookingResponse({
+      bookings: [
+        { bookingCode: "N/A", pnr: "UNKNOWN", bookingStatus: "N/A",
+          paymentStatus: "N/A", timeHold: "not-a-date", orderId: "N/A" },
+        { bookingCode: "DRAFT-TEST1", pnr: "ABC123",
+          bookingStatus: "HELD", isPaidFull: true,
+          timeHold: "2026-12-22T10:00:00.000Z", orderId: 424242 },
+      ],
+    });
+    expect(parsed?.bookingCode).toBe("DRAFT-TEST1");
+    expect(parsed?.pnr).toBe("ABC123");
+    expect(parsed?.status).toBe("HELD");
+    expect(parsed?.paymentStatus).toBe("DONE");
+    expect(parsed?.holdUntil).toBe("2026-12-22T10:00:00.000Z");
+    expect(parsed?.orderId).toBe("424242");
+    // Toàn placeholder ở mọi entry: không bịa mã.
+    expect(parseBookingResponse({
+      bookings: [{ bookingCode: "N/A" }, { bookingCode: "UNKNOWN" }],
+    })).toBeNull();
+    // QR hỏng ở entry đầu không che QR thật ở entry sau; ngược lại
+    // PAID/CANCELED ở entry sau của Order lookup chặn QR invite.
+    expect(parseBookingResponse({
+      bookings: [
+        { bookingCode: "DRAFT-TEST1", qrCodeUrl: "http://insecure.example/qr",
+          paymentAmount: 1940362 },
+        { ...QR_ORDER_RESPONSE, bookingCode: "DRAFT-TEST1" },
+      ],
+    })?.paymentInstructions).toEqual(QR_INSTRUCTIONS);
+    const retrieveWith = async (order: unknown) => {
+      const provider = new AirdataDevBookProvider(CONFIG,
+        (async (url: string) => ({
+          ok: true, status: 200,
+          json: async () => (url.includes("/order/")
+            ? order : { ...DRAFT_RESPONSE, orderId: 424242 }),
+        })) as unknown as typeof fetch);
+      return provider.retrieve("DRAFT-TEST1", {
+        orderTotalVnd: INPUT.orderTotalVnd,
+        serviceFeeVnd: INPUT.serviceFeeVnd,
+      });
+    };
+    expect(await retrieveWith({
+      ...QR_ORDER_RESPONSE, paymentStatus: undefined,
+      bookings: [
+        { bookingCode: "DRAFT-TEST1", paymentStatus: "N/A" },
+        { bookingCode: "DRAFT-TEST1", paymentStatus: "CANCELED" },
+      ],
+    })).toMatchObject({
+      found: true, kind: "rejected", paymentStatus: "CANCELED",
+      paymentInstructions: null, reason: "AIRDATA_BOOKING_CANCELLED",
+    });
+    expect(await retrieveWith({
+      ...QR_ORDER_RESPONSE, paymentStatus: undefined,
+      bookings: [
+        { bookingCode: "DRAFT-TEST1", isPaidFull: "garbage" },
+        { bookingCode: "DRAFT-TEST1", isPaidFull: true },
+      ],
+    })).toMatchObject({
+      found: true, kind: "awaiting-payment", paymentStatus: "DONE",
+      paymentInstructions: null,
+    });
+  });
+
   it("parseBookingResponse tolerates nested booking shape", () => {
     const parsed = parseBookingResponse({ booking: DRAFT_RESPONSE });
     expect(parsed?.bookingCode).toBe("DRAFT-TEST1");

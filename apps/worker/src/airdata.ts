@@ -341,10 +341,10 @@ export function parsePaymentInstructions(
   if (!isRec(body)) return null;
   const data = isRec(body.data) ? body.data : null;
   const candidates: unknown[] = [
-    body, body.order, body.booking, bookingsRec(body),
-    bookingsRec(body.order),
-    data, data?.order, data?.booking, bookingsRec(data),
-    bookingsRec(data?.order),
+    body, body.order, body.booking, ...bookingsRecs(body),
+    ...bookingsRecs(body.order),
+    data, data?.order, data?.booking, ...bookingsRecs(data),
+    ...bookingsRecs(data?.order),
   ];
   for (const candidate of candidates) {
     if (!isRec(candidate)) continue;
@@ -361,10 +361,10 @@ function parseOrderPaymentStatus(body: unknown): string {
   if (!isRec(body)) return "";
   const data = isRec(body.data) ? body.data : null;
   const candidates: unknown[] = [
-    body, body.order, body.booking, bookingsRec(body),
-    bookingsRec(body.order),
-    data, data?.order, data?.booking, bookingsRec(data),
-    bookingsRec(data?.order),
+    body, body.order, body.booking, ...bookingsRecs(body),
+    ...bookingsRecs(body.order),
+    data, data?.order, data?.booking, ...bookingsRecs(data),
+    ...bookingsRecs(data?.order),
   ];
   for (const candidate of candidates) {
     if (!isRec(candidate)) continue;
@@ -388,8 +388,8 @@ function firstRec(...values: unknown[]): Rec {
   return {};
 }
 
-/** #171: first contentful record in a `bookings[]` array, or
- *  undefined. The spec's Order object carries `bookings[]`
+/** #171: every contentful record in a `bookings[]` array. The
+ *  spec's Order object carries `bookings[]`
  *  (docs/airdata-adapter.md §3) and the book response IS that
  *  Order, but the parse only read data/booking/order/root
  *  wrappers: a bookingCode/PNR/bookingStatus/isPaidFull sitting
@@ -397,10 +397,15 @@ function firstRec(...values: unknown[]): Rec {
  *  re-sent, support-only) despite a visible QR, or the paid/held
  *  evidence vanished and a second QR payment was invited. A
  *  contentless entry (null/{}) is no data and must not block a
- *  later entry or the root/body fallback. */
-function bookingsRec(v: unknown): Rec | undefined {
-  if (!isRec(v) || !Array.isArray(v.bookings)) return undefined;
-  return v.bookings.find(
+ *  later entry or the root/body fallback. Nor may a contentful
+ *  but placeholder/garbage first entry ({bookingCode:"N/A",
+ *  pnr:"UNKNOWN", paymentStatus:"N/A"}) hide the real code/PNR/
+ *  paid/cancelled/QR evidence in a later entry — every entry is
+ *  a candidate, in order, and the per-field placeholder/garbage
+ *  filters fall through to the next one. */
+function bookingsRecs(v: unknown): Rec[] {
+  if (!isRec(v) || !Array.isArray(v.bookings)) return [];
+  return v.bookings.filter(
     (b): b is Rec => isRec(b) && Object.keys(b).length > 0);
 }
 
@@ -507,13 +512,19 @@ export function parseBookingResponse(body: unknown): ParsedBooking | null {
   // record itself stays a fallback for its paymentStatus/QR-side
   // fields when the booking record is bookings[0].
   const orderRec = firstRec(root.order, body.order, dataRec?.order, root);
+  const bookingEntries: Rec[] = [
+    ...bookingsRecs(root), ...bookingsRecs(root.order),
+    ...bookingsRecs(body), ...bookingsRecs(body.order),
+    ...bookingsRecs(dataRec), ...bookingsRecs(dataRec?.order),
+  ];
   const booking = firstContentRec(
-    root.booking, bookingsRec(root), bookingsRec(root.order),
-    bookingsRec(body), bookingsRec(body.order), bookingsRec(dataRec),
-    bookingsRec(dataRec?.order), root.order, root, body);
+    root.booking, ...bookingEntries, root.order, root, body);
+  // #171: every bookings[] entry is a candidate source (see
+  // bookingsRecs); root/order/body stay the last fallbacks.
+  const sources: Rec[] = [...new Set(
+    [booking, ...bookingEntries, root, orderRec, body])];
   const bookingCode = firstCode(
-    128, booking.bookingCode, root.bookingCode, orderRec.bookingCode,
-    body.bookingCode);
+    128, ...sources.map((s) => s.bookingCode));
   if (!bookingCode) return null;
   // #171 QA #280/#281: a whitespace-only PNR candidate is no PNR —
   // trim every candidate from BOTH booking and root and fall through
@@ -530,16 +541,9 @@ export function parseBookingResponse(body: unknown): ParsedBooking | null {
   // as one candidate and codeOrNull still filters garbage.
   const supplierPnrs = (v: unknown): unknown[] =>
     Array.isArray(v) ? v : [v];
-  const pnrCandidates: unknown[] = [
-    booking.pnr, booking.recordLocatorBookingCode,
-    ...supplierPnrs(booking.supplierPNRs),
-    root.pnr, root.recordLocatorBookingCode,
-    ...supplierPnrs(root.supplierPNRs),
-    orderRec.pnr, orderRec.recordLocatorBookingCode,
-    ...supplierPnrs(orderRec.supplierPNRs),
-    body.pnr, body.recordLocatorBookingCode,
-    ...supplierPnrs(body.supplierPNRs),
-  ];
+  const pnrCandidates: unknown[] = sources.flatMap((s) => [
+    s.pnr, s.recordLocatorBookingCode, ...supplierPnrs(s.supplierPNRs),
+  ]);
   const pnr = firstCode(64, ...pnrCandidates);
   // #171: a garbage timeHold ("N/A", "not-a-date") is non-blank, so
   // firstNonBlank let it win and dropped the real deadline in
@@ -552,7 +556,7 @@ export function parseBookingResponse(body: unknown): ParsedBooking | null {
   // a real calendar date (checked in UTC, independent of any offset
   // suffix) before the candidate counts.
   let holdUntil: string | null = null;
-  for (const raw of [booking.timeHold, root.timeHold, orderRec.timeHold, body.timeHold]) {
+  for (const raw of sources.map((s) => s.timeHold)) {
     const candidate = str(raw).trim();
     const datePart = /^(\d{4})-(\d{2})-(\d{2})/.exec(candidate);
     if (!datePart) continue;
@@ -569,9 +573,8 @@ export function parseBookingResponse(body: unknown): ParsedBooking | null {
   }
   // #171 QA #281: an empty nested record/array is no data — it must
   // not block the real root fallback (same class as blank strings).
-  const bookingPricing = isRec(booking.pricingInfo) ? booking.pricingInfo : {};
-  const rootPricing = isRec(root.pricingInfo) ? root.pricingInfo : {};
-  const bodyPricing = isRec(body.pricingInfo) ? body.pricingInfo : {};
+  const pricingRecs = sources.map(
+    (s) => (isRec(s.pricingInfo) ? s.pricingInfo : {}));
   // #171: amounts may arrive as numeric strings (as the QR amount
   // can); a string/negative/sub-đồng paymentAmount must not hide
   // the fare total — bookedTotal/priceDelta drive price-mismatch
@@ -580,17 +583,11 @@ export function parseBookingResponse(body: unknown): ParsedBooking | null {
   // itinerary fields sitting at body level behind a data/booking
   // wrapper were dropped, losing price-mismatch and schedule-change
   // detection after payment.
-  const orderPricing = isRec(orderRec.pricingInfo) ? orderRec.pricingInfo : {};
   const fareTotal =
-    amount(booking.paymentAmount) || amount(root.paymentAmount) ||
-    amount(orderRec.paymentAmount) || amount(body.paymentAmount) ||
-    amount(booking.totalAmountToBePaid) || amount(root.totalAmountToBePaid) ||
-    amount(orderRec.totalAmountToBePaid) ||
-    amount(body.totalAmountToBePaid) ||
-    amount(bookingPricing.total) || amount(rootPricing.total) ||
-    amount(orderPricing.total) || amount(bodyPricing.total) ||
-    amount(booking.priceHold) || amount(root.priceHold) ||
-    amount(orderRec.priceHold) || amount(body.priceHold) || 0;
+    sources.reduce((acc, s) => acc || amount(s.paymentAmount), 0) ||
+    sources.reduce((acc, s) => acc || amount(s.totalAmountToBePaid), 0) ||
+    pricingRecs.reduce((acc, s) => acc || amount(s.total), 0) ||
+    sources.reduce((acc, s) => acc || amount(s.priceHold), 0);
   // #171: a non-empty but contentless array is still no data —
   // paxLists [null] counted as one passenger and hid the real root
   // list, itineraries [{segments: []}] yielded no flight numbers
@@ -599,13 +596,13 @@ export function parseBookingResponse(body: unknown): ParsedBooking | null {
   // passengers; take flight numbers from the first source that
   // actually yields some.
   let passengerCount: number | null = null;
-  for (const raw of [booking.paxLists, root.paxLists, orderRec.paxLists, body.paxLists]) {
+  for (const raw of sources.map((s) => s.paxLists)) {
     if (!Array.isArray(raw)) continue;
     const count = raw.filter(isRec).length;
     if (count) { passengerCount = count; break; }
   }
   let flightNumbers: string[] = [];
-  for (const raw of [booking.itineraries, root.itineraries, orderRec.itineraries, body.itineraries]) {
+  for (const raw of sources.map((s) => s.itineraries)) {
     if (!Array.isArray(raw)) continue;
     const found: string[] = [];
     for (const it of raw.filter(isRec)) {
@@ -633,7 +630,7 @@ export function parseBookingResponse(body: unknown): ParsedBooking | null {
   // string counts only as plain digits, canonicalized without
   // leading zeros; signed/decimal/exponent forms are no id.
   let orderId: string | null = null;
-  for (const raw of [booking.orderId, root.orderId, orderRec.orderId, body.orderId]) {
+  for (const raw of sources.map((s) => s.orderId)) {
     if (typeof raw === "number") {
       orderId = Number.isSafeInteger(raw) && raw > 0 ? String(raw) : null;
     } else {
@@ -656,15 +653,11 @@ export function parseBookingResponse(body: unknown): ParsedBooking | null {
     // (BookingInfo/Booking, docs/airdata-adapter.md §3.3), not
     // status — a CANCELLED sitting only there was invisible, so a
     // dead draft could still invite a QR payment / report held.
-    status: firstNonBlank(
-      booking.status, booking.bookingStatus, booking.statusCode,
-      root.status, root.bookingStatus, root.statusCode,
-      orderRec.status, orderRec.bookingStatus, orderRec.statusCode,
-      body.status, body.bookingStatus, body.statusCode),
+    status: firstNonBlank(...sources.flatMap(
+      (s) => [s.status, s.bookingStatus, s.statusCode])),
     paymentStatus: (() => {
       const declared = firstNonBlank(
-        booking.paymentStatus, root.paymentStatus,
-        orderRec.paymentStatus, body.paymentStatus);
+        ...sources.map((s) => s.paymentStatus));
       if (declared) return declared;
       // #171: paymentStatus is an Order field; a booking retrieve
       // carries BookingInfo.isPaidFull instead (spec §3.3), which
@@ -675,8 +668,7 @@ export function parseBookingResponse(body: unknown): ParsedBooking | null {
       // NO declared status synthesizes DONE, so a declared
       // CANCELED/PENDING_PAYMENT is never overwritten and a false
       // (possibly partial) invents nothing.
-      for (const raw of [booking.isPaidFull, root.isPaidFull,
-        orderRec.isPaidFull, body.isPaidFull]) {
+      for (const raw of sources.map((s) => s.isPaidFull)) {
         const paidFull = boolOrUndefined(raw);
         if (paidFull !== undefined) return paidFull ? "DONE" : "";
       }
