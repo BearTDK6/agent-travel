@@ -2161,7 +2161,9 @@ describe("processOnce with Airdata provider (#162)", () => {
     const awaiting = db.queries.find((q) => q.sql.includes("SET status = 'AWAITING_PAYMENT'"));
     expect(awaiting?.params).toContain("DRAFT-TEST1");
     expect(awaiting?.sql).toContain("hold_until = NULL");
-    expect(awaiting?.sql).toContain("pay_by = NULL");
+    // #171: draft without timeHold invents no pay-by deadline.
+    expect(awaiting?.sql).toContain("pay_by = $6::timestamptz");
+    expect(awaiting?.params[5]).toBeNull();
     const legs = db.queries.filter((q) => q.sql.includes("INSERT INTO order_pnrs"));
     expect(legs).toHaveLength(2);
     expect(legs.every((q) => q.params[2] === "AWAITING_PAYMENT")).toBe(true);
@@ -2179,6 +2181,43 @@ describe("processOnce with Airdata provider (#162)", () => {
     expect(stored?.sql).toContain("::jsonb");
     expect(stored?.params[0]).toBe("order-1");
     expect(JSON.parse(stored?.params[1])).toEqual(QR_INSTRUCTIONS);
+  });
+
+  it("dispatch stores a draft timeHold as pay_by, still not held (#171)", async () => {
+    const db = new FakeDb();
+    const outcome = await processOnce(db, new Date(), provider({
+      ...QR_ORDER_RESPONSE, timeHold: "2027-01-01T00:00:00.000Z",
+    }));
+    expect(outcome).toMatchObject({ action: "awaiting-payment", orderId: "order-1" });
+    const awaiting = db.queries.find((q) => q.sql.includes("SET status = 'AWAITING_PAYMENT'"));
+    expect(awaiting?.sql).toContain("pay_by = $6::timestamptz");
+    expect(awaiting?.params[5]).toEqual(new Date("2027-01-01T00:00:00.000Z"));
+    expect(awaiting?.sql).toContain("hold_until = NULL");
+    expect(awaiting?.sql).toContain("payment_lock_expires_at = NULL");
+  });
+
+  it("retrieve refreshes pay_by from timeHold, preserves it when omitted (#171)", async () => {
+    const withHold = new FakeDb();
+    withHold.orderStatus = "AWAITING_PAYMENT";
+    withHold.retrievePending = true;
+    await processOnce(withHold, new Date(), provider({
+      ...DRAFT_RESPONSE, timeHold: "2027-02-01T00:00:00.000Z",
+    }));
+    const refreshed = withHold.queries.find((q) =>
+      q.sql.includes("SET status = 'AWAITING_PAYMENT'") &&
+      q.sql.includes("retrieve_version"));
+    expect(refreshed?.sql).toContain("pay_by = COALESCE($7::timestamptz, pay_by)");
+    expect(refreshed?.params[6]).toEqual(new Date("2027-02-01T00:00:00.000Z"));
+
+    const withoutHold = new FakeDb();
+    withoutHold.orderStatus = "AWAITING_PAYMENT";
+    withoutHold.retrievePending = true;
+    await processOnce(withoutHold, new Date(), provider());
+    const preserved = withoutHold.queries.find((q) =>
+      q.sql.includes("SET status = 'AWAITING_PAYMENT'") &&
+      q.sql.includes("retrieve_version"));
+    expect(preserved?.sql).toContain("pay_by = COALESCE($7::timestamptz, pay_by)");
+    expect(preserved?.params[6]).toBeNull(); // COALESCE keeps book-time pay_by
   });
 
   it("retrieve applies the draft comparison (versioned)", async () => {

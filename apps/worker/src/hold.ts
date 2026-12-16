@@ -81,6 +81,19 @@ export function providerHoldDeadline(
   const parsed = new Date(holdUntil);
   return Number.isNaN(parsed.getTime()) ? null : parsed;
 }
+
+/** #171: pay-by deadline for an unpaid provider draft. Only an
+ *  explicit, parseable provider `timeHold` counts — unlike a held
+ *  order there is no fake fixed window to fall back to, so
+ *  null/undefined/invalid all stay null (never invent a deadline
+ *  the QR panel/notify would enforce against the customer). */
+export function awaitingPaymentDeadline(
+  holdUntil: string | null | undefined,
+): Date | null {
+  if (!holdUntil) return null;
+  const parsed = new Date(holdUntil);
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
 export const RECONCILE_AFTER_MS = 5_000; // UNKNOWN -> reconcile after ~5s
 export const STALE_DISPATCHING_MS = 30_000; // DISPATCHING older than this is stale
 /** OTA-032: inconclusive reconcile lookups allowed before support. */
@@ -1338,9 +1351,12 @@ async function recordProviderPaymentInstructions(
   );
 }
 
-/** #162: Airdata draft order awaiting payment. No PNR, no hold code,
- *  no deadlines, payment lock released — the order is explicitly NOT
- *  held and NOT payable through our flow. Caller commits. */
+/** #162/#171: Airdata draft order awaiting payment. No PNR, no hold
+ *  code, payment lock released — the order is explicitly NOT held
+ *  and NOT payable through our flow. A provider `timeHold` on the
+ *  draft lands in pay_by ($6, explicit only, replace not COALESCE
+ *  so the invented dispatch lock never survives as a fake provider
+ *  deadline); hold_until stays NULL. Caller commits. */
 const MARK_ORDER_AWAITING_PAYMENT_SQL = `
   UPDATE orders
   SET status = 'AWAITING_PAYMENT',
@@ -1349,7 +1365,7 @@ const MARK_ORDER_AWAITING_PAYMENT_SQL = `
       price_delta_vnd = COALESCE(price_delta_vnd, $4),
       hold_code = NULL,
       hold_until = NULL,
-      pay_by = NULL,
+      pay_by = $6::timestamptz,
       payment_lock_expires_at = NULL,
       updated_at = $1::timestamptz
   WHERE id = $5 AND status NOT IN ('HELD', 'TICKETED')`;
@@ -1362,6 +1378,8 @@ async function applyAwaitingPayment(
     providerBookingCode: string | null;
     providerPaymentStatus?: string | null;
     providerPaymentInstructions?: ProviderPaymentInstructions | null;
+    /** #171: provider timeHold on the unpaid draft, if reported. */
+    holdUntil?: string | null;
     bookedTotalVnd: number | null; priceDeltaVnd: number | null;
     pricing: OrderPricing;
   },
@@ -1369,6 +1387,7 @@ async function applyAwaitingPayment(
   await client.query(MARK_ORDER_AWAITING_PAYMENT_SQL, [
     input.now, input.providerBookingCode, input.bookedTotalVnd,
     input.priceDeltaVnd, input.orderId,
+    awaitingPaymentDeadline(input.holdUntil),
   ]);
   await recordProviderPaymentStatus(
     client, input.orderId, input.providerPaymentStatus);
@@ -1762,8 +1781,10 @@ const APPLY_RETRIEVED_PARTIAL_SQL = `
       updated_at = $5::timestamptz
   WHERE id = $1 AND status NOT IN ('HELD', 'TICKETED', 'EXPIRED') AND retrieve_version < $6`;
 
-/** #162: retrieve confirms the Airdata draft still awaits payment —
- *  same version guard; no PNR/deadlines are invented. */
+/** #162/#171: retrieve confirms the Airdata draft still awaits
+ *  payment — same version guard; no PNR/deadline is invented. A
+ *  reported timeHold ($7) refreshes pay_by; a retrieve that omits
+ *  it must not erase the book-time deadline (COALESCE). */
 const APPLY_RETRIEVED_AWAITING_SQL = `
   UPDATE orders
   SET status = 'AWAITING_PAYMENT',
@@ -1772,7 +1793,7 @@ const APPLY_RETRIEVED_AWAITING_SQL = `
       price_delta_vnd = COALESCE(price_delta_vnd, $4),
       hold_code = NULL,
       hold_until = NULL,
-      pay_by = NULL,
+      pay_by = COALESCE($7::timestamptz, pay_by),
       payment_lock_expires_at = NULL,
       retrieve_version = $5,
       last_retrieved_at = $6::timestamptz,
@@ -2154,8 +2175,8 @@ async function processRetrieve(client: DbClient, now: Date, provider: HoldProvid
   }
   if (providerState.status === "AWAITING_PAYMENT") {
     // #162: Airdata draft confirmed by retrieve — comparison facts
-    // (booked total, legs, lastRetrievedAt) refresh; still no PNR,
-    // no hold deadline, not payable.
+    // (booked total, legs, lastRetrievedAt) refresh; still no PNR
+    // and not held — a reported timeHold only refreshes pay_by.
     const applied = await client.query(APPLY_RETRIEVED_AWAITING_SQL, [
       order.id,
       providerState.providerBookingCode ?? null,
@@ -2163,6 +2184,7 @@ async function processRetrieve(client: DbClient, now: Date, provider: HoldProvid
       providerState.priceDeltaVnd,
       sourceVersion,
       now,
+      awaitingPaymentDeadline(providerState.holdUntil),
     ]);
     if (applied.rowCount !== 1) {
       const outcome = await stale(
@@ -2471,6 +2493,7 @@ export async function processOnce(
           providerBookingCode: lookup.providerBookingCode ?? null,
           providerPaymentStatus: lookup.providerPaymentStatus,
           providerPaymentInstructions: lookup.providerPaymentInstructions,
+          holdUntil: lookup.holdUntil,
           bookedTotalVnd: lookup.confirmedTotalVnd,
           priceDeltaVnd: lookup.priceDeltaVnd,
           pricing,
@@ -2734,14 +2757,16 @@ export async function processOnce(
     }
 
     if (confirm.outcome === "awaiting-payment") {
-      // #162: Airdata draft order created — awaiting payment, no
-      // PNR/hold deadline invented, payment lock released.
+      // #162/#171: Airdata draft order created — awaiting payment,
+      // no PNR/hold invented, payment lock released; a reported
+      // timeHold becomes the pay-by deadline.
       await applyAwaitingPayment(client, {
         now, orderId: cmd.order_id, commandId: cmd.id,
         scenario: cmd.scenario, legs: confirm.legs,
         providerBookingCode: confirm.providerBookingCode ?? null,
         providerPaymentStatus: confirm.providerPaymentStatus,
         providerPaymentInstructions: confirm.providerPaymentInstructions,
+        holdUntil: confirm.holdUntil,
         bookedTotalVnd: confirm.confirmedTotalVnd,
         priceDeltaVnd: confirm.priceDeltaVnd,
         pricing,
