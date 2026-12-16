@@ -2573,10 +2573,26 @@ export function confirmationView(
       state: stage === "refunded" ? "done" : "current",
     });
   }
+  // #421: this panel still shows the done "Đã có vé" step when a
+  // ticket was issued before the refund was recorded, so its
+  // detail must carry the same not-to-fly warning as the banner
+  // (#413) / API (#409) / email (#405) — full refund may book a
+  // new trip, partial keeps the do-not-rebook guard. The gateway
+  // full-refund copy also lacked "không thanh toán lại".
+  const refundSubject = wasTicketed ? "vé/đơn" : "đơn/mã đặt chỗ";
+  const refundDetailTail = stage === "refunded"
+    ? ` Vui lòng không dựa vào ${refundSubject} này để làm thủ tục bay` +
+      (copy.detail.includes("không thanh toán lại")
+        ? "" : " và không thanh toán lại cho đơn này") +
+      ". Nếu vẫn cần đi, bạn có thể đặt chuyến mới."
+    : stage === "refund-processing"
+      ? ` Vui lòng chưa dựa vào ${refundSubject} này để làm thủ tục ` +
+        "bay và chưa đặt lại cho tới khi bộ phận hỗ trợ xác nhận."
+      : "";
   return {
     stage,
     label: copy.label,
-    detail: copy.detail,
+    detail: copy.detail + refundDetailTail,
     steps,
     shouldPoll: stage === "ticketing" || stage === "payment-received" ||
       stage === "refund-processing" || stage === "late-payment-support",
