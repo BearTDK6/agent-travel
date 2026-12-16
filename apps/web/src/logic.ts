@@ -887,13 +887,19 @@ export function retrieveComparisonRefundNote(order: {
       "không dựa vào đơn này để làm thủ tục bay. Bạn có thể đặt " +
       "chuyến khác nếu vẫn cần đi.";
   }
+  // #415: the panel prints each leg's PNR/hold code above this
+  // note, so a partial refund must also warn not to fly on them
+  // yet (mirrors the per-leg note #389, API #409, itinerary #411
+  // and the ticketed banner #413) — the pay/rebook guard alone
+  // left the codes reading as still flyable.
   return (agency
     ? "Agency đã ghi nhận hoàn thủ công một phần cho đơn này; " +
       "phần còn lại (nếu có) vẫn xử lý thủ công qua agency"
     : "Một phần tiền của đơn này đã được ghi nhận hoàn; phần " +
       "còn lại bộ phận hỗ trợ đang xử lý") +
-    " — vui lòng chưa thanh toán thêm và không đặt lại cho tới " +
-    "khi bộ phận hỗ trợ xác nhận.";
+    " — PNR/mã giữ chỗ ở trên chỉ để đối chiếu, vui lòng chưa " +
+    "dựa vào các mã/đơn này để làm thủ tục bay; chưa thanh toán " +
+    "thêm và không đặt lại cho tới khi bộ phận hỗ trợ xác nhận.";
 }
 /** #389: per-leg panel note under a recorded refund. The legs
  *  panel (order screen + OTP lookup) still prints each leg's
