@@ -1055,8 +1055,13 @@ function checkTicketingEligibility(input: {
  *  bodies — same exact structured shape the agency-refunds endpoint
  *  writes and app.ts parses for the customer confirmation (#349).
  *  Only outcome=REFUNDED counts; evidenceRef never leaves the note. */
+// #356: cap the amount at 15 digits on both sides — a hand-typed
+// note with a huge amountVnd is ignored here (not a safe integer)
+// but would overflow the SQL mirror's ::bigint cast and break the
+// queue search. Recorded amounts are capped at the agency-held sum,
+// so no legitimate note comes near this bound.
 const AGENCY_REFUNDED_NOTE_RE =
-  /^\[agency-refund\] outcome=REFUNDED amountVnd=([0-9]+) evidenceRef=[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
+  /^\[agency-refund\] outcome=REFUNDED amountVnd=([0-9]{1,15}) evidenceRef=[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
 export function agencyRefundedTotalFromNotes(bodies: string[]): number {
   let total = 0;
   for (const body of bodies) {
@@ -3789,7 +3794,7 @@ export class PgStore implements Store {
                  AND gt.status IN ('PAID', 'LATE_PAID', 'REFUNDED'))
              THEN COALESCE((SELECT SUM(
                     (substring(btrim(n.body) from
-                      '^\\[agency-refund\\] outcome=REFUNDED amountVnd=([0-9]+) evidenceRef=[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$'))::bigint)
+                      '^\\[agency-refund\\] outcome=REFUNDED amountVnd=([0-9]{1,15}) evidenceRef=[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$'))::bigint)
                     FROM support_notes n WHERE n.order_id = o.id), 0)
              ELSE 0 END
              AS refunded_total,

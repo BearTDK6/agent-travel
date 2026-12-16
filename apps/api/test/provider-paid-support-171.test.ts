@@ -218,6 +218,9 @@ describe("#171 provider-paid support operations", () => {
       "[agency-refund] outcome=REFUNDED amountVnd=1040362 evidenceRef=AG-3",
       "ghi chú thường",
       "[agency-refund] outcome=REFUNDED amountVnd=0 evidenceRef=AG-4",
+      // #356: hand-typed huge amount ignored on both sides (the SQL
+      // mirror's ::bigint cast must never see it).
+      "[agency-refund] outcome=REFUNDED amountVnd=99999999999999999999 evidenceRef=AG-5",
     ])).toBe(1_940_362);
   });
 });
