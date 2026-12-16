@@ -604,7 +604,10 @@ export function renderNotification(
           anyPaid
             ? receiptLine
             : "Vui lòng chưa thanh toán — bộ phận hỗ trợ sẽ liên hệ để xác nhận giờ bay mới với bạn.",
-          ...(anyPaid
+          // #391: fully recorded refund — no new departure time
+          // left to confirm; the refund line above already says
+          // to book a new trip. Partial keeps the follow-up.
+          ...(anyPaid && !refundFully
             ? ["Bộ phận hỗ trợ sẽ liên hệ để xác nhận giờ bay mới với bạn.", ...(manualLine ? [manualLine] : [])]
             : []),
           support,
@@ -619,7 +622,9 @@ export function renderNotification(
           anyPaid
             ? receiptLine
             : "Vui lòng chưa thanh toán và không đặt lại — bộ phận hỗ trợ đang kiểm tra chênh lệch và sẽ liên hệ với bạn trước khi thu tiền.",
-          ...(anyPaid
+          // #391: fully recorded refund — no fare difference left
+          // to check or collect; partial keeps the follow-up.
+          ...(anyPaid && !refundFully
             ? ["Bộ phận hỗ trợ đang kiểm tra chênh lệch và sẽ liên hệ với bạn — vui lòng không thanh toán thêm phần chênh lệch.", ...(manualLine ? [manualLine] : [])]
             : []),
           support,
