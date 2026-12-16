@@ -2471,7 +2471,7 @@ function RetrieveComparisonPanel(p: { order: Order }) {
         </ul>
       )}
       <p>{orderTotalLabel(p.order, "Tổng đơn")}: <strong>{formatVnd(view.totalPriceVnd)}</strong>
-        {" · "}phí dịch vụ: {formatVnd(view.serviceFeeVnd)}
+        {" · "}{orderTotalLabel(p.order, "phí dịch vụ")}: {formatVnd(view.serviceFeeVnd)}
         {view.bookedTotalPriceVnd !== null && (
           <> · {orderTotalLabel(p.order, "tổng hãng xác nhận")}: <strong>{formatVnd(view.bookedTotalPriceVnd)}</strong></>
         )}</p>
@@ -3019,9 +3019,10 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
         {typeof order.totalPriceVnd === "number" && (
           <div><dt>{orderTotalLabel(order, "Tổng tiền")}</dt><dd>{formatVnd(order.totalPriceVnd)}</dd></div>
         )}
+        {/* #481: fee label reference-only after recorded refund. */}
         {serviceFeeNote(p.config.serviceFeeDisplay, order.serviceFeeVnd) && (
-          <div><dt>{p.config.serviceFeeDisplay === "separate"
-            ? "Trong đó phí dịch vụ" : "Phí dịch vụ đã gồm trong tổng"}</dt>
+          <div><dt>{orderTotalLabel(order, p.config.serviceFeeDisplay === "separate"
+            ? "Trong đó phí dịch vụ" : "Phí dịch vụ đã gồm trong tổng")}</dt>
             <dd>{formatVnd(order.serviceFeeVnd as number)}</dd></div>
         )}
       </dl>
@@ -3243,9 +3244,10 @@ function LookupScreen(p: { config: SystemConfig; onNewBooking: () => void }) {
               <><br /><span className="muted">{lookupPnrRefundNote(order)}</span></>
             )}</dd></div>)}
           <div><dt>{orderTotalLabel(order, "Tổng tiền")}</dt><dd>{formatVnd(order.totalPriceVnd)}</dd></div>
+          {/* #481: fee label reference-only after recorded refund. */}
           {serviceFeeNote(p.config.serviceFeeDisplay, order.serviceFeeVnd) && (
-            <div><dt>{p.config.serviceFeeDisplay === "separate"
-              ? "Trong đó phí dịch vụ" : "Phí dịch vụ đã gồm trong tổng"}</dt>
+            <div><dt>{orderTotalLabel(order, p.config.serviceFeeDisplay === "separate"
+              ? "Trong đó phí dịch vụ" : "Phí dịch vụ đã gồm trong tổng")}</dt>
               <dd>{formatVnd(order.serviceFeeVnd)}</dd></div>
           )}
           {typeof order.bookedTotalPriceVnd === "number" &&
