@@ -741,6 +741,8 @@ function itineraryView(
   brand: { brandName: string; supportChannelLabel: string },
   linkExpiresAt: string,
   agencyRefundedTotalVnd = 0,
+  gatewayRefundedTotalVnd = 0,
+  gatewayRefundFullyRecorded = false,
 ) {
   const o = record.order;
   // #353: same agency-held sum as the confirmation (#349).
@@ -804,6 +806,36 @@ function itineraryView(
           "số tiền/thời gian hoàn. Vui lòng chưa dựa vào hành trình " +
           "này để làm thủ tục bay tới khi bộ phận hỗ trợ xác nhận; " +
           "liên hệ " +
+          `${brand.supportChannelLabel} kèm mã đơn.`
+      : null,
+    // #425: the same recorded-refund fact on the gateway rail
+    // (`payment_refunds`) — a ticketed gateway order refunded
+    // after issuance left this signed link printing masked
+    // PNR/documents with no refund fact at all (email #383/#405
+    // and web #413/#423 already follow it). Agency notice wins
+    // when both rails somehow carry a refund (mirrors #383);
+    // wording stays on the gateway/bank rail and recorded is
+    // not proof the money reached the bank — no timing promise.
+    gatewayRefundedTotalVnd,
+    gatewayRefundNotice: gatewayRefundedTotalVnd > 0 &&
+        agencyRefundedTotalVnd === 0
+      ? gatewayRefundFullyRecorded
+        ? "Toàn bộ số tiền thanh toán qua cổng thanh toán " +
+          `(${gatewayRefundedTotalVnd.toLocaleString("vi-VN")} VND) ` +
+          "đã được ghi nhận hoàn đủ cho đơn này. Thời điểm tiền " +
+          "về tài khoản phụ thuộc ngân hàng/cổng thanh toán xử " +
+          "lý. Vui lòng không dựa vào hành trình này để làm thủ " +
+          "tục bay; nếu vẫn cần đi, bạn có thể đặt chuyến mới. " +
+          "Nếu cần hỗ trợ thêm, liên hệ " +
+          `${brand.supportChannelLabel} kèm mã đơn.`
+        : "Một phần tiền thanh toán qua cổng thanh toán " +
+          `(${gatewayRefundedTotalVnd.toLocaleString("vi-VN")} VND) ` +
+          "đã được ghi nhận hoàn cho đơn này; phần còn lại bộ " +
+          "phận hỗ trợ đang xử lý, không cam kết trước số " +
+          "tiền/thời gian hoàn. Thời điểm tiền về tài khoản phụ " +
+          "thuộc ngân hàng/cổng thanh toán xử lý. Vui lòng chưa " +
+          "dựa vào hành trình này để làm thủ tục bay tới khi bộ " +
+          "phận hỗ trợ xác nhận và chưa đặt lại; liên hệ " +
           `${brand.supportChannelLabel} kèm mã đơn.`
       : null,
     passengers: o.passengers.map((p) => ({
@@ -2050,21 +2082,16 @@ export function createApp(
       );
     }
     const config = await store.getSystemConfig();
-    // #351: same agency-refund derivation as the customer
-    // confirmation (#349) — only read support notes when provider
-    // money was recorded, and never expose evidenceRef here.
-    let agencyRefundedTotalVnd = 0;
-    if (providerPaymentRecorded(record.order)) {
-      const supportCase = await store.getSupportCase(record.order.orderId);
-      if (supportCase) {
-        const agencyHeldVnd = record.order.bookedTotalPriceVnd ??
-          record.order.totalPriceVnd;
-        agencyRefundedTotalVnd = agencyRefundSummary(
-          supportCase.notes, agencyHeldVnd).recordedRefundedVnd;
-      }
-    }
+    // #351/#425: same recorded-refund derivation as the customer
+    // confirmation (#349 agency notes, gateway `payment_refunds`)
+    // — evidenceRef never enters this payload.
+    const confirmation = await confirmationFor(store, record.order);
+    const agencyRefundedTotalVnd = confirmation.agencyRefundedTotalVnd ?? 0;
+    const gatewayRefundedTotalVnd = Math.max(
+      0, confirmation.refundedTotalVnd - agencyRefundedTotalVnd);
     res.json(itineraryView(
-      record, config, claims.expiresAt, agencyRefundedTotalVnd));
+      record, config, claims.expiresAt, agencyRefundedTotalVnd,
+      gatewayRefundedTotalVnd, confirmation.stage === "refunded"));
   }));
 
   // OTA-042 (#43): support console backend (docs/support-console.md).

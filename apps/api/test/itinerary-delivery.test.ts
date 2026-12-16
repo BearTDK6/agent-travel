@@ -440,6 +440,58 @@ describe("OTA-057 itinerary delivery (#58, TC-38)", () => {
     expect(gwGot.body.cancelRefundNotice).toBeNull();
     expect(gwGot.body.agencyRefundedTotalVnd).toBe(0);
     expect(gwGot.body.agencyRefundNotice).toBeNull();
+    // #425: no recorded gateway refund yet.
+    expect(gwGot.body.gatewayRefundedTotalVnd).toBe(0);
+    expect(gwGot.body.gatewayRefundNotice).toBeNull();
+    // #425: a recorded gateway refund (partial, then full) must
+    // reach this signed link — masked PNR/documents alone must
+    // not read as a still-flyable ticket. Channel stays gateway/
+    // bank, never agency; evidenceRef never leaks.
+    const gwPaidVnd = gw.tx.amountVnd;
+    const gwPartialVnd = Math.floor(gwPaidVnd / 2);
+    // OTA-056 blocks recording a gateway refund on a TICKETED
+    // order through the API, so seed the recorded fact directly
+    // (e.g. a duplicate-collection refund reconciled by support):
+    // the payload must still follow it, never the bare ticket.
+    const seedRefund = (amountVnd: number, key: string) => {
+      (store as any).paymentRefunds.push({
+        refundId: randomUUID(),
+        paymentTransactionId: gw.tx.paymentTransactionId,
+        orderId: gw.order.orderId, amountVnd, currency: "VND",
+        reason: "OTHER", evidenceRef: `EV-425-${key}`,
+        recordedBy: "agent1", createdAt: new Date().toISOString(),
+        idempotencyKey: `ota425-${key}`,
+      });
+    };
+    seedRefund(gwPartialVnd, "part");
+    const gwPartialGot = await ctx.bareGet(
+      `/api/v1/itinerary/${tokenFor(gw.order.orderId, gwIssued.body.attemptId)}`);
+    expect(gwPartialGot.body.gatewayRefundedTotalVnd).toBe(gwPartialVnd);
+    expect(gwPartialGot.body.gatewayRefundNotice)
+      .toContain("cổng thanh toán");
+    expect(gwPartialGot.body.gatewayRefundNotice)
+      .toContain(gwPartialVnd.toLocaleString("vi-VN"));
+    expect(gwPartialGot.body.gatewayRefundNotice)
+      .toContain("chưa dựa vào hành trình này để làm thủ tục bay");
+    expect(gwPartialGot.body.gatewayRefundNotice)
+      .toContain("chưa đặt lại");
+    expect(gwPartialGot.body.gatewayRefundNotice)
+      .not.toContain("agency");
+    expect(gwPartialGot.body.agencyRefundNotice).toBeNull();
+    expect(JSON.stringify(gwPartialGot.body)).not.toContain("EV-425");
+    seedRefund(gwPaidVnd - gwPartialVnd, "full");
+    const gwRefundedGot = await ctx.bareGet(
+      `/api/v1/itinerary/${tokenFor(gw.order.orderId, gwIssued.body.attemptId)}`);
+    expect(gwRefundedGot.body.gatewayRefundedTotalVnd).toBe(gwPaidVnd);
+    expect(gwRefundedGot.body.gatewayRefundNotice)
+      .toContain("ghi nhận hoàn đủ");
+    expect(gwRefundedGot.body.gatewayRefundNotice)
+      .toContain("không dựa vào hành trình này để làm thủ tục bay");
+    expect(gwRefundedGot.body.gatewayRefundNotice)
+      .toContain("đặt chuyến mới");
+    expect(gwRefundedGot.body.gatewayRefundNotice)
+      .not.toContain("agency");
+    expect(JSON.stringify(gwRefundedGot.body)).not.toContain("EV-425");
   });
 
   it("expired link is refused 410; bad signature / wrong version / unticketed are one generic 404", async () => {
