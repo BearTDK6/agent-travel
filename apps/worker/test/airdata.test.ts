@@ -1169,6 +1169,45 @@ describe("AirdataDevBookProvider (#162)", () => {
     })?.fareTotalVnd).toBe(1500000);
   });
 
+  it("non-VND booking pricingInfo never counts as đồng (#171)", () => {
+    // Booking-level pricingInfo carries a currency too: USD 80 is
+    // not an 80đ fare — it falls through to priceHold / the pax
+    // sum / a later VND pricingInfo instead of inventing a delta.
+    expect(parseBookingResponse({
+      bookingCode: "DRAFT-TEST1",
+      pricingInfo: { currency: "USD", total: 80 },
+      priceHold: 1200000,
+    })?.fareTotalVnd).toBe(1200000);
+    expect(parseBookingResponse({
+      bookingCode: "DRAFT-TEST1",
+      pricingInfo: { currency: "USD", total: 80 },
+      paxLists: [{ pricingInfo: { currency: "VND", total: 970181 } }],
+    })?.fareTotalVnd).toBe(970181);
+    expect(parseBookingResponse({
+      booking: {
+        bookingCode: "DRAFT-TEST1",
+        pricingInfo: { currency: "USD", total: 80 },
+      },
+      pricingInfo: { currency: "VND", total: 1500000 },
+    })?.fareTotalVnd).toBe(1500000);
+    expect(parseBookingResponse({
+      bookingCode: "DRAFT-TEST1",
+      pricingInfo: { currency: "USD", total: 80 },
+    })?.fareTotalVnd).toBeNull();
+    // VND (any case), blank and placeholder currency = no contrary
+    // data, the total counts — booking-level and per-passenger.
+    for (const currency of ["VND", "vnd", "", "N/A"]) {
+      expect(parseBookingResponse({
+        bookingCode: "DRAFT-TEST1",
+        pricingInfo: { currency, total: 1500000 },
+      })?.fareTotalVnd).toBe(1500000);
+      expect(parseBookingResponse({
+        bookingCode: "DRAFT-TEST1",
+        paxLists: [{ pricingInfo: { currency, total: 970181 } }],
+      })?.fareTotalVnd).toBe(970181);
+    }
+  });
+
   it("thousands-grouped string amounts parse as VND, not decimals (#171)", () => {
     // Number("1.940.362") is 1.94: a 2đ fare total / QR amount.
     for (const paymentAmount of ["1.940.362", "1,940,362", "1 940 362"]) {

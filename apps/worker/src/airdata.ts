@@ -256,6 +256,16 @@ const codeOrNull = (v: unknown, max: number): string | null => {
   return trimmedOrNull(v, max);
 };
 
+/** #171: a pricingInfo currency that lets its total count as VND:
+ *  blank/placeholder (no data, like every other field) or VND
+ *  itself. A declared non-VND currency (the spec's search currency
+ *  is VND|USD) means the total is not đồng — reading USD 80 as an
+ *  80đ fare invents a huge price delta after QR payment. */
+const isVndCurrency = (v: unknown): boolean => {
+  const s = str(v).trim();
+  return !s || isPlaceholder(s) || s.toUpperCase() === "VND";
+};
+
 /** #171: a provider amount as a positive VND value, or 0. The
  *  provider may send amounts as numeric strings (the QR amount
  *  already tolerated that); blank/garbage/negative/zero values are
@@ -684,9 +694,8 @@ export function parseBookingResponse(body: unknown): ParsedBooking | null {
     let complete = true;
     for (const p of pax) {
       const pricing = isRec(p.pricingInfo) ? p.pricingInfo : null;
-      const currency = pricing ? str(pricing.currency).trim() : "";
       const total = pricing ? amount(pricing.total) : 0;
-      if (!total || (currency && currency.toUpperCase() !== "VND")) {
+      if (!total || !isVndCurrency(pricing?.currency)) {
         complete = false;
         break;
       }
@@ -708,7 +717,14 @@ export function parseBookingResponse(body: unknown): ParsedBooking | null {
   const fareTotal =
     sources.reduce((acc, s) => acc || amount(s.paymentAmount), 0) ||
     sources.reduce((acc, s) => acc || amount(s.totalAmountToBePaid), 0) ||
-    pricingRecs.reduce((acc, s) => acc || amount(s.total), 0) ||
+    // #171: booking-level pricingInfo carries a currency too —
+    // only a VND/blank/placeholder one lets its total count as
+    // đồng; a USD total falls through to the pax sum / priceHold
+    // instead of inventing an 80đ fare (per-passenger pricingInfo
+    // already had this guard).
+    pricingRecs.reduce(
+      (acc, s) => acc || (isVndCurrency(s.currency)
+        ? amount(s.total) : 0), 0) ||
     paxFareTotal ||
     sources.reduce((acc, s) => acc || amount(s.priceHold), 0);
   // #171: a non-empty but contentless array is still no data —
