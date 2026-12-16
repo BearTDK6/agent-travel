@@ -77,7 +77,7 @@ import {
   CHECKOUT_HOLD_NOTICE, HELD_NOT_PAID_NOT_TICKETED_NOTICE,
   PROVIDER_PAID_CANCEL_REFUND_NOTICE, PROVIDER_PAID_NOT_HELD_NOTICE,
   PROVIDER_PAID_NOT_TICKETED_NOTICE,
-  isProviderPaid, isProviderPaidNotHeld, serviceFeeNote,
+  isProviderPaid, isProviderPaidNotHeld, lookupProviderPaid, serviceFeeNote,
   AWAITING_PAYMENT_QR_IMAGE_ERROR_NOTICE, AWAITING_PAYMENT_QR_NOTICE,
   AWAITING_PAYMENT_QR_REMAINDER_NOTICE, AWAITING_PAYMENT_QR_SCAN_NOTICE,
   awaitingPaymentDeadlinePending, awaitingPaymentDeadlineRemainingLabel,
@@ -3125,7 +3125,11 @@ function LookupScreen(p: { config: SystemConfig; onNewBooking: () => void }) {
             order.bookedTotalPriceVnd !== order.totalPriceVnd && (
             <div><dt>Tổng tiền hãng xác nhận</dt><dd>{formatVnd(order.bookedTotalPriceVnd)}</dd></div>
           )}
-          {(order.holdUntil || order.payBy) ? (
+          {lookupProviderPaid(order) ? (
+            <div><dt>Thanh toán</dt>
+              <dd>Đã ghi nhận thanh toán qua hãng/agency — vui lòng
+                không thanh toán lại cho đơn này</dd></div>
+          ) : (order.holdUntil || order.payBy) ? (
             <div><dt>Hạn giữ / thanh toán</dt>
               <dd>{formatDateTimeVi((order.holdUntil ?? order.payBy) as string)}</dd></div>
           ) : order.status === "HELD" ? (
@@ -3140,6 +3144,11 @@ function LookupScreen(p: { config: SystemConfig; onNewBooking: () => void }) {
         {order.paymentStatus && (
           <div className="payment-box">
             <h3>Thanh toán (chỉ xem)</h3>
+            {lookupProviderPaid(order) &&
+              order.paymentStatus.status !== "PAID" ? (
+              <p>Đã ghi nhận thanh toán qua hãng/agency — vui lòng
+                không thanh toán lại cho đơn này.</p>
+            ) : (
             <p>{paymentStatusLabel(order.paymentStatus.status)}
               {" · "}<strong>{formatVnd(order.paymentStatus.amountVnd)}</strong>
               {order.paymentStatus.status === "OPEN" && (
@@ -3148,6 +3157,7 @@ function LookupScreen(p: { config: SystemConfig; onNewBooking: () => void }) {
               {order.paymentStatus.resultAt && (
                 <> · ghi nhận lúc <strong>{formatDateTimeVi(order.paymentStatus.resultAt)}</strong></>
               )}.</p>
+            )}
             <p className="muted">Tra cứu chỉ để xem trạng thái thanh toán — không thanh toán
               được từ màn hình này.</p>
           </div>

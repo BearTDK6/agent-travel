@@ -9,6 +9,7 @@ import {
   isProviderPaid,
   isProviderPaidNotHeld,
   isProviderPaidStatus,
+  lookupProviderPaid,
   orderStatusGuidance,
   orderTrackingView,
 } from "../src/logic.js";
@@ -214,5 +215,37 @@ describe("App status banners provider-paid-not-held (#171)", () => {
     expect(block).toContain("không thanh toán lại");
     expect(block).toContain(
       "!isProviderPaidNotHeld(order) && order.nextStep");
+  });
+});
+
+describe("lookup view provider-paid (#171)", () => {
+  it("any PAID-like provider status counts, unpaid does not", () => {
+    for (const s of ["PAID", " done ", "FULLY_SETTLED", "Payment Successful"]) {
+      expect(lookupProviderPaid({ providerPaymentStatus: s })).toBe(true);
+    }
+    for (const s of [null, undefined, "", "PENDING", "CONFIRMING", "UNPAID"]) {
+      expect(lookupProviderPaid({ providerPaymentStatus: s })).toBe(false);
+    }
+  });
+
+  it("lookup deadline row and gateway box gate on lookupProviderPaid", () => {
+    const app = readFileSync(
+      new URL("../src/App.tsx", import.meta.url), "utf8");
+    // Deadline row: paid branch first, so a paid HELD order with the
+    // payBy masked by the API never reads "chưa thanh toán".
+    const rowStart = app.indexOf("lookupProviderPaid(order) ? (");
+    expect(rowStart).toBeGreaterThan(-1);
+    const row = app.slice(rowStart, app.indexOf("Liên hệ</dt>", rowStart));
+    expect(row).toContain("không thanh toán lại");
+    expect(row.indexOf("không thanh toán lại"))
+      .toBeLessThan(row.indexOf("Hạn giữ / thanh toán"));
+    // Gateway box: a stale OPEN session must not read
+    // "Đang chờ thanh toán" once the provider recorded the money;
+    // a server-recorded PAID still shows its own label/amount.
+    const boxStart = app.indexOf("Thanh toán (chỉ xem)");
+    const box = app.slice(boxStart, app.indexOf("ConfirmationPanel", boxStart));
+    expect(box).toContain("lookupProviderPaid(order)");
+    expect(box).toContain('order.paymentStatus.status !== "PAID"');
+    expect(box).toContain("không thanh toán lại");
   });
 });

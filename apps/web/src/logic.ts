@@ -672,6 +672,18 @@ export function isProviderPaidNotHeld(order: {
   return isProviderPaidStatus(order.providerPaymentStatus) &&
     !isProviderPaid(order) && order.status !== "TICKETED";
 }
+/** #171: lookup (OTP) view — provider already took the money in ANY
+ *  order state (HELD+PNR, paid-not-held, even TICKETED). The lookup
+ *  deadline row and the read-only gateway payment box must never
+ *  read as "chưa thanh toán / đang chờ thanh toán" then: the API
+ *  masks payBy once paid, so a paid HELD order otherwise fell into
+ *  the "deadline unconfirmed — do not pay yet" branch, and a stale
+ *  OPEN gateway session still invited a second payment. */
+export function lookupProviderPaid(order: {
+  providerPaymentStatus?: string | null;
+}): boolean {
+  return isProviderPaidStatus(order.providerPaymentStatus);
+}
 export const PROVIDER_PAID_NOT_HELD_NOTICE =
   "Hãng/agency đã ghi nhận thanh toán cho đơn này, nhưng chưa xác " +
   "nhận giữ chỗ/mã đặt chỗ. Vui lòng KHÔNG thanh toán lại và không " +
