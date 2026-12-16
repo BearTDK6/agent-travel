@@ -52,7 +52,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { aggregateLegStatus, paymentBlockedFor, type ProviderLeg } from "./legs.js";
 import {
   decryptField, enqueueAwaitingPaymentNotification,
-  enqueueHeldNotifications, enqueueNotification,
+  enqueueHeldNotifications, enqueueNotification, isProviderPaidStatus,
 } from "./notify.js";
 import {
   AirdataDevBookProvider, type AirdataBookInput,
@@ -1040,7 +1040,7 @@ const RECONCILE_CANDIDATE_SQL = `
  */
 const EXPIRED_LOCK_CANDIDATE_SQL = `
   SELECT o.id AS order_id, o.status AS order_status, h.id AS command_id,
-         h.client_ref, h.scenario, h.attempts
+         h.client_ref, h.scenario, h.attempts, o.provider_payment_status
   FROM orders o
   JOIN hold_commands h ON h.order_id = o.id
   WHERE o.status IN ('HELD', 'UNKNOWN')
@@ -2319,9 +2319,17 @@ export async function processOnce(
       client_ref: string;
       scenario: string | null;
       attempts: number;
+      provider_payment_status: string | null;
     }>(EXPIRED_LOCK_CANDIDATE_SQL, [now]);
     if (expired.rows.length > 0) {
       const row = expired.rows[0];
+      // #171: the provider may already have collected the QR money
+      // (HELD + PNR awaiting ticketing, or UNKNOWN with a recorded
+      // PAID-like status) when the lock deadline passes. The expiry
+      // itself stands — the hold is gone — but the event and the
+      // reconciliation note staff read must never claim the order
+      // was unpaid, or the case reads as safe to collect/close.
+      const providerPaid = isProviderPaidStatus(row.provider_payment_status);
       await client.query(MARK_ORDER_EXPIRED_SQL, [now, row.order_id]);
       await client.query(
         "UPDATE hold_commands SET status = 'DONE', next_reconcile_at = NULL, updated_at = $1::timestamptz WHERE id = $2 AND status <> 'ESCALATED'",
@@ -2330,7 +2338,10 @@ export async function processOnce(
       await client.query(INSERT_EVENT_SQL, [
         row.order_id,
         "PAYMENT_LOCK_EXPIRED",
-        JSON.stringify({ commandId: row.command_id, previousStatus: row.order_status }),
+        JSON.stringify({
+          commandId: row.command_id, previousStatus: row.order_status,
+          providerPaid,
+        }),
       ]);
       await client.query(INSERT_RECONCILIATION_SQL, [
         row.order_id,
@@ -2338,7 +2349,9 @@ export async function processOnce(
         "EXPIRED",
         referenceHash(row.client_ref),
         null,
-        "Hết hạn khóa thanh toán / hạn giữ chỗ mà chưa thanh toán.",
+        providerPaid
+          ? "Hết hạn khóa thanh toán / hạn giữ chỗ sau khi hãng/agency đã ghi nhận thanh toán — không thu lại, chuyển hỗ trợ xử lý thủ công qua agency."
+          : "Hết hạn khóa thanh toán / hạn giữ chỗ mà chưa thanh toán.",
       ]);
       // OTA-041: expiry notice queued in the same transaction.
       await enqueueNotification(client, row.order_id, "ORDER_EXPIRED", now);
