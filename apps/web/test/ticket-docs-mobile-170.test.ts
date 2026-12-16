@@ -11,7 +11,8 @@ const slice = css.slice(css.indexOf("#170 slice 52"));
 describe("#170 slice 52 ticket docs mobile", () => {
   it("gắn class cho danh sách chứng từ, giữ nội dung đã che", () => {
     expect(app).toContain('<ul className="ticket-docs">');
-    expect(app).toContain("chứng từ từng khách</h4>");
+    // #497: heading gains "(chỉ để đối chiếu)" after a recorded refund.
+    expect(app).toContain("chứng từ từng khách{docRefundNote");
     expect(app).toContain("r.documentMasked");
     expect(app).toContain("chưa có chứng từ trên hệ thống");
   });

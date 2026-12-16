@@ -421,7 +421,7 @@ export default function SupportScreen(p: { onExit: () => void }) {
                       {" · Vé: "}
                       {supportTicketingStateLabel(c.operations.ticketing.state)}
                       {c.operations.ticketing.documents.length > 0
-                        ? ` (${c.operations.ticketing.documents
+                        ? ` (${supportTotalLabel(c.operations.payment, "chứng từ")} ${c.operations.ticketing.documents
                             .map((d) => d.documentMasked).join(", ")})`
                         : ""}
                     </small>
@@ -506,8 +506,9 @@ export default function SupportScreen(p: { onExit: () => void }) {
                     ? "Chưa xác nhận số tiền"
                     : formatVnd(detail.operations.payment.refundableVnd)}</dd></div>
                 <div><dt>Vé</dt><dd>{supportTicketingStateLabel(detail.operations.ticketing.state)}</dd></div>
+                {/* #497: doc label reference-only after refund. */}
                 {detail.operations.ticketing.documents.length > 0 && (
-                  <div><dt>Chứng từ (đã che)</dt><dd>
+                  <div><dt>{supportTotalLabel(detail.operations.payment, "Chứng từ (đã che)")}</dt><dd>
                     {detail.operations.ticketing.documents
                       .map((d) => `${d.direction === "return" ? "Chiều về" : "Chiều đi"} khách ${d.passengerIndex + 1}: ${d.documentMasked}`)
                       .join(" · ")}

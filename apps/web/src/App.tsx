@@ -2332,7 +2332,8 @@ function ConfirmationPanel(p: {
           <>
           {directions.map((direction) => (
             <div key={direction}>
-              <h4>{direction === "return" ? "Chiều về" : "Chiều đi"} — chứng từ từng khách</h4>
+              {/* #497: doc labels reference-only after refund. */}
+              <h4>{direction === "return" ? "Chiều về" : "Chiều đi"} — chứng từ từng khách{docRefundNote ? " (chỉ để đối chiếu)" : ""}</h4>
               <ul className="ticket-docs">
                 {docRows.filter((r) => r.direction === direction).map((r) => {
                   const passenger = passengers[r.passengerIndex];
@@ -2343,7 +2344,7 @@ function ConfirmationPanel(p: {
                         : `Khách ${r.passengerIndex + 1}`}
                       {": "}
                       {r.documentMasked
-                        ? <>chứng từ <strong>{r.documentMasked}</strong></>
+                        ? <>chứng từ{docRefundNote ? " (chỉ để đối chiếu)" : ""} <strong>{r.documentMasked}</strong></>
                         : "chưa có chứng từ trên hệ thống — liên hệ hỗ trợ kèm mã đơn"}
                     </li>
                   );
