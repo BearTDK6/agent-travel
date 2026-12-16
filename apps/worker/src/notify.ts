@@ -757,14 +757,25 @@ export function renderNotification(
         );
       }
       const documents = payload.documentsMasked?.length
-        ? `Chứng từ vé (che một phần): ${payload.documentsMasked.join(", ")}.`
+        ? refundLine
+          ? `Chứng từ vé (che một phần, chỉ để đối chiếu): ${payload.documentsMasked.join(", ")}.`
+          : `Chứng từ vé (che một phần): ${payload.documentsMasked.join(", ")}.`
         : "";
       return {
         subject: refundSubject ?? `[${brand.brandName}] Vé điện tử đơn ${payload.maskedOrderCode}`,
         body: [
-          `Vé cho đơn ${payload.maskedOrderCode}${route}${depart} đã được xuất.`,
+          // #451: with a recorded refund the opening must not read
+          // as a still-usable ticket and the documents/link below
+          // are reference-only (mirrors the PROVIDER_PAID_HELD
+          // opening #401 and the web documents note #423); the
+          // refund line + guard #405 below carry the detail.
+          refundLine
+            ? `Vé cho đơn ${payload.maskedOrderCode}${route}${depart} đã được xuất, nhưng đơn đã có khoản hoàn được ghi nhận.`
+            : `Vé cho đơn ${payload.maskedOrderCode}${route}${depart} đã được xuất.`,
           ...(documents ? [documents] : []),
-          `Xem hành trình tại: ${itinerary.link}`,
+          refundLine
+            ? `Xem hành trình (chỉ để đối chiếu) tại: ${itinerary.link}`
+            : `Xem hành trình tại: ${itinerary.link}`,
           `Đường dẫn có hiệu lực đến ${formatWhen(itinerary.expiresAt)} và là đường dẫn cá nhân — vui lòng không chia sẻ cho người khác.`,
           total,
           // #345: ticket paid through the provider QR — the money
