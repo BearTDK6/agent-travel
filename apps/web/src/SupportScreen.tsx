@@ -10,7 +10,7 @@ import {
   parseSupportRefundAmount, sortSupportCasesByDeadline, supportDeadline,
   supportDeadlineState, supportDiscrepancyReasonLabel, supportErrorMessage,
   supportAgencyRefundSummary, supportLastCheckedAt, supportPaymentStateLabel,
-  supportProviderPaidAmountVnd,
+  supportProviderPaidAmountVnd, supportProviderPaidNotHeld,
   supportRefundFingerprint,
   supportStatusLabel, supportTicketingFingerprint, supportTicketingStateLabel,
   supportTimeline, validateAgencyRefund, validateSupportFilters,
@@ -477,12 +477,20 @@ export default function SupportScreen(p: { onExit: () => void }) {
                     ? ` · ghi nhận ${formatDateTimeVi(detail.operations.payment.resultAt)}`
                     : ""}
                 </dd></div>
-                <div><dt>Đã thu</dt><dd>{formatVnd(detail.operations.payment.paidAmountVnd)}</dd></div>
+                {/* #171: provider-paid-not-held asserts no amount —
+                    0 here must never read as "đã thu 0đ". */}
+                <div><dt>Đã thu</dt><dd>{supportProviderPaidNotHeld(
+                  detail.operations.payment)
+                  ? "Chưa xác nhận số tiền agency giữ"
+                  : formatVnd(detail.operations.payment.paidAmountVnd)}</dd></div>
                 <div><dt>Đã ghi hoàn</dt><dd>{formatVnd(detail.operations.payment.refundedTotalVnd)}</dd></div>
-                <div><dt>{supportProviderPaidAmountVnd(detail.operations.payment) > 0
+                <div><dt>{supportProviderPaidAmountVnd(detail.operations.payment) > 0 ||
+                    supportProviderPaidNotHeld(detail.operations.payment)
                   ? "Agency đang giữ (hoàn thủ công)"
                   : "Còn có thể ghi hoàn"}</dt>
-                  <dd>{formatVnd(detail.operations.payment.refundableVnd)}</dd></div>
+                  <dd>{supportProviderPaidNotHeld(detail.operations.payment)
+                    ? "Chưa xác nhận số tiền"
+                    : formatVnd(detail.operations.payment.refundableVnd)}</dd></div>
                 <div><dt>Vé</dt><dd>{supportTicketingStateLabel(detail.operations.ticketing.state)}</dd></div>
                 {detail.operations.ticketing.documents.length > 0 && (
                   <div><dt>Chứng từ (đã che)</dt><dd>
@@ -499,7 +507,8 @@ export default function SupportScreen(p: { onExit: () => void }) {
                   </dd></div>
                 )}
               </dl>
-              {supportProviderPaidAmountVnd(detail.operations.payment) > 0 && (
+              {(supportProviderPaidAmountVnd(detail.operations.payment) > 0 ||
+                supportProviderPaidNotHeld(detail.operations.payment)) && (
                 <p className="alert warn" role="alert">
                   {SUPPORT_PROVIDER_PAID_NOTICE}
                 </p>

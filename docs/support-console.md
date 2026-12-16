@@ -86,7 +86,11 @@ Mọi dòng danh sách và chi tiết đều kèm `operations` do máy chủ suy
   `discrepancy`), có thể rỗng hoặc cả hai;
 - `discrepancyReasons`: như trên;
 - `payment`: `state` (`none`/`open`/`expired`/`failed`/`paid`/
-  `late-paid`/`partially-refunded`/`refunded`), `paidAmountVnd` (tổng
+  `late-paid`/`partially-refunded`/`refunded`/
+  `provider-paid-not-held` — hãng/agency đã ghi nhận thu tiền QR
+  nhưng chưa xác nhận giữ chỗ, không khẳng định số tiền nên
+  `paidAmountVnd`/`providerPaidAmountVnd` bằng 0, tuyệt đối không đọc
+  là chưa thu tiền), `paidAmountVnd` (tổng
   đã thu), `refundedTotalVnd` (tổng đã ghi hoàn), `refundableVnd`
   (còn có thể ghi hoàn), `resultAt` (lúc ghi nhận thu tiền);
 - `ticketing`: `state` (`not-started`/`issuing`/`unknown`/`failed`/

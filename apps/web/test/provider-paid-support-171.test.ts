@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   SUPPORT_PROVIDER_PAID_NOTICE, supportProviderPaidAmountVnd,
+  supportProviderPaidNotHeld,
 } from "../src/logic.js";
 
 /** #171: support must tell agency-held QR money (manual agency
@@ -24,6 +25,25 @@ describe("#171 provider-paid support notice", () => {
     expect(SUPPORT_PROVIDER_PAID_NOTICE).toContain("Không có API hủy/hoàn");
     expect(SUPPORT_PROVIDER_PAID_NOTICE).toContain("thủ công qua agency");
     expect(SUPPORT_PROVIDER_PAID_NOTICE).toContain("không hứa khách hoàn tự động");
+  });
+
+  it("provider-paid-not-held is recognised by state, not amount", () => {
+    expect(supportProviderPaidNotHeld(
+      { state: "provider-paid-not-held" })).toBe(true);
+    expect(supportProviderPaidNotHeld({ state: "paid" })).toBe(false);
+    expect(supportProviderPaidNotHeld({ state: "none" })).toBe(false);
+    expect(supportProviderPaidNotHeld({})).toBe(false);
+    expect(supportProviderPaidNotHeld(undefined)).toBe(false);
+  });
+
+  it("detail never prints 0đ collected for provider-paid-not-held", () => {
+    const screen = readFileSync(
+      new URL("../src/SupportScreen.tsx", import.meta.url), "utf8");
+    // No amount is asserted for this state: the detail rows say so
+    // instead of "Đã thu 0đ" / "Còn có thể ghi hoàn 0đ", and the
+    // manual-agency notice is not gated on a positive amount.
+    expect(screen).toContain("Chưa xác nhận số tiền agency giữ");
+    expect(screen).toContain("supportProviderPaidNotHeld(");
   });
 
   it("console labels agency-held money instead of recordable refund", () => {

@@ -1391,6 +1391,15 @@ export function supportProviderPaidAmountVnd(
   return typeof value === "number" && Number.isFinite(value) && value > 0
     ? value : 0;
 }
+/** #171: provider recorded the QR payment but no confirmed hold yet.
+ *  paidAmountVnd/providerPaidAmountVnd are 0 because no amount is
+ *  asserted — the console must never render that as "đã thu 0đ" or
+ *  hide the manual-agency notice behind the amount gate. */
+export function supportProviderPaidNotHeld(
+  payment: { state?: string } | undefined,
+): boolean {
+  return payment?.state === "provider-paid-not-held";
+}
 /** #171: recorded manual agency refund summary from the detail view;
  *  tolerant of older payloads without the field. */
 export function supportAgencyRefundSummary(
