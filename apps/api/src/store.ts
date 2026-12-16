@@ -1064,7 +1064,7 @@ export function deriveSupportOperations(
   // was collected, so the two rails can never double-count. Support
   // must see the case (ticketing watch, manual agency cancel/refund)
   // instead of a misleading "nothing collected".
-  const providerPaidStatus = /^(PAID|PAID[_ -]FULL|FULLY[_ -]PAID|SUCCESS|SUCCESSFUL|PAYMENT[_ -]SUCCESS(FUL)?|COMPLETED|COMPLETE|DONE)$/.test(
+  const providerPaidStatus = /^(PAID|PAID[_\s-]+FULL|FULLY[_\s-]+PAID|SUCCESS|SUCCESSFUL|PAYMENT[_\s-]+SUCCESS(FUL)?|COMPLETED|COMPLETE|DONE)$/.test(
     (order.providerPaymentStatus ?? "").trim().toUpperCase());
   // #171: whitespace-only PNR is not a confirmed hold.
   const providerPaid = order.status === "HELD" && Boolean(order.pnr?.trim()) &&
@@ -3654,8 +3654,8 @@ export class PgStore implements Store {
     // providerPaid test in deriveSupportOperations.
     const providerPaidSql = `(o.status = 'HELD'
       AND btrim(COALESCE(o.pnr, '')) <> ''
-      AND upper(trim(COALESCE(o.provider_payment_status, '')))
-        IN ('PAID', 'PAID_FULL', 'PAID FULL', 'PAID-FULL', 'FULLY_PAID', 'FULLY PAID', 'FULLY-PAID', 'SUCCESS', 'SUCCESSFUL', 'PAYMENT_SUCCESS', 'PAYMENT SUCCESS', 'PAYMENT-SUCCESS', 'PAYMENT_SUCCESSFUL', 'PAYMENT SUCCESSFUL', 'PAYMENT-SUCCESSFUL', 'COMPLETED', 'COMPLETE', 'DONE'))`;
+      AND regexp_replace(upper(trim(COALESCE(o.provider_payment_status, ''))), '[\\s_-]+', '_', 'g')
+        IN ('PAID', 'PAID_FULL', 'FULLY_PAID', 'SUCCESS', 'SUCCESSFUL', 'PAYMENT_SUCCESS', 'PAYMENT_SUCCESSFUL', 'COMPLETED', 'COMPLETE', 'DONE'))`;
     let queueJoins = "";
     if (criteria.queue !== undefined) {
       queueJoins = `
@@ -3769,8 +3769,8 @@ export class PgStore implements Store {
           OR (${ticketed} AND ${fullyRefunded})
           OR (o.status = 'AWAITING_PAYMENT'
               AND COALESCE(o.pay_by, o.hold_until) <= ${nowParam})
-          OR (upper(trim(COALESCE(o.provider_payment_status, '')))
-                IN ('PAID', 'PAID_FULL', 'PAID FULL', 'PAID-FULL', 'FULLY_PAID', 'FULLY PAID', 'FULLY-PAID', 'SUCCESS', 'SUCCESSFUL', 'PAYMENT_SUCCESS', 'PAYMENT SUCCESS', 'PAYMENT-SUCCESS', 'PAYMENT_SUCCESSFUL', 'PAYMENT SUCCESSFUL', 'PAYMENT-SUCCESSFUL', 'COMPLETED', 'COMPLETE', 'DONE')
+          OR (regexp_replace(upper(trim(COALESCE(o.provider_payment_status, ''))), '[\\s_-]+', '_', 'g')
+                IN ('PAID', 'PAID_FULL', 'FULLY_PAID', 'SUCCESS', 'SUCCESSFUL', 'PAYMENT_SUCCESS', 'PAYMENT_SUCCESSFUL', 'COMPLETED', 'COMPLETE', 'DONE')
               AND NOT ${providerPaidSql}
               AND o.status <> 'TICKETED')
           OR (${paidNotTicketed} AND NOT ${ticketingEligible}

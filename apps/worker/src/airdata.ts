@@ -655,7 +655,7 @@ function firstCode(max: number, ...values: unknown[]): string | null {
  *  separator) read as unpaid invited a second QR scan for money
  *  already taken. PAID_PARTIAL stays unpaid: part payment is not
  *  enough. Keep every mirror (notify/hold/api/web + SQL) in step. */
-const PAID_STATUS_RE = /^(PAID|PAID[_ -]FULL|FULLY[_ -]PAID|SUCCESS|SUCCESSFUL|PAYMENT[_ -]SUCCESS(FUL)?|COMPLETED|COMPLETE|DONE)$/;
+const PAID_STATUS_RE = /^(PAID|PAID[_\s-]+FULL|FULLY[_\s-]+PAID|SUCCESS|SUCCESSFUL|PAYMENT[_\s-]+SUCCESS(FUL)?|COMPLETED|COMPLETE|DONE)$/;
 const isPaidStatus = (s: string): boolean =>
   PAID_STATUS_RE.test(s.trim().toUpperCase());
 
@@ -1024,7 +1024,7 @@ const CANCELLED_RE =
  *  PAYMENT_SUCCESS) so the SQL PAID-like mirrors match what the
  *  TS regexes accepted. */
 export function normalizePaymentStatus(v: string): string | null {
-  const s = v.trim().toUpperCase().replace(/[\s-]+/g, "_");
+  const s = v.trim().toUpperCase().replace(/[\s_-]+/g, "_");
   return s ? s.slice(0, 64) : null;
 }
 

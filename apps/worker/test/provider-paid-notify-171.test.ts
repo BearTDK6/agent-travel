@@ -65,10 +65,12 @@ describe("isProviderPaidStatus (#171)", () => {
   it("PAID-like only, case/space tolerant", () => {
     for (const s of ["PAID", " success ", "Completed", "PAID_FULL",
       "Paid Full", "FULLY-PAID", "SUCCESSFUL", "PAYMENT_SUCCESS",
-      "Payment Successful", "COMPLETE"]) {
+      "Payment Successful", "COMPLETE",
+      "PAID  FULL", "PAID\tFULL", "PAID - FULL", "PAID__FULL"]) {
       expect(isProviderPaidStatus(s)).toBe(true);
     }
-    for (const s of [null, undefined, "", "PENDING_PAYMENT", "UNPAID", "PAID_PARTIAL"]) {
+    for (const s of [null, undefined, "", "PENDING_PAYMENT", "UNPAID", "PAID_PARTIAL",
+      "UNPAID_FULL", "PAID_FULLY", "PAYMENT_UNSUCCESSFUL", "INCOMPLETE"]) {
       expect(isProviderPaidStatus(s)).toBe(false);
     }
   });
@@ -271,7 +273,7 @@ describe("enqueueDueReminders sweep (#171)", () => {
     expect(queued).toBe(2);
     expect(kinds).toEqual(["HOLD_EXPIRY_REMINDER", "PROVIDER_PAID_HELD"]);
     const reminderSql = sql.find((s) => s.includes("hold_until >")) ?? "";
-    expect(reminderSql).toContain("NOT (upper(trim(COALESCE(provider_payment_status, '')))");
+    expect(reminderSql).toContain("NOT (regexp_replace(upper(trim(COALESCE(provider_payment_status, '')))");
     expect(reminderSql).toContain("'PAID', 'PAID_FULL'");
     const backfillSql = sql.find((s) => s.includes("':PROVIDER_PAID_HELD'")) ?? "";
     expect(backfillSql).toContain("status = 'HELD'");

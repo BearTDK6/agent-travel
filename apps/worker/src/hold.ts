@@ -1311,10 +1311,10 @@ async function recordProviderPaymentStatus(
   if (status === undefined) return;
   await client.query(
     `UPDATE orders SET provider_payment_status = CASE
-       WHEN upper(trim(COALESCE(provider_payment_status, '')))
-              IN ('PAID', 'PAID_FULL', 'PAID FULL', 'PAID-FULL', 'FULLY_PAID', 'FULLY PAID', 'FULLY-PAID', 'SUCCESS', 'SUCCESSFUL', 'PAYMENT_SUCCESS', 'PAYMENT SUCCESS', 'PAYMENT-SUCCESS', 'PAYMENT_SUCCESSFUL', 'PAYMENT SUCCESSFUL', 'PAYMENT-SUCCESSFUL', 'COMPLETED', 'COMPLETE', 'DONE')
-            AND upper(trim(COALESCE($2, '')))
-              NOT IN ('PAID', 'PAID_FULL', 'PAID FULL', 'PAID-FULL', 'FULLY_PAID', 'FULLY PAID', 'FULLY-PAID', 'SUCCESS', 'SUCCESSFUL', 'PAYMENT_SUCCESS', 'PAYMENT SUCCESS', 'PAYMENT-SUCCESS', 'PAYMENT_SUCCESSFUL', 'PAYMENT SUCCESSFUL', 'PAYMENT-SUCCESSFUL', 'COMPLETED', 'COMPLETE', 'DONE')
+       WHEN regexp_replace(upper(trim(COALESCE(provider_payment_status, ''))), '[\\s_-]+', '_', 'g')
+              IN ('PAID', 'PAID_FULL', 'FULLY_PAID', 'SUCCESS', 'SUCCESSFUL', 'PAYMENT_SUCCESS', 'PAYMENT_SUCCESSFUL', 'COMPLETED', 'COMPLETE', 'DONE')
+            AND regexp_replace(upper(trim(COALESCE($2, ''))), '[\\s_-]+', '_', 'g')
+              NOT IN ('PAID', 'PAID_FULL', 'FULLY_PAID', 'SUCCESS', 'SUCCESSFUL', 'PAYMENT_SUCCESS', 'PAYMENT_SUCCESSFUL', 'COMPLETED', 'COMPLETE', 'DONE')
          THEN provider_payment_status
        ELSE $2
      END

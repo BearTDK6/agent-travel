@@ -539,7 +539,11 @@ describe("AirdataDevBookProvider (#162)", () => {
     // to "_" so the SQL PAID-like mirrors match.
     for (const paid of ["PAID_FULL", "Paid Full", "PAID-FULL",
       "FULLY_PAID", "fully paid", "SUCCESSFUL", "PAYMENT_SUCCESS",
-      "Payment Successful", "COMPLETE"]) {
+      "Payment Successful", "COMPLETE",
+      // QA #308: separator runs mean the same paid state — the
+      // stored canonical form already said so.
+      "PAID  FULL", "PAID\tFULL", "PAID - FULL", "PAID__FULL",
+      "Payment  Successful"]) {
       const provider = new AirdataDevBookProvider(CONFIG, (async () => ({
         ok: true, status: 200,
         json: async () => ({ ...QR_ORDER_RESPONSE, paymentStatus: paid }),

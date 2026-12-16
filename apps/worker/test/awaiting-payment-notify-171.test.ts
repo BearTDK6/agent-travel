@@ -336,7 +336,7 @@ describe("enqueueDueReminders awaiting-QR backfill (#171)", () => {
     const idx = sql.findIndex((s) => s.includes("':AWAITING_PAYMENT_QR'"));
     const backfillSql = sql[idx];
     expect(backfillSql).toContain("status = 'AWAITING_PAYMENT'");
-    expect(backfillSql).toContain("NOT (upper(trim(COALESCE(provider_payment_status, '')))");
+    expect(backfillSql).toContain("NOT (regexp_replace(upper(trim(COALESCE(provider_payment_status, '')))");
     expect(backfillSql).toContain("price_mismatch_at IS NULL");
     expect(backfillSql).toContain("schedule_changed_at IS NULL");
     expect(backfillSql).toContain("created_at >= $1::timestamptz");
