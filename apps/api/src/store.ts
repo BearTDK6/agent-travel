@@ -294,16 +294,30 @@ export function parseProviderPaymentInstructions(
       amount <= 0) {
     return null;
   }
+  // QA #289: mirror the worker parse (#171) on this defensive read —
+  // an overlong stored code is NO code, never a truncated one the
+  // traveller would copy into a transfer the webhook cannot match,
+  // and a numeric bank/payment code (legacy row) is kept as its
+  // decimal string; only a positive safe integer counts. The
+  // account NAME stays string-only.
   const text = (v: unknown, max: number): string | null => {
     const t = typeof v === "string" ? v.trim() : "";
-    return t ? t.slice(0, max) : null;
+    return t && t.length <= max ? t : null;
+  };
+  const code = (v: unknown, max: number): string | null => {
+    if (typeof v === "number") {
+      if (!Number.isSafeInteger(v) || v <= 0) return null;
+      const s = String(v);
+      return s.length <= max ? s : null;
+    }
+    return text(v, max);
   };
   return {
     qrCodeUrl,
-    bankCode: text(rec.bankCode, 64),
-    bankAccountNo: text(rec.bankAccountNo, 64),
+    bankCode: code(rec.bankCode, 64),
+    bankAccountNo: code(rec.bankAccountNo, 64),
     bankAccountName: text(rec.bankAccountName, 128),
-    paymentCode: text(rec.paymentCode, 128),
+    paymentCode: code(rec.paymentCode, 128),
     paymentAmountVnd: Math.round(amount),
   };
 }

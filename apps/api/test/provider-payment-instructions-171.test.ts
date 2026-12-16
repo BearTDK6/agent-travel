@@ -168,6 +168,44 @@ describe("#171 provider payment instructions exposure", () => {
     ]) {
       expect(parseProviderPaymentInstructions(bad)).toBeNull();
     }
+    // QA #289: the defensive read mirrors the worker parse — a
+    // numeric bank/payment code in a stored row is kept, garbage
+    // numbers and overlong codes read as null, never truncated
+    // into a wrong-but-plausible account / transfer content.
+    expect(parseProviderPaymentInstructions({
+      ...INSTRUCTIONS,
+      bankCode: 970422, bankAccountNo: 111222333, paymentCode: 424242,
+    })).toMatchObject({
+      bankCode: "970422", bankAccountNo: "111222333",
+      paymentCode: "424242",
+    });
+    for (const bad of [0, -1, 1.5, Number.NaN,
+      Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1]) {
+      expect(parseProviderPaymentInstructions({
+        ...INSTRUCTIONS, bankCode: bad, bankAccountNo: bad,
+        paymentCode: bad,
+      })).toMatchObject({
+        bankCode: null, bankAccountNo: null, paymentCode: null,
+      });
+    }
+    expect(parseProviderPaymentInstructions({
+      ...INSTRUCTIONS, bankAccountName: 12345,
+    })?.bankAccountName).toBeNull();
+    expect(parseProviderPaymentInstructions({
+      ...INSTRUCTIONS,
+      bankCode: "B".repeat(65), bankAccountNo: "1".repeat(65),
+      bankAccountName: "N".repeat(129), paymentCode: "P".repeat(129),
+    })).toMatchObject({
+      bankCode: null, bankAccountNo: null,
+      bankAccountName: null, paymentCode: null,
+    });
+    expect(parseProviderPaymentInstructions({
+      ...INSTRUCTIONS,
+      bankAccountNo: ` ${"1".repeat(64)} `,
+      paymentCode: "P".repeat(128),
+    })).toMatchObject({
+      bankAccountNo: "1".repeat(64), paymentCode: "P".repeat(128),
+    });
     expect(MIGRATION_SQL).toContain(
       "ALTER TABLE orders ADD COLUMN IF NOT EXISTS " +
       "provider_payment_instructions JSONB;");
