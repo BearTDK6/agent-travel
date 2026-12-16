@@ -1004,8 +1004,12 @@ export function parseBookingResponse(body: unknown): ParsedBooking | null {
  *  the other dead spellings count too: an EXPIRED hold, a VOIDED
  *  ticket or a REFUNDED/REFUND_PENDING payment is just as dead —
  *  matching only cancel/reject/fail reported it awaiting-payment
- *  with a scannable QR (or held, behind a stale HELD wrapper). */
-const CANCELLED_RE = /cancel|reject|fail|expir|void|refund/i;
+ *  with a scannable QR (or held, behind a stale HELD wrapper).
+ *  QA #306: live near-spellings are not dead — EXPIRING_SOON is
+ *  still payable, VOIDABLE/REFUNDABLE/NON_REFUNDABLE describe a
+ *  live ticket's terms, not its death. */
+const CANCELLED_RE =
+  /cancel|reject|fail|expir(?!ing)|void(?!able)|(?<!non[-_ ]?)refund(?!able)/i;
 
 /** #171: normalize provider paymentStatus for storage/display. */
 export function normalizePaymentStatus(v: string): string | null {

@@ -507,6 +507,23 @@ describe("AirdataDevBookProvider (#162)", () => {
       bookingCode: "DRAFT-TEST1", bookingStatus: "HELD",
       paymentStatus: "PENDING_PAYMENT",
     })).toMatchObject({ status: "HELD", paymentStatus: "PENDING_PAYMENT" });
+    // QA #306: live near-spellings are not dead — EXPIRING_SOON is
+    // still payable, VOIDABLE/REFUNDABLE/NON_REFUNDABLE describe a
+    // live ticket's terms. Book keeps inviting payment as usual.
+    for (const live of ["EXPIRING_SOON", "VOIDABLE", "REFUNDABLE",
+      "NON_REFUNDABLE"]) {
+      const provider = new AirdataDevBookProvider(CONFIG, (async () => ({
+        ok: true, status: 200,
+        json: async () => ({ ...QR_ORDER_RESPONSE, bookingStatus: live }),
+      })) as unknown as typeof fetch);
+      const booked = await provider.book(INPUT);
+      expect(booked.kind).not.toBe("rejected");
+      expect(booked).toMatchObject({
+        paymentInstructions: expect.objectContaining({
+          qrCodeUrl: expect.any(String),
+        }),
+      });
+    }
   });
 
   it("parsePaymentInstructions rejects non-https QR / bad amount (#171)", () => {
