@@ -133,10 +133,18 @@ describe("#171 provider-paid support operations", () => {
       order({ pnr: null }), tx("PAID"), NOW);
     expect(both.paymentState).toBe("paid");
     expect(both.discrepancyReasons).toContain("PROVIDER_PAID_NOT_HELD");
-    // TICKETED is the normal end state, not paid-not-held.
+    // #339: TICKETED is the normal end state, not paid-not-held —
+    // but the provider-collected amount stays on the books: support
+    // reads "paid" with the agency-held sum (manual agency-refund
+    // recording), never "none" / đã thu 0đ, and ticketed stays out
+    // of every queue with no gateway refund candidate.
     const ticketed = deriveSupportOperations(
       order({ status: "TICKETED" }), NO_FACTS, NOW);
-    expect(ticketed.paymentState).toBe("none");
+    expect(ticketed.paymentState).toBe("paid");
+    expect(ticketed.providerPaidAmountVnd).toBe(1_940_362);
+    expect(ticketed.paidAmountVnd).toBe(1_940_362);
+    expect(ticketed.queues).toEqual([]);
     expect(ticketed.discrepancyReasons).toEqual([]);
+    expect(ticketed.refundTransactionId).toBeNull();
   });
 });
