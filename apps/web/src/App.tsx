@@ -78,7 +78,8 @@ import {
   PROVIDER_PAID_CANCEL_REFUND_NOTICE, PROVIDER_PAID_NOT_HELD_NOTICE,
   PROVIDER_PAID_NOT_TICKETED_NOTICE, RECORDED_PAYMENT_NOT_TICKETED_NOTICE,
   RECORDED_PAYMENT_SUPPORT_NOTICE,
-  isProviderPaid, isProviderPaidNotHeld, isRecordedPayment, lookupProviderPaid,
+  isProviderPaid, isProviderPaidNotHeld, isRecordedPayment, lookupPaymentWording,
+  lookupProviderPaid,
   providerPaidCancelRefundVisible,
   recordedPaymentStage, recordedRefundBanner,
   partialBannerCheckSuffix, paymentBlockedException, serviceFeeNote,
@@ -3212,12 +3213,9 @@ function LookupScreen(p: { config: SystemConfig; onNewBooking: () => void }) {
             order.bookedTotalPriceVnd !== order.totalPriceVnd && (
             <div><dt>Tổng tiền hãng xác nhận</dt><dd>{formatVnd(order.bookedTotalPriceVnd)}</dd></div>
           )}
-          {lookupProviderPaid(order) || isRecordedPayment(order) ? (
+          {lookupPaymentWording(order) ? (
             <div><dt>Thanh toán</dt>
-              <dd>{lookupProviderPaid(order)
-                ? "Đã ghi nhận thanh toán qua hãng/agency"
-                : "Đã ghi nhận thanh toán"} — vui lòng
-                không thanh toán lại cho đơn này</dd></div>
+              <dd>{lookupPaymentWording(order)}</dd></div>
           ) : (order.holdUntil || order.payBy) ? (
             <div><dt>Hạn giữ / thanh toán</dt>
               <dd>{formatDateTimeVi((order.holdUntil ?? order.payBy) as string)}</dd></div>
@@ -3233,12 +3231,10 @@ function LookupScreen(p: { config: SystemConfig; onNewBooking: () => void }) {
         {order.paymentStatus && (
           <div className="payment-box">
             <h3>Thanh toán (chỉ xem)</h3>
-            {(lookupProviderPaid(order) || isRecordedPayment(order)) &&
-              order.paymentStatus.status !== "PAID" ? (
-              <p>{lookupProviderPaid(order)
-                ? "Đã ghi nhận thanh toán qua hãng/agency"
-                : "Đã ghi nhận thanh toán"} — vui lòng
-                không thanh toán lại cho đơn này.</p>
+            {lookupPaymentWording(order) &&
+              (recordedRefundBanner(order) ||
+                order.paymentStatus.status !== "PAID") ? (
+              <p>{lookupPaymentWording(order)}.</p>
             ) : (
             <p>{paymentStatusLabel(order.paymentStatus.status)}
               {" · "}<strong>{formatVnd(order.paymentStatus.amountVnd)}</strong>

@@ -812,6 +812,34 @@ export function recordedRefundBanner(order: {
       : RECORDED_PAYMENT_SUPPORT_NOTICE,
   };
 }
+/** #377: lookup (OTP) payment wording — the facts row and the
+ *  read-only payment box. A recorded refund (#363 banner) outranks
+ *  the plain "payment recorded" reading: after a manual agency
+ *  refund the lookup still said "Đã ghi nhận thanh toán qua
+ *  hãng/agency" as if the money were awaiting ticketing. Channel
+ *  stays true via recordedRefundBanner; non-refund provider/gateway
+ *  wording is unchanged, and no recorded money returns null so the
+ *  lookup keeps its hold/pay deadline branch. */
+export function lookupPaymentWording(order: {
+  providerPaymentStatus?: string | null;
+  confirmation?: {
+    stage?: string; agencyRefundedTotalVnd?: number;
+  } | null;
+}): string | null {
+  const refund = recordedRefundBanner(order);
+  if (refund) {
+    return `${refund.label} — vui lòng không thanh toán lại cho đơn này`;
+  }
+  if (lookupProviderPaid(order)) {
+    return "Đã ghi nhận thanh toán qua hãng/agency — vui lòng " +
+      "không thanh toán lại cho đơn này";
+  }
+  if (isRecordedPayment(order)) {
+    return "Đã ghi nhận thanh toán — vui lòng không thanh toán " +
+      "lại cho đơn này";
+  }
+  return null;
+}
 /** #171: cancel/refund for provider-paid (Airdata QR) orders is a
  *  manual agency flow — the partner has no cancel/refund API and the
  *  money sits with the agency/airline, not the OTA gateway. The page
