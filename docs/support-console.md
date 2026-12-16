@@ -92,7 +92,11 @@ Mọi dòng danh sách và chi tiết đều kèm `operations` do máy chủ suy
   `paidAmountVnd`/`providerPaidAmountVnd` bằng 0, tuyệt đối không đọc
   là chưa thu tiền; deadline `payBy` của ca này hiện là “Hạn xác
   nhận giữ chỗ”, không phải “Hạn thanh toán”), `paidAmountVnd` (tổng
-  đã thu), `refundedTotalVnd` (tổng đã ghi hoàn), `refundableVnd`
+  đã thu), `refundedTotalVnd` (tổng đã ghi hoàn — gồm cả hoàn agency
+  thủ công đã ghi nhận `outcome=REFUNDED` khi tiền do hãng/agency giữ,
+  không cộng trùng tiền cổng; hoàn đủ đọc `refunded` và rời
+  `paid-not-ticketed`, hoàn một phần đọc `partially-refunded` +
+  `PARTIAL_REFUND`), `refundableVnd`
   (còn có thể ghi hoàn), `resultAt` (lúc ghi nhận thu tiền);
 - `ticketing`: `state` (`not-started`/`issuing`/`unknown`/`failed`/
   `ticketed`) và `documents` — chứng từ đã che `***last4`, chỉ có khi

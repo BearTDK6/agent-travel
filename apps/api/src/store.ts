@@ -580,6 +580,11 @@ export interface SupportOperationsFacts {
     expiresAt: string;
     createdAt: string;
   }[];
+  /** #355: cumulative manual agency refund recorded by support
+   *  (`[agency-refund] outcome=REFUNDED` notes). Only counted by the
+   *  derivation when the agency is the collecting rail
+   *  (providerPaidAmountVnd > 0), never on top of gateway money. */
+  agencyRefundedTotalVnd?: number;
   /** Latest ticketing attempt, or null when never initiated. */
   ticketing: {
     attemptId: string;
@@ -1046,6 +1051,23 @@ function checkTicketingEligibility(input: {
  * eligible PAID order waiting for staff is normal queue work, not a
  * discrepancy.
  */
+/** #355: cumulative recorded manual agency refund from support note
+ *  bodies — same exact structured shape the agency-refunds endpoint
+ *  writes and app.ts parses for the customer confirmation (#349).
+ *  Only outcome=REFUNDED counts; evidenceRef never leaves the note. */
+const AGENCY_REFUNDED_NOTE_RE =
+  /^\[agency-refund\] outcome=REFUNDED amountVnd=([0-9]+) evidenceRef=[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
+export function agencyRefundedTotalFromNotes(bodies: string[]): number {
+  let total = 0;
+  for (const body of bodies) {
+    const m = AGENCY_REFUNDED_NOTE_RE.exec(body.trim());
+    if (!m) continue;
+    const amountVnd = Number(m[1]);
+    if (Number.isSafeInteger(amountVnd) && amountVnd > 0) total += amountVnd;
+  }
+  return total;
+}
+
 export function deriveSupportOperations(
   order: Pick<OrderRecord,
     "status" | "pnr" | "holdUntil" | "payBy" | "totalPriceVnd" |
@@ -1091,9 +1113,18 @@ export function deriveSupportOperations(
     : 0;
   const paidAmountVnd = collected.reduce((sum, t) => sum + t.amountVnd, 0) +
     providerPaidAmountVnd;
+  // #355: a recorded manual agency refund is the only refund fact
+  // for provider-QR money — without it a fully-refunded order kept
+  // reading paymentState "paid" with the full amount refundable and
+  // stayed in paid-not-ticketed, and TICKETED never reached
+  // REFUNDED_AFTER_TICKETING. Counted only on the agency rail
+  // (providerPaidAmountVnd > 0 already means no gateway money was
+  // collected), so the two rails can never double-count.
   const refundedTotalVnd = facts.transactions.reduce(
     (sum, t) => sum + t.refundedTotalVnd, 0,
-  );
+  ) + (providerPaidAmountVnd > 0
+    ? Math.max(0, facts.agencyRefundedTotalVnd ?? 0)
+    : 0);
   const refundableVnd = Math.max(0, paidAmountVnd - refundedTotalVnd);
   const latePaidOpen = collected.some(
     (t) => t.status === "LATE_PAID" && t.refundedTotalVnd < t.amountVnd,
@@ -2119,6 +2150,11 @@ export class InMemoryStore implements Store {
       .filter((a) => a.orderId === orderId)
       .at(-1);
     return {
+      agencyRefundedTotalVnd: agencyRefundedTotalFromNotes(
+        this.supportNotes
+          .filter((n) => n.orderId === orderId)
+          .map((n) => n.body),
+      ),
       transactions: this.paymentTransactions
         .filter((t) => t.orderId === orderId)
         .map((t) => ({
@@ -3658,7 +3694,14 @@ export class PgStore implements Store {
       [orderId],
     );
     const attempt = attemptRows.rows[0] as Row | undefined;
+    const noteRows = await this.pool.query(
+      `SELECT body FROM support_notes WHERE order_id = $1`,
+      [orderId],
+    );
     return {
+      agencyRefundedTotalVnd: agencyRefundedTotalFromNotes(
+        (noteRows.rows as Row[]).map((r) => String(r.body)),
+      ),
       transactions: (txRows.rows as Row[]).map((r) => ({
         paymentTransactionId: String(r.id),
         status: r.status as PaymentTransactionStatus,
@@ -3737,7 +3780,19 @@ export class PgStore implements Store {
              ELSE 0 END
              AS paid_amount,
            COALESCE((SELECT SUM(r.amount_vnd) FROM payment_refunds r
-                     WHERE r.order_id = o.id), 0) AS refunded_total,
+                     WHERE r.order_id = o.id), 0)
+           -- #355 mirror: recorded manual agency refund counts only
+           -- on the agency rail (provider-paid, no gateway money).
+           + CASE WHEN ${providerPaidSql} AND NOT EXISTS (
+               SELECT 1 FROM payment_transactions gt
+               WHERE gt.order_id = o.id
+                 AND gt.status IN ('PAID', 'LATE_PAID', 'REFUNDED'))
+             THEN COALESCE((SELECT SUM(
+                    (substring(btrim(n.body) from
+                      '^\\[agency-refund\\] outcome=REFUNDED amountVnd=([0-9]+) evidenceRef=[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$'))::bigint)
+                    FROM support_notes n WHERE n.order_id = o.id), 0)
+             ELSE 0 END
+             AS refunded_total,
            EXISTS (
              SELECT 1 FROM payment_transactions lt
              WHERE lt.order_id = o.id AND lt.status = 'LATE_PAID'

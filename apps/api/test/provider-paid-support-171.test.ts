@@ -7,6 +7,7 @@
  */
 import { describe, expect, it } from "vitest";
 import {
+  agencyRefundedTotalFromNotes,
   deriveSupportOperations,
   type SupportOperationsFacts,
 } from "../src/store.js";
@@ -171,5 +172,52 @@ describe("#171 provider-paid support operations", () => {
     expect(held.paymentState).toBe("provider-paid-not-held");
     expect(held.providerPaidAmountVnd).toBe(0);
     expect(held.discrepancyReasons).toEqual(["PROVIDER_PAID_NOT_HELD"]);
+  });
+
+  it("#355 recorded agency refund drives support state and queues", () => {
+    const facts = (agencyRefundedTotalVnd: number): SupportOperationsFacts =>
+      ({ transactions: [], ticketing: null, agencyRefundedTotalVnd });
+    // Full manual agency refund on HELD + PNR: resolved, not "paid"
+    // with the full amount still refundable in paid-not-ticketed.
+    const full = deriveSupportOperations(order(), facts(1_940_362), NOW);
+    expect(full.paymentState).toBe("refunded");
+    expect(full.refundedTotalVnd).toBe(1_940_362);
+    expect(full.refundableVnd).toBe(0);
+    expect(full.queues).toEqual([]);
+    expect(full.discrepancyReasons).toEqual([]);
+    // Partial: remainder stays manual agency work.
+    const partial = deriveSupportOperations(order(), facts(900_000), NOW);
+    expect(partial.paymentState).toBe("partially-refunded");
+    expect(partial.refundableVnd).toBe(1_040_362);
+    expect(partial.queues).toEqual(["paid-not-ticketed", "discrepancy"]);
+    expect(partial.discrepancyReasons).toEqual(["PARTIAL_REFUND"]);
+    // Ticketed + fully agency-refunded surfaces for void/recovery.
+    const ticketed = deriveSupportOperations(
+      order({ status: "TICKETED" }), facts(1_940_362), NOW);
+    expect(ticketed.paymentState).toBe("refunded");
+    expect(ticketed.discrepancyReasons)
+      .toEqual(["REFUNDED_AFTER_TICKETING"]);
+    // Gateway money collected: agency notes never double-count.
+    const gateway = deriveSupportOperations(order(), {
+      transactions: [{
+        paymentTransactionId: "tx-1", status: "PAID",
+        amountVnd: 1_940_362, currency: "VND", refundedTotalVnd: 0,
+        resultAt: NOW, expiresAt: NOW, createdAt: NOW,
+      }],
+      ticketing: null, agencyRefundedTotalVnd: 1_940_362,
+    }, NOW);
+    expect(gateway.providerPaidAmountVnd).toBe(0);
+    expect(gateway.refundedTotalVnd).toBe(0);
+    expect(gateway.paymentState).toBe("paid");
+  });
+
+  it("#355 only REFUNDED agency notes count toward the total", () => {
+    expect(agencyRefundedTotalFromNotes([
+      "[agency-refund] outcome=REFUNDED amountVnd=900000 evidenceRef=AG-1",
+      "[agency-refund] outcome=APPROVED amountVnd=1040362 evidenceRef=AG-2",
+      "[agency-refund] outcome=REFUNDED amountVnd=1040362 evidenceRef=AG-3",
+      "ghi chú thường",
+      "[agency-refund] outcome=REFUNDED amountVnd=0 evidenceRef=AG-4",
+    ])).toBe(1_940_362);
   });
 });

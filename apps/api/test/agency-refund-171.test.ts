@@ -151,9 +151,13 @@ describe("#171 manual agency refund recording", () => {
       "GET", `/api/v1/support/orders/${orderId}`, AGENT1_TOKEN);
     expect(after.body.notes.map((n: any) => n.body)).toContain(
       "[agency-refund] outcome=REFUNDED amountVnd=1900000 evidenceRef=AG-2026-001");
-    // Recording moves nothing: status + gateway refund totals intact.
+    // Recording moves nothing: order status intact. #355: the
+    // recorded agency refund now shows in support payment totals
+    // (partial here), instead of reading as nothing refunded.
     expect(record.status).toBe("HELD");
-    expect(after.body.operations.payment.refundedTotalVnd).toBe(0);
+    expect(after.body.operations.payment.refundedTotalVnd).toBe(1_900_000);
+    expect(after.body.operations.payment.state).toBe("partially-refunded");
+    expect(after.body.operations.payment.refundableVnd).toBe(40_362);
     const audit = store.supportAuditLog()
       .filter((e) => e.action === "AGENCY_REFUND");
     expect(audit).toHaveLength(1);
