@@ -449,10 +449,22 @@ export function orderPresentation(
         actions: ["SEARCH_AGAIN", "CONTACT_SUPPORT"],
       };
     }
+    // #409: the refund stage outranks ticketed in the confirmation
+    // summary, so a ticketed order with a partial recorded refund
+    // lands here too — it must not read "chưa có vé" (gateway tail)
+    // or leave the issued ticket reading as still flyable; same
+    // guard as the TICKET_ISSUED email (#405). Unticketed wording
+    // is unchanged.
+    const ticketedTail = status === "TICKETED"
+      ? " Vé đã xuất cho đơn này — vui lòng chưa dựa vào vé/đơn này " +
+        "để làm thủ tục bay cho tới khi bộ phận hỗ trợ xác nhận."
+      : null;
     return {
       nextStep: agency
-        ? "Agency đã ghi nhận hoàn thủ công một phần cho đơn này; phần còn lại (nếu có) vẫn xử lý thủ công qua agency theo điều kiện gói cước, không cam kết trước số tiền/thời gian hoàn. Vui lòng KHÔNG thanh toán lại và không đặt lại — bộ phận hỗ trợ sẽ liên hệ với bạn."
-        : "Khoản thanh toán của đơn này đã được ghi nhận và đang chờ bộ phận hỗ trợ đối soát/xử lý hoàn. Vui lòng KHÔNG thanh toán lại và không đặt lại — bộ phận hỗ trợ sẽ liên hệ với bạn. Đơn này chưa có vé.",
+        ? "Agency đã ghi nhận hoàn thủ công một phần cho đơn này; phần còn lại (nếu có) vẫn xử lý thủ công qua agency theo điều kiện gói cước, không cam kết trước số tiền/thời gian hoàn. Vui lòng KHÔNG thanh toán lại và không đặt lại — bộ phận hỗ trợ sẽ liên hệ với bạn." +
+          (ticketedTail ?? "")
+        : "Khoản thanh toán của đơn này đã được ghi nhận và đang chờ bộ phận hỗ trợ đối soát/xử lý hoàn. Vui lòng KHÔNG thanh toán lại và không đặt lại — bộ phận hỗ trợ sẽ liên hệ với bạn." +
+          (ticketedTail ?? " Đơn này chưa có vé."),
       actions: ["CONTACT_SUPPORT"],
     };
   }
