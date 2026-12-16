@@ -794,6 +794,7 @@ export const AGENCY_REFUND_PROCESSING_NOTICE =
  *  recorded (#349), never for gateway money. Null when no refund
  *  stage, so every non-refund banner keeps its prior wording. */
 export function recordedRefundBanner(order: {
+  status?: string;
   confirmation?: {
     stage?: string; agencyRefundedTotalVnd?: number;
   } | null;
@@ -809,13 +810,28 @@ export function recordedRefundBanner(order: {
       notice: agency ? AGENCY_REFUNDED_NOTICE : REFUNDED_NOTICE,
     };
   }
+  // #413: the refund stage outranks ticketed, so a TICKETED order
+  // with a partial recorded refund lands here too — the gateway
+  // notice must not read "chưa có vé" and the issued ticket must
+  // not read as still flyable (mirrors API nextStep #409, the
+  // TICKET_ISSUED email #405 and the itinerary link #411).
+  // Unticketed wording is unchanged.
+  const ticketedTail = order.status === "TICKETED"
+    ? " Vé đã xuất cho đơn này — vui lòng chưa dựa vào vé/đơn này " +
+      "để làm thủ tục bay cho tới khi bộ phận hỗ trợ xác nhận."
+    : null;
   return {
     label: agency
       ? "Agency đã ghi nhận hoàn thủ công một phần"
       : "Đã ghi nhận thanh toán — đang chờ hỗ trợ đối soát",
     notice: agency
-      ? AGENCY_REFUND_PROCESSING_NOTICE
-      : RECORDED_PAYMENT_SUPPORT_NOTICE,
+      ? AGENCY_REFUND_PROCESSING_NOTICE + (ticketedTail ?? "")
+      : ticketedTail
+        ? "Khoản thanh toán của đơn này đã được ghi nhận và đang chờ " +
+          "bộ phận hỗ trợ đối soát/xử lý hoàn. Vui lòng KHÔNG thanh " +
+          "toán lại và không đặt lại — bộ phận hỗ trợ sẽ liên hệ với " +
+          "bạn." + ticketedTail
+        : RECORDED_PAYMENT_SUPPORT_NOTICE,
   };
 }
 /** #377: lookup (OTP) payment wording — the facts row and the
