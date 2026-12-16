@@ -2403,8 +2403,9 @@ function OrderLegsPanel(p: {
                 {" · "}{formatDateTimeVi(r.flight.departureAt)} – {formatTime(r.flight.arrivalAt)}</>
             )}
             {r.status && <> · trạng thái: {r.status}</>}
-            {r.pnr?.trim() && <> · PNR: <strong className="hold-code">{r.pnr.trim()}</strong></>}
-            {r.holdCode && <> · mã giữ chỗ: <strong className="hold-code">{r.holdCode}</strong></>}
+            {/* #495: per-leg code labels reference-only after refund. */}
+            {r.pnr?.trim() && <> · PNR{p.refundReferenceOnly ? " (chỉ để đối chiếu)" : ""}: <strong className="hold-code">{r.pnr.trim()}</strong></>}
+            {r.holdCode && <> · mã giữ chỗ{p.refundReferenceOnly ? " (chỉ để đối chiếu)" : ""}: <strong className="hold-code">{r.holdCode}</strong></>}
             {r.totalPriceVnd !== null && <> · tiền vé chiều này{p.refundReferenceOnly ? " (chỉ để đối chiếu)" : ""}: {formatVnd(r.totalPriceVnd)}</>}
             {r.holdUntil && <> · hạn giữ: {formatDateTimeVi(r.holdUntil)}</>}
             {r.payBy && <> · hạn thanh toán: {formatDateTimeVi(r.payBy)}</>}
@@ -2446,8 +2447,9 @@ function RetrieveComparisonPanel(p: { order: Order }) {
         {view.legs.map((leg) => (
           <li key={leg.direction}>
             <strong>{leg.label}</strong> · trạng thái: {leg.status}
-            {leg.pnr?.trim() && <> · PNR: <strong className="hold-code">{leg.pnr.trim()}</strong></>}
-            {leg.holdCode && <> · mã giữ chỗ: <strong className="hold-code">{leg.holdCode}</strong></>}
+            {/* #495: retrieve code labels reference-only after refund. */}
+            {leg.pnr?.trim() && <> · {orderTotalLabel(p.order, "PNR")}: <strong className="hold-code">{leg.pnr.trim()}</strong></>}
+            {leg.holdCode && <> · {orderTotalLabel(p.order, "mã giữ chỗ")}: <strong className="hold-code">{leg.holdCode}</strong></>}
             {leg.totalPriceVnd !== null && <> · {orderTotalLabel(p.order, "tiền vé chiều này")}: {formatVnd(leg.totalPriceVnd)}</>}
             {leg.departureAt && <> · khởi hành {formatDateTimeVi(leg.departureAt)}</>}
             {leg.segments.length > 0 && (
