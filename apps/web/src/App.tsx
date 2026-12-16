@@ -80,7 +80,8 @@ import {
   RECORDED_PAYMENT_SUPPORT_NOTICE,
   confirmationSupportVisible,
   isProviderPaid, isProviderPaidNotHeld, isRecordedPayment, lookupPaymentWording,
-  lookupProviderPaid, lookupRefundFooterWording, newBookingActionVisible,
+  lookupPnrRefundNote, lookupProviderPaid, lookupRefundFooterWording,
+  newBookingActionVisible,
   providerPaidCancelRefundVisible,
   recordedPaymentStage, recordedRefundBanner,
   recordedRefundLegsCodeNote, retrieveComparisonRefundNote,
@@ -3232,7 +3233,12 @@ function LookupScreen(p: { config: SystemConfig; onNewBooking: () => void }) {
         <dl className="order-facts">
           <div><dt>Mã đơn</dt><dd>{order.orderCode}</dd></div>
           <div><dt>Trạng thái</dt><dd>{order.status}</dd></div>
-          {order.pnr?.trim() && <div><dt>Mã đặt chỗ (PNR)</dt><dd>{order.pnr.trim()}</dd></div>}
+          {order.pnr?.trim() && (<div><dt>Mã đặt chỗ (PNR)</dt><dd>{order.pnr.trim()}
+            {/* #435: reference-only note next to the PNR itself
+                once a refund is recorded. */}
+            {lookupPnrRefundNote(order) && (
+              <><br /><span className="muted">{lookupPnrRefundNote(order)}</span></>
+            )}</dd></div>)}
           <div><dt>Tổng tiền</dt><dd>{formatVnd(order.totalPriceVnd)}</dd></div>
           {serviceFeeNote(p.config.serviceFeeDisplay, order.serviceFeeVnd) && (
             <div><dt>{p.config.serviceFeeDisplay === "separate"

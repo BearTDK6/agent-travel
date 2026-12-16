@@ -1004,6 +1004,37 @@ export function newBookingActionVisible(order: {
 }): boolean {
   return order.confirmation?.stage !== "refund-processing";
 }
+/** #435: the OTP lookup facts table prints the order PNR bare at
+ *  the top of the screen. The reference-only code note (#389/#417)
+ *  lives in the per-leg panel, which does not render for a one-way
+ *  payload without leg detail and sits far below the facts row
+ *  when it does; the footer warning (#419) is the screen's last
+ *  word. The note must sit next to the PNR itself. Channel stays
+ *  true via the agency amount (#349); a partial refund keeps the
+ *  not-yet guard while support owns the remainder. Null when no
+ *  refund stage, so the facts row is unchanged. Recorded is not
+ *  banked: no arrival/timing promise. */
+export function lookupPnrRefundNote(order: {
+  confirmation?: {
+    stage?: string; agencyRefundedTotalVnd?: number;
+  } | null;
+}): string | null {
+  const stage = order.confirmation?.stage;
+  if (stage !== "refunded" && stage !== "refund-processing") return null;
+  const agency = (order.confirmation?.agencyRefundedTotalVnd ?? 0) > 0;
+  if (stage === "refunded") {
+    return (agency
+      ? "Agency đã ghi nhận hoàn thủ công đủ"
+      : "Khoản hoàn đã được ghi nhận đầy đủ") +
+      " — mã này chỉ còn để đối chiếu, vui lòng không dựa vào " +
+      "mã này để làm thủ tục bay.";
+  }
+  return (agency
+    ? "Agency đã ghi nhận hoàn thủ công một phần"
+    : "Một phần tiền đã được ghi nhận hoàn") +
+    " — mã này chỉ để đối chiếu, vui lòng chưa dựa vào mã này " +
+    "để làm thủ tục bay cho tới khi bộ phận hỗ trợ xác nhận.";
+}
 /** #171: cancel/refund for provider-paid (Airdata QR) orders is a
  *  manual agency flow — the partner has no cancel/refund API and the
  *  money sits with the agency/airline, not the OTA gateway. The page
