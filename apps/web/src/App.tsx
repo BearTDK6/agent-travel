@@ -83,7 +83,7 @@ import {
   lookupProviderPaid, lookupRefundFooterWording,
   providerPaidCancelRefundVisible,
   recordedPaymentStage, recordedRefundBanner,
-  retrieveComparisonRefundNote,
+  recordedRefundLegsCodeNote, retrieveComparisonRefundNote,
   partialBannerCheckSuffix, paymentBlockedException, serviceFeeNote,
   AWAITING_PAYMENT_QR_IMAGE_ERROR_NOTICE, AWAITING_PAYMENT_QR_NOTICE,
   AWAITING_PAYMENT_QR_REMAINDER_NOTICE, AWAITING_PAYMENT_QR_SCAN_NOTICE,
@@ -2370,6 +2370,8 @@ function OrderLegsPanel(p: {
   paymentBlocked?: boolean;
   /** #369: recorded refund — hide per-leg hold deadlines. */
   hideHoldUntil?: boolean;
+  /** #389: recorded refund — PNR/hold codes are reference-only. */
+  refundCodeNote?: string | null;
 }) {
   const rows = orderLegRows(
     { legs: p.legs, offer: p.offer },
@@ -2400,6 +2402,10 @@ function OrderLegsPanel(p: {
           </li>
         ))}
       </ul>
+      {p.refundCodeNote &&
+        rows.some((r) => r.pnr?.trim() || r.holdCode) && (
+        <p className="alert warn" role="alert">{p.refundCodeNote}</p>
+      )}
       {p.paymentBlocked && (
         <p className="alert warn" role="alert">Thanh toán đang tạm khóa vì đơn chưa
           được xác nhận đầy đủ cả hai chiều — vui lòng chưa thanh toán và không đặt lại.</p>
@@ -3012,6 +3018,7 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
       {order.offer && (<><h3>Hành trình</h3><OfferSummary offer={order.offer} /></>)}
       <OrderLegsPanel legs={order.legs} offer={order.offer}
         hideHoldUntil={Boolean(refundBanner)}
+        refundCodeNote={recordedRefundLegsCodeNote(order)}
         paymentBlocked={paymentBlockedException(order) && !isProviderPaid(order) &&
           !isProviderPaidNotHeld(order) && !isRecordedPayment(order)} />
       <RetrieveComparisonPanel order={order} />
@@ -3271,6 +3278,7 @@ function LookupScreen(p: { config: SystemConfig; onNewBooking: () => void }) {
             sends, masked contact stays masked). */}
         <OrderLegsPanel legs={order.legs} offer={order.offer}
           hideHoldUntil={Boolean(recordedRefundBanner(order))}
+          refundCodeNote={recordedRefundLegsCodeNote(order)}
           paymentBlocked={paymentBlockedException(order) && !isProviderPaid(order) &&
           !isProviderPaidNotHeld(order) && !isRecordedPayment(order)} />
         {order.passengers.length > 0 && (

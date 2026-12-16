@@ -873,6 +873,40 @@ export function retrieveComparisonRefundNote(order: {
     " — vui lòng chưa thanh toán thêm và không đặt lại cho tới " +
     "khi bộ phận hỗ trợ xác nhận.";
 }
+/** #389: per-leg panel note under a recorded refund. The legs
+ *  panel (order screen + OTP lookup) still prints each leg's
+ *  PNR/hold code bare, far below the refund banner (#363/#365) —
+ *  only its deadlines were hidden (#369/#375). A fully refunded
+ *  traveller must not read those codes as still flyable, and a
+ *  partial refund keeps the do-not-pay/rebook guard next to the
+ *  codes themselves. Channel stays true via the agency amount
+ *  (#349); null when no refund stage, so the panel is unchanged.
+ *  Recorded is not banked: no arrival/timing promise. */
+export function recordedRefundLegsCodeNote(order: {
+  confirmation?: {
+    stage?: string; agencyRefundedTotalVnd?: number;
+  } | null;
+}): string | null {
+  const stage = order.confirmation?.stage;
+  if (stage !== "refunded" && stage !== "refund-processing") return null;
+  const agency = (order.confirmation?.agencyRefundedTotalVnd ?? 0) > 0;
+  if (stage === "refunded") {
+    return (agency
+      ? "Agency đã ghi nhận hoàn thủ công đủ cho đơn này"
+      : "Đơn này đã được ghi nhận hoàn tiền đầy đủ") +
+      " — PNR/mã giữ chỗ từng chiều ở trên chỉ còn để đối chiếu, " +
+      "vui lòng không dựa vào các mã này để làm thủ tục bay. " +
+      "Nếu vẫn cần đi, bạn có thể đặt chuyến mới.";
+  }
+  return (agency
+    ? "Agency đã ghi nhận hoàn thủ công một phần cho đơn này; " +
+      "phần còn lại (nếu có) vẫn xử lý thủ công qua agency"
+    : "Một phần tiền của đơn này đã được ghi nhận hoàn; phần " +
+      "còn lại bộ phận hỗ trợ đang xử lý") +
+    " — PNR/mã giữ chỗ từng chiều ở trên chỉ để đối chiếu, vui " +
+    "lòng chưa thanh toán thêm và không đặt lại cho tới khi bộ " +
+    "phận hỗ trợ xác nhận.";
+}
 /** #387: confirmation-panel support line. The refunded banner /
  *  guidance (#359/#363) tell a fully refunded traveller to contact
  *  the support channel with the order code if needed, but the panel
