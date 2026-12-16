@@ -592,10 +592,14 @@ export function renderNotification(
           ...(refundHoldWarning ? [refundHoldWarning] : []),
           total,
           // #401: fully refunded — stop inviting an OTP lookup for
-          // a booking code that must not be flown on.
+          // a booking code that must not be flown on. #459: a
+          // partial refund keeps the lookup reference-only instead
+          // of inviting the traveller to fetch the full code.
           ...(refundFully
             ? []
-            : ["Mã đặt chỗ đầy đủ chỉ hiển thị khi bạn tra cứu đơn và xác thực OTP."]),
+            : refundLine
+              ? ["Bạn có thể tra cứu đơn và xác thực OTP chỉ để đối chiếu trạng thái hoàn — không dùng mã đặt chỗ của đơn này để làm thủ tục bay."]
+              : ["Mã đặt chỗ đầy đủ chỉ hiển thị khi bạn tra cứu đơn và xác thực OTP."]),
           ...(manualLine ? [manualLine] : []),
           support,
           sign,
@@ -613,7 +617,14 @@ export function renderNotification(
             : ["Vui lòng KHÔNG thanh toán lại và không đặt lại đơn này. Hệ thống đang kiểm tra lại với hãng và bộ phận hỗ trợ sẽ liên hệ nếu cần."]),
           ...(refundHoldWarning ? [refundHoldWarning] : []),
           total,
-          "Tra cứu đơn và xác thực OTP để xem trạng thái mới nhất của đơn.",
+          // #459: same lookup rule as PROVIDER_PAID_HELD — fully
+          // refunded drops the OTP invite, partial keeps it
+          // reference-only for the refund status.
+          ...(refundFully
+            ? []
+            : refundLine
+              ? ["Bạn có thể tra cứu đơn và xác thực OTP chỉ để đối chiếu trạng thái hoàn — không dùng mã đặt chỗ của đơn này để làm thủ tục bay."]
+              : ["Tra cứu đơn và xác thực OTP để xem trạng thái mới nhất của đơn."]),
           ...(manualLine ? [manualLine] : []),
           support,
           sign,
