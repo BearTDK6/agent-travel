@@ -2892,9 +2892,11 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
         {tracking.category === "unknown" && order.status !== "UNKNOWN" && order.status !== "SUPPORT_REVIEW" && (
           <div className="status-banner info">
             <h2>Đang kiểm tra đặt chỗ</h2>
-            <p><strong>Vui lòng không đặt lại và chưa thanh toán.</strong> Trạng thái đơn ({order.status})
+            <p><strong>{isProviderPaidNotHeld(order)
+              ? "Đã ghi nhận thanh toán — vui lòng không thanh toán lại và không đặt lại."
+              : "Vui lòng không đặt lại và chưa thanh toán."}</strong> Trạng thái đơn ({order.status})
               chưa xác định được và chưa có vé, hệ thống đang kiểm tra lại{polling ? "…" : "."}</p>
-            {order.nextStep && <p>{order.nextStep}</p>}
+            {!isProviderPaidNotHeld(order) && order.nextStep && <p>{order.nextStep}</p>}
           </div>
         )}
       </div>

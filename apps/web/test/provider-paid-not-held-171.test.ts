@@ -204,4 +204,15 @@ describe("App status banners provider-paid-not-held (#171)", () => {
     expect(app).toContain(
       '"Chưa có khoản thanh toán nào phát sinh cho đơn này và chưa có vé."');
   });
+
+  it("fallback unknown-status banner also gates the unpaid claim", () => {
+    const app = readFileSync(
+      new URL("../src/App.tsx", import.meta.url), "utf8");
+    const start = app.indexOf('tracking.category === "unknown"');
+    const block = app.slice(start, app.indexOf("</div>", start));
+    expect(block).toContain("isProviderPaidNotHeld(order)");
+    expect(block).toContain("không thanh toán lại");
+    expect(block).toContain(
+      "!isProviderPaidNotHeld(order) && order.nextStep");
+  });
 });
