@@ -511,9 +511,12 @@ describe("AirdataDevBookProvider (#162)", () => {
     // still payable, VOIDABLE/REFUNDABLE/NON_REFUNDABLE describe a
     // live ticket's terms. Same for CANCELLABLE/CANCELABLE/
     // NON_CANCELLABLE. Book keeps inviting payment as usual.
+    // QA #307: noun forms CANCELLABILITY/REFUNDABILITY/VOIDABILITY
+    // are the same live terms.
     for (const live of ["EXPIRING_SOON", "VOIDABLE", "REFUNDABLE",
       "NON_REFUNDABLE", "CANCELLABLE", "CANCELABLE",
-      "NON_CANCELLABLE"]) {
+      "NON_CANCELLABLE", "CANCELLABILITY", "CANCELABILITY",
+      "REFUNDABILITY", "VOIDABILITY"]) {
       const provider = new AirdataDevBookProvider(CONFIG, (async () => ({
         ok: true, status: 200,
         json: async () => ({ ...QR_ORDER_RESPONSE, bookingStatus: live }),
