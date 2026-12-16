@@ -2394,7 +2394,8 @@ function OrderLegsPanel(p: {
   if (rows.length < 2 && !hasLegDetail) return null;
   return (
     <div className="order-legs">
-      <h3>{rows.length > 1 ? "Từng chiều của đơn khứ hồi" : "Chi tiết chiều bay"}</h3>
+      {/* #499: panel title reference-only after recorded refund. */}
+      <h3>{rows.length > 1 ? "Từng chiều của đơn khứ hồi" : "Chi tiết chiều bay"}{p.refundReferenceOnly ? " (chỉ để đối chiếu)" : ""}</h3>
       <ul>
         {rows.map((r) => (
           <li key={r.direction}>
@@ -3034,7 +3035,7 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
             <dd>{formatVnd(order.serviceFeeVnd as number)}</dd></div>
         )}
       </dl>
-      {order.offer && (<><h3>Hành trình</h3><OfferSummary offer={order.offer} /></>)}
+      {order.offer && (<><h3>{orderTotalLabel(order, "Hành trình")}</h3><OfferSummary offer={order.offer} /></>)}
       <OrderLegsPanel legs={order.legs} offer={order.offer}
         hideHoldUntil={Boolean(refundBanner)}
         refundReferenceOnly={Boolean(recordedRefundBanner(order))}
@@ -3044,7 +3045,7 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
       <RetrieveComparisonPanel order={order} />
       {order.passengers && order.passengers.length > 0 && (
         <>
-          <h3>Hành khách</h3>
+          <h3>{orderTotalLabel(order, "Hành khách")}</h3>
           <ul className="passenger-list">
             {order.passengers.map((x, i) => (
               <li key={i}>{x.lastName} {x.firstName} — {PASSENGER_LABEL[x.type] ?? x.type}
@@ -3301,7 +3302,7 @@ function LookupScreen(p: { config: SystemConfig; onNewBooking: () => void }) {
         <ConfirmationPanel config={p.config} confirmation={order.confirmation}
           orderStatus={order.status}
           legs={order.legs} passengers={order.passengers} readOnly />
-        <h3>Hành trình</h3>
+        <h3>{orderTotalLabel(order, "Hành trình")}</h3>
         <OfferSummary offer={order.offer} />
         {/* OTA-RT-01: same per-leg panel as the order screen (read-only
             here; the lookup view carries whatever leg fields the API
@@ -3314,7 +3315,7 @@ function LookupScreen(p: { config: SystemConfig; onNewBooking: () => void }) {
           !isProviderPaidNotHeld(order) && !isRecordedPayment(order)} />
         {order.passengers.length > 0 && (
           <>
-            <h3>Hành khách</h3>
+            <h3>{orderTotalLabel(order, "Hành khách")}</h3>
             <ul className="passenger-list">
               {order.passengers.map((x, i) => (
                 <li key={i}>{x.lastName} {x.firstName} — {PASSENGER_LABEL[x.type] ?? x.type}</li>
