@@ -656,6 +656,10 @@ export function renderNotification(
           anyPaid
             ? receiptLine
             : "Vui lòng chưa thanh toán và không đặt lại — bộ phận hỗ trợ đang xử lý và sẽ liên hệ với bạn.",
+          // #403: a recorded refund outranks the held-leg /
+          // new-time / confirmed-price opening above — warn not
+          // to fly on this order (mirrors #401).
+          ...(refundHoldWarning ? [refundHoldWarning] : []),
           // #393: fully recorded refund — nothing left to process
           // on this order; partial keeps the follow-up.
           ...(anyPaid && !refundFully
@@ -673,6 +677,10 @@ export function renderNotification(
           anyPaid
             ? receiptLine
             : "Vui lòng chưa thanh toán — bộ phận hỗ trợ sẽ liên hệ để xác nhận giờ bay mới với bạn.",
+          // #403: a recorded refund outranks the held-leg /
+          // new-time / confirmed-price opening above — warn not
+          // to fly on this order (mirrors #401).
+          ...(refundHoldWarning ? [refundHoldWarning] : []),
           // #391: fully recorded refund — no new departure time
           // left to confirm; the refund line above already says
           // to book a new trip. Partial keeps the follow-up.
@@ -691,6 +699,10 @@ export function renderNotification(
           anyPaid
             ? receiptLine
             : "Vui lòng chưa thanh toán và không đặt lại — bộ phận hỗ trợ đang kiểm tra chênh lệch và sẽ liên hệ với bạn trước khi thu tiền.",
+          // #403: a recorded refund outranks the held-leg /
+          // new-time / confirmed-price opening above — warn not
+          // to fly on this order (mirrors #401).
+          ...(refundHoldWarning ? [refundHoldWarning] : []),
           // #391: fully recorded refund — no fare difference left
           // to check or collect; partial keeps the follow-up.
           ...(anyPaid && !refundFully
