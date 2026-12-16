@@ -492,9 +492,29 @@ export function renderNotification(
         `${gatewayRefundFully ? "đủ" : "một phần"} đơn ${payload.maskedOrderCode}`
       : null;
   const receiptLine = refundLine ?? paidReceipt;
+  // #401: a gateway-rail partial refund keeps the generic manual
+  // follow-up — PROVIDER_PAID_* kinds imply the agency rail for the
+  // paid wording, but must not claim the agency holds gateway money.
   const manualLine = refundLine
-    ? (refundFully ? null : paidManual)
+    ? (refundFully ? null
+      : gatewayRefundLine
+        ? "Nếu cần hủy/hoàn hoặc xử lý chênh lệch, bộ phận hỗ trợ sẽ " +
+          "xử lý thủ công theo điều kiện gói cước — không tự động " +
+          "trên trang và không cam kết trước số tiền/thời gian hoàn."
+        : paidManual)
     : paidManual;
+  // #401: hold-asserting emails (ORDER_HELD / PROVIDER_PAID_*) must
+  // not read as a still-usable hold once a refund is recorded —
+  // fully recorded: the hold/booking code is reconciliation-only,
+  // never something to check in with (mirrors web #385/#389 and
+  // TICKET_ISSUED #383); partial: not usable until support confirms.
+  const refundHoldWarning = refundLine
+    ? refundFully
+      ? "Vui lòng không dựa vào chỗ/mã đặt chỗ của đơn này để làm " +
+        "thủ tục bay — mã chỉ để đối chiếu."
+      : "Vui lòng chưa dựa vào đơn này để làm thủ tục bay cho tới " +
+        "khi bộ phận hỗ trợ xác nhận."
+    : null;
   switch (kind) {
     case "ORDER_HELD":
       // #399: queued before a recorded refund — never urge payment
@@ -502,8 +522,9 @@ export function renderNotification(
       return {
         subject: refundSubject ?? `[${brand.brandName}] Đã giữ chỗ đơn ${payload.maskedOrderCode}`,
         body: refundLine ? [
-          `Đơn ${payload.maskedOrderCode}${route}${depart} đã được giữ chỗ.`,
+          `Đơn ${payload.maskedOrderCode}${route}${depart} không còn cần thanh toán để giữ chỗ.`,
           refundLine,
+          ...(refundHoldWarning ? [refundHoldWarning] : []),
           ...(manualLine ? [manualLine] : []),
           total,
           support,
@@ -551,10 +572,20 @@ export function renderNotification(
       return {
         subject: refundSubject ?? `[${brand.brandName}] Đã ghi nhận thanh toán và giữ chỗ đơn ${payload.maskedOrderCode}`,
         body: [
-          `Đơn ${payload.maskedOrderCode}${route}${depart} đã được ghi nhận thanh toán qua kênh của hãng/agency và đã giữ chỗ.`,
+          // #401: with a recorded refund the opening must not claim
+          // a still-usable paid hold; the refund line below carries
+          // the rail-specific detail.
+          refundLine
+            ? `Đơn ${payload.maskedOrderCode}${route}${depart} đã có khoản hoàn được ghi nhận.`
+            : `Đơn ${payload.maskedOrderCode}${route}${depart} đã được ghi nhận thanh toán qua kênh của hãng/agency và đã giữ chỗ.`,
           ...(refundLine ? [refundLine] : ["Vui lòng KHÔNG thanh toán lại cho đơn này."]),
+          ...(refundHoldWarning ? [refundHoldWarning] : []),
           total,
-          "Mã đặt chỗ đầy đủ chỉ hiển thị khi bạn tra cứu đơn và xác thực OTP.",
+          // #401: fully refunded — stop inviting an OTP lookup for
+          // a booking code that must not be flown on.
+          ...(refundFully
+            ? []
+            : ["Mã đặt chỗ đầy đủ chỉ hiển thị khi bạn tra cứu đơn và xác thực OTP."]),
           ...(manualLine ? [manualLine] : []),
           support,
           sign,
@@ -564,10 +595,13 @@ export function renderNotification(
       return {
         subject: refundSubject ?? `[${brand.brandName}] Đã ghi nhận thanh toán đơn ${payload.maskedOrderCode} — đang chờ hãng xác nhận giữ chỗ`,
         body: [
-          `Đơn ${payload.maskedOrderCode}${route}${depart} đã được ghi nhận thanh toán qua kênh của hãng/agency, nhưng hãng chưa xác nhận giữ chỗ/mã đặt chỗ cho đơn này.`,
+          refundLine
+            ? `Đơn ${payload.maskedOrderCode}${route}${depart} đã có khoản hoàn được ghi nhận.`
+            : `Đơn ${payload.maskedOrderCode}${route}${depart} đã được ghi nhận thanh toán qua kênh của hãng/agency, nhưng hãng chưa xác nhận giữ chỗ/mã đặt chỗ cho đơn này.`,
           ...(refundLine
             ? [refundLine]
             : ["Vui lòng KHÔNG thanh toán lại và không đặt lại đơn này. Hệ thống đang kiểm tra lại với hãng và bộ phận hỗ trợ sẽ liên hệ nếu cần."]),
+          ...(refundHoldWarning ? [refundHoldWarning] : []),
           total,
           "Tra cứu đơn và xác thực OTP để xem trạng thái mới nhất của đơn.",
           ...(manualLine ? [manualLine] : []),
