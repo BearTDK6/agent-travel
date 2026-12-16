@@ -1052,6 +1052,51 @@ describe("AirdataDevBookProvider (#162)", () => {
     });
   });
 
+  it("lone-record paxLists/itineraries/segments still cross-check (#171)", async () => {
+    // Swapped cardinality (QA #299 class) on the cross-check
+    // fields: a lone record instead of a one-element array used
+    // to empty passengerCount/flightNumbers, silently skipping
+    // the retrieve mismatch checks after QR payment.
+    const parsed = parseBookingResponse({
+      bookingCode: "DRAFT-TEST1",
+      paxLists: { firstName: "Van A", paxType: "ADULT" },
+      itineraries: { segments: { flightNumber: "9G855" } },
+    });
+    expect(parsed?.passengerCount).toBe(1);
+    expect(parsed?.flightNumbers).toEqual(["855"]);
+    // Mixed: array itineraries with lone-record segments, and a
+    // contentless lone record still falls through to the root.
+    expect(parseBookingResponse({
+      bookingCode: "DRAFT-TEST1",
+      itineraries: [{ segments: { flightNOP: "VN210" } }],
+    })?.flightNumbers).toEqual(["210"]);
+    expect(parseBookingResponse({
+      booking: { bookingCode: "DRAFT-TEST1", paxLists: null,
+        itineraries: { segments: [] } },
+      paxLists: [{}, {}],
+      itineraries: [{ segments: [{ flightNumber: "824" }] }],
+    })).toMatchObject({ passengerCount: 2, flightNumbers: ["824"] });
+    // The mismatch guard actually fires on the lone-record shape.
+    const provider = new AirdataDevBookProvider(CONFIG,
+      (async () => ({
+        ok: true, status: 200,
+        json: async () => ({
+          ...DRAFT_RESPONSE,
+          paxLists: { firstName: "Van A", paxType: "ADULT" },
+          itineraries: { segments: { flightNumber: "999" } },
+        }),
+      })) as unknown as typeof fetch);
+    expect(await provider.retrieve("DRAFT-TEST1", {
+      orderTotalVnd: INPUT.orderTotalVnd,
+      serviceFeeVnd: INPUT.serviceFeeVnd,
+      expectedPassengerCount: 1,
+      expectedFlightNumbers: ["855"],
+    })).toMatchObject({
+      found: false, kind: "inconclusive",
+      reason: "RETRIEVE_FLIGHT_MISMATCH",
+    });
+  });
+
   it("parseBookingResponse tolerates nested booking shape", () => {
     const parsed = parseBookingResponse({ booking: DRAFT_RESPONSE });
     expect(parsed?.bookingCode).toBe("DRAFT-TEST1");

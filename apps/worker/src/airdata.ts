@@ -685,18 +685,25 @@ export function parseBookingResponse(body: unknown): ParsedBooking | null {
   // schedule-change checks after QR payment. Count only record
   // passengers; take flight numbers from the first source that
   // actually yields some.
+  // #171: swapped cardinality (QA #299 class) on the cross-check
+  // fields too — a lone record for paxLists/itineraries/segments
+  // (one passenger, one leg, one segment) was dropped, so
+  // passengerCount/flightNumbers came back empty and retrieve
+  // silently skipped the passenger/flight mismatch checks after
+  // QR payment. Normalize to a candidate list; contentless
+  // records still fall through to the next source.
+  const recList = (v: unknown): Rec[] =>
+    (Array.isArray(v) ? v : [v]).filter(isRec);
   let passengerCount: number | null = null;
   for (const raw of sources.map((s) => s.paxLists)) {
-    if (!Array.isArray(raw)) continue;
-    const count = raw.filter(isRec).length;
+    const count = recList(raw).length;
     if (count) { passengerCount = count; break; }
   }
   let flightNumbers: string[] = [];
   for (const raw of sources.map((s) => s.itineraries)) {
-    if (!Array.isArray(raw)) continue;
     const found: string[] = [];
-    for (const it of raw.filter(isRec)) {
-      const segments = Array.isArray(it.segments) ? it.segments : [];
+    for (const it of recList(raw)) {
+      const segments = recList(it.segments);
       for (const s of segments.filter(isRec)) {
         // #171: flightDigits handles numeric flightNumber (855),
         // designator forms ("9G855") and garbage ("0"/"-1") alike.
