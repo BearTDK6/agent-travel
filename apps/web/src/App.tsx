@@ -3264,13 +3264,13 @@ function LookupScreen(p: { config: SystemConfig; onNewBooking: () => void }) {
             <div><dt>{orderTotalLabel(order, "Tổng tiền hãng xác nhận")}</dt><dd>{formatVnd(order.bookedTotalPriceVnd)}</dd></div>
           )}
           {lookupPaymentWording(order) ? (
-            <div><dt>Thanh toán</dt>
+            <div><dt>{orderTotalLabel(order, "Thanh toán")}</dt>
               <dd>{lookupPaymentWording(order)}</dd></div>
           ) : (order.holdUntil || order.payBy) ? (
-            <div><dt>Hạn giữ / thanh toán</dt>
+            <div><dt>{orderTotalLabel(order, "Hạn giữ / thanh toán")}</dt>
               <dd>{formatDateTimeVi((order.holdUntil ?? order.payBy) as string)}</dd></div>
           ) : order.status === "HELD" ? (
-            <div><dt>Hạn giữ / thanh toán</dt>
+            <div><dt>{orderTotalLabel(order, "Hạn giữ / thanh toán")}</dt>
               <dd>Chưa được hãng xác nhận — vui lòng chưa thanh toán, liên hệ{" "}
                 {p.config.supportChannelLabel}
                 {p.config.supportPhone ? ` · ${p.config.supportPhone}` : ""}
