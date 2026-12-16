@@ -449,7 +449,10 @@ export function renderNotification(
         "đã được ghi nhận hoàn thủ công qua agency; phần còn lại " +
         "bộ phận hỗ trợ đang xử lý và sẽ liên hệ với bạn. Thời điểm " +
         "tiền về phụ thuộc hãng/agency xử lý — vui lòng KHÔNG thanh " +
-        "toán lại cho đơn này."
+        // #429: partial refund keeps the do-not-rebook guard the
+        // web/itinerary surfaces already carry (#417/#419/#421/#427).
+        "toán lại cho đơn này và chưa đặt lại cho tới khi bộ phận " +
+        "hỗ trợ xác nhận."
       : null;
   // #383: the same recorded-refund rule on the gateway rail
   // (`payment_refunds`, OTA-055) — an email queued before support
@@ -474,7 +477,9 @@ export function renderNotification(
           "đã được ghi nhận hoàn; phần còn lại bộ phận hỗ trợ đang " +
           "xử lý và sẽ liên hệ với bạn. Thời điểm tiền về tài khoản " +
           "phụ thuộc ngân hàng/cổng thanh toán xử lý — vui lòng " +
-          "KHÔNG thanh toán lại cho đơn này."
+          // #429: same do-not-rebook guard on the gateway rail.
+          "KHÔNG thanh toán lại cho đơn này và chưa đặt lại cho tới " +
+          "khi bộ phận hỗ trợ xác nhận."
         : null;
   const refundLine = agencyRefundLine ?? gatewayRefundLine;
   const refundFully = agencyRefundLine
