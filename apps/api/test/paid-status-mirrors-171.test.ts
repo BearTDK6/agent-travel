@@ -8,21 +8,59 @@
  * (same precedent as openapi-contract.test.ts) and pins every mirror
  * to the same set, so a future paid-status slice fails here until
  * all ten move together.
+ *
+ * The expected regex and SQL list are pinned verbatim, not just
+ * cross-compared: cross-comparison alone is one-directional (a new
+ * synonym added to all five regexes but to no SQL list would still
+ * pass, because every SQL value remains regex-accepted). Pinning
+ * both sides means any change to the paid set must update this
+ * guard deliberately, in the same commit as the ten mirrors.
+ * Sources are discovered by walking every production src tree, so
+ * an eleventh mirror in a new file also fails the location pins.
  */
 import { describe, expect, it } from "vitest";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 
-const repoFile = (rel: string) =>
-  readFileSync(new URL(`../../../${rel}`, import.meta.url), "utf8");
+const repoPath = (rel: string) => new URL(`../../../${rel}`, import.meta.url);
 
-const SOURCES = [
-  "apps/worker/src/airdata.ts",
-  "apps/worker/src/notify.ts",
-  "apps/worker/src/hold.ts",
-  "apps/api/src/app.ts",
-  "apps/api/src/store.ts",
-  "apps/web/src/logic.ts",
+const SRC_TREES = [
+  "apps/api/src",
+  "apps/worker/src",
+  "apps/web/src",
+  "packages/contracts/src",
 ] as const;
+
+function sourceFiles(): string[] {
+  return SRC_TREES.flatMap((tree) =>
+    readdirSync(repoPath(tree), { recursive: true, encoding: "utf8" })
+      .filter((name) => /\.tsx?$/.test(name))
+      .map((name) => `${tree}/${name.replaceAll("\\", "/")}`),
+  ).sort();
+}
+
+const EXPECTED_REGEX = String.raw`/^(PAID|PAID[_\s-]+(IN[_\s-]+)?FULL|FULLY[_\s-]+(PAID|SETTLED)|SUCCESS|SUCCESSFUL|PAYMENT[_\s-]+(SUCCESS(FUL)?|PAID|COMPLETED|COMPLETE|DONE|SETTLED|IN[_\s-]+FULL)|COMPLETED|COMPLETE|DONE|SETTLED)$/`;
+
+const EXPECTED_SQL_VALUES = [
+  "PAID",
+  "PAID_FULL",
+  "PAID_IN_FULL",
+  "FULLY_PAID",
+  "PAYMENT_IN_FULL",
+  "SUCCESS",
+  "SUCCESSFUL",
+  "PAYMENT_SUCCESS",
+  "PAYMENT_SUCCESSFUL",
+  "PAYMENT_PAID",
+  "PAYMENT_COMPLETED",
+  "PAYMENT_COMPLETE",
+  "PAYMENT_DONE",
+  "COMPLETED",
+  "COMPLETE",
+  "DONE",
+  "SETTLED",
+  "FULLY_SETTLED",
+  "PAYMENT_SETTLED",
+];
 
 /** Every anchored paid-status regex literal: /^(PAID|...)$/ */
 function paidRegexes(source: string): string[] {
@@ -36,15 +74,20 @@ function paidSqlLists(source: string): string[][] {
   );
 }
 
-const allRegexes = SOURCES.flatMap((rel) =>
-  paidRegexes(repoFile(rel)).map((re) => ({ rel, re })),
+const SOURCES = sourceFiles().map((rel) => ({
+  rel,
+  text: readFileSync(repoPath(rel), "utf8"),
+}));
+
+const allRegexes = SOURCES.flatMap(({ rel, text }) =>
+  paidRegexes(text).map((re) => ({ rel, re })),
 );
-const allSqlLists = SOURCES.flatMap((rel) =>
-  paidSqlLists(repoFile(rel)).map((values) => ({ rel, values })),
+const allSqlLists = SOURCES.flatMap(({ rel, text }) =>
+  paidSqlLists(text).map((values) => ({ rel, values })),
 );
 
 describe("#171 paid-status mirrors stay in step", () => {
-  it("finds exactly five TS regex mirrors, all identical", () => {
+  it("finds exactly five TS regex mirrors, all the pinned regex", () => {
     expect(allRegexes.map((r) => r.rel).sort()).toEqual([
       "apps/api/src/app.ts",
       "apps/api/src/store.ts",
@@ -52,10 +95,12 @@ describe("#171 paid-status mirrors stay in step", () => {
       "apps/worker/src/airdata.ts",
       "apps/worker/src/notify.ts",
     ]);
-    expect(new Set(allRegexes.map((r) => r.re)).size).toBe(1);
+    for (const { rel, re } of allRegexes) {
+      expect(re, rel).toBe(EXPECTED_REGEX);
+    }
   });
 
-  it("finds exactly five SQL IN-list mirrors, all identical", () => {
+  it("finds exactly five SQL IN-list mirrors, all the pinned list", () => {
     expect(allSqlLists.map((r) => r.rel).sort()).toEqual([
       "apps/api/src/store.ts",
       "apps/api/src/store.ts",
@@ -63,15 +108,15 @@ describe("#171 paid-status mirrors stay in step", () => {
       "apps/worker/src/hold.ts",
       "apps/worker/src/notify.ts",
     ]);
-    const [first, ...rest] = allSqlLists.map((r) => r.values);
-    for (const values of rest) expect(values).toEqual(first);
-    expect(new Set(first).size).toBe(first.length);
+    for (const { rel, values } of allSqlLists) {
+      expect(values, rel).toEqual(EXPECTED_SQL_VALUES);
+    }
+    expect(new Set(EXPECTED_SQL_VALUES).size).toBe(EXPECTED_SQL_VALUES.length);
   });
 
   it("SQL values are exactly what the regex accepts, nothing unpaid slips in", () => {
-    const body = allRegexes[0].re.slice(1, -1);
-    const re = new RegExp(body);
-    const values = allSqlLists[0].values;
+    const re = new RegExp(EXPECTED_REGEX.slice(1, -1));
+    const values = EXPECTED_SQL_VALUES;
     for (const value of values) {
       expect(re.test(value), value).toBe(true);
       // Separator variants the TS mirrors accept must normalize to a
