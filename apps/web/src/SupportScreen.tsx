@@ -485,7 +485,8 @@ export default function SupportScreen(p: { onExit: () => void }) {
                   : "Chưa kiểm tra với hãng"}</dd></div>
                 <div><dt>Người phụ trách</dt><dd>{detail.assignee ?? "Chưa ai nhận"}</dd></div>
               </dl>
-              <h4>Vận hành tiền / vé</h4>
+              {/* #503: section heading reference-only after refund. */}
+              <h4>{supportTotalLabel(detail.operations.payment, "Vận hành tiền / vé")}</h4>
               <dl className="order-facts">
                 <div><dt>Tiền</dt><dd>
                   {supportPaymentStateLabel(detail.operations.payment.state)}
@@ -543,7 +544,7 @@ export default function SupportScreen(p: { onExit: () => void }) {
               )}
               {detail.passengers.length > 0 && (
                 <>
-                  <h4>Hành khách (đã che)</h4>
+                  <h4>{supportTotalLabel(detail.operations.payment, "Hành khách (đã che)")}</h4>
                   <ul className="support-passengers">
                     {detail.passengers.map((x, i) => (
                       <li key={i}>{x.nameMasked} — {PASSENGER_LABEL[x.type] ?? x.type}</li>
@@ -553,7 +554,7 @@ export default function SupportScreen(p: { onExit: () => void }) {
               )}
               {detail.legs.length > 0 && (
                 <>
-                  <h4>Chặng bay</h4>
+                  <h4>{supportTotalLabel(detail.operations.payment, "Chặng bay")}</h4>
                   <ul className="support-legs">
                     {detail.legs.map((leg) => (
                       <li key={leg.direction}>
@@ -572,7 +573,7 @@ export default function SupportScreen(p: { onExit: () => void }) {
                 </>
               )}
 
-              <h4>Dòng thời gian</h4>
+              <h4>{supportTotalLabel(detail.operations.payment, "Dòng thời gian")}</h4>
               <ol className="support-timeline">
                 {supportTimeline(detail).map((event, i) => (
                   <li key={`${event.at}-${i}`}>
