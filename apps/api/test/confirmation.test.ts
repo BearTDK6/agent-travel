@@ -327,6 +327,7 @@ describe("OTA-059 confirmation summary (#60)", () => {
       stage: "refund-processing", refundedTotalVnd: partialAmount,
     });
     expect(partial.confirmation.payment.status).toBe("PAID");
+    expect(partial.confirmation.documents).toEqual([]);
     expectNoLeaks(partial.confirmation);
 
     expect((await refund(tx.amountVnd - partialAmount, "ota059-refund-2")).status)
@@ -336,6 +337,60 @@ describe("OTA-059 confirmation summary (#60)", () => {
       stage: "refunded", refundedTotalVnd: tx.amountVnd,
     });
     expect(full.confirmation.payment.status).toBe("REFUNDED");
+    expect(full.confirmation.documents).toEqual([]);
+    expectNoLeaks(full.confirmation);
+  });
+
+  it("#423 refund after ticketing keeps masked documents for reference", async () => {
+    provider.scenario = "success";
+    const { order, tx, record, getOrder } = await heldOrder(store, ctx);
+    await claim(order.orderId);
+    const issued = await ctx.support(
+      `/api/v1/support/orders/${order.orderId}/ticketing`,
+      { paymentTransactionId: tx.paymentTransactionId },
+      { "Idempotency-Key": "ota423-ticketed-1" });
+    expect(issued.body.status).toBe("TICKETED");
+    const ticketed = await getOrder();
+    expect(ticketed.confirmation.stage).toBe("ticketed");
+    expect(ticketed.confirmation.documents).toHaveLength(1);
+
+    // Gateway refunds are blocked after ticketing; the recorded
+    // refund that can follow an issued ticket is the manual agency
+    // rail (#349) — provider money recorded on the order.
+    record.providerPaymentStatus = "PAID";
+    // Model the provider-collected rail: no gateway money was ever
+    // collected for this order (the fake ticketing above needed a
+    // PAID transaction to issue; the agency rail has none).
+    (store as any).paymentTransactions =
+      (store as any).paymentTransactions.filter(
+        (t: any) => t.orderId !== order.orderId);
+    const agencyHeldVnd =
+      ticketed.bookedTotalPriceVnd ?? ticketed.totalPriceVnd;
+    const refund = (amountVnd: number, evidenceRef: string) => ctx.support(
+      `/api/v1/support/orders/${order.orderId}/agency-refunds`,
+      { outcome: "REFUNDED", amountVnd, evidenceRef });
+    const partialAmount = Math.floor(agencyHeldVnd / 3);
+    expect((await refund(partialAmount, "EV-423-1")).status).toBe(201);
+    const partial = await getOrder();
+    expect(partial.confirmation).toMatchObject({
+      stage: "refund-processing", ticketingStatus: "ticketed",
+      refundedTotalVnd: partialAmount,
+    });
+    expect(partial.confirmation.documents).toEqual(
+      ticketed.confirmation.documents);
+    expect(partial.confirmation.documents[0].documentMasked)
+      .toMatch(/^\*\*\*\d{4}$/);
+    expectNoLeaks(partial.confirmation);
+
+    expect((await refund(agencyHeldVnd - partialAmount, "EV-423-2"))
+      .status).toBe(201);
+    const full = await getOrder();
+    expect(full.confirmation).toMatchObject({
+      stage: "refunded", ticketingStatus: "ticketed",
+      refundedTotalVnd: agencyHeldVnd,
+    });
+    expect(full.confirmation.documents).toEqual(
+      ticketed.confirmation.documents);
     expectNoLeaks(full.confirmation);
   });
 });

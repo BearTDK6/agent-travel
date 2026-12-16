@@ -93,7 +93,8 @@ import {
   awaitingPaymentRecheckLabel,
   awaitingPaymentQrCopyFields,
   awaitingPaymentQrCopyNotice, type AwaitingPaymentQrCopyField,
-  confirmationDocumentRows, confirmationView,
+  confirmationDocumentRefundNote, confirmationDocumentRows,
+  confirmationView,
   isFakeGatewayRedirect, orderPollDelayMs, orderStatusGuidance, orderTrackingView,
   parseHashRoute, parsePaymentReturnHint, passengerTypeList, paymentCountdownSeconds, paymentScreenState,
   paymentStatusLabel, quoteVersionKey, resultsEmptyState, validateGatewayRedirect,
@@ -2282,6 +2283,9 @@ function ConfirmationPanel(p: {
   const c = p.confirmation;
   const passengers = p.passengers ?? [];
   const docRows = confirmationDocumentRows(p.legs, passengers.length, c);
+  // #423: refund recorded after ticketing — documents stay listed
+  // for reference only, never as a usable ticket.
+  const docRefundNote = confirmationDocumentRefundNote(c);
   const directions = [...new Set(docRows.map((r) => r.direction))];
   const supportLine = (
     <>{p.config.supportChannelLabel}
@@ -2320,9 +2324,10 @@ function ConfirmationPanel(p: {
           bộ phận hỗ trợ sẽ xuất lại — tiền đã về nên vui lòng không thanh toán lại.
           Liên hệ {supportLine} kèm mã đơn nếu cần kiểm tra.</p>
       )}
-      {view.stage === "ticketed" && (
+      {(view.stage === "ticketed" || docRefundNote) && (
         directions.length > 0 && passengers.length > 0 ? (
-          directions.map((direction) => (
+          <>
+          {directions.map((direction) => (
             <div key={direction}>
               <h4>{direction === "return" ? "Chiều về" : "Chiều đi"} — chứng từ từng khách</h4>
               <ul className="ticket-docs">
@@ -2342,11 +2347,13 @@ function ConfirmationPanel(p: {
                 })}
               </ul>
             </div>
-          ))
-        ) : (
+          ))}
+          {docRefundNote && <p className="muted">{docRefundNote}</p>}
+          </>
+        ) : view.stage === "ticketed" ? (
           <p>Chứng từ đã đủ trên hệ thống và được gửi qua kênh liên hệ đã đăng ký.
             Nếu chưa nhận được, liên hệ {supportLine} kèm mã đơn.</p>
-        )
+        ) : null
       )}
       {confirmationSupportVisible(view.stage) && (
         <p className="muted">{view.stage === "refunded"

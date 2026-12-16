@@ -580,8 +580,12 @@ function paymentStatusSummary(
  * as ticketing in progress, never as ticketed; a FAILED attempt
  * with PAID money reads payment-received (support re-issues, the
  * customer must not pay again). Documents pass through only when
- * ticketed — the store already withholds them otherwise, and this
- * re-check keeps a partial set from ever reaching the customer.
+ * a ticket was actually issued — the store already withholds them
+ * otherwise, and this re-check keeps a partial set from ever
+ * reaching the customer. #423: that fact survives a later recorded
+ * refund (stage refund-processing/refunded outranks ticketed), so
+ * the masked documents stay available for reference; the FE words
+ * them as not-to-fly, never as a usable ticket.
  */
 async function confirmationFor(
   store: Store, o: OrderRecord,
@@ -671,7 +675,7 @@ function confirmationSummary(
     refundedTotalVnd,
     agencyRefundedTotalVnd,
     ticketingStatus,
-    documents: stage === "ticketed" ? state.documents : [],
+    documents: ticketed ? state.documents : [],
   };
 }
 

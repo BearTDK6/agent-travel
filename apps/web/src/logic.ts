@@ -2611,13 +2611,23 @@ export interface ConfirmationDocumentRow {
 /** OTA-059: documents grouped leg-by-leg, one row per passenger in
  *  passenger order (acceptance: đúng từng chặng và khách). Legs
  *  come from the order; with no leg list, fall back to the
- *  directions present in the documents (outbound only for one-way). */
+ *  directions present in the documents (outbound only for one-way).
+ *  #423: a refund recorded after ticketing moves the stage to
+ *  refund-processing/refunded but the issued documents (masked)
+ *  stay listed for reference — the panel pairs them with
+ *  confirmationDocumentRefundNote so they never read as a usable
+ *  ticket. A refund with no ticket issued still lists nothing. */
 export function confirmationDocumentRows(
   legs: { direction: string }[] | undefined,
   passengerCount: number,
   confirmation: OrderConfirmationSummary | null | undefined,
 ): ConfirmationDocumentRow[] {
-  if (!confirmation || confirmation.stage !== "ticketed") return [];
+  if (!confirmation) return [];
+  const refundAfterTicketing =
+    (confirmation.stage === "refund-processing" ||
+      confirmation.stage === "refunded") &&
+    confirmation.ticketingStatus === "ticketed";
+  if (confirmation.stage !== "ticketed" && !refundAfterTicketing) return [];
   const directions = (legs && legs.length > 0
     ? legs.map((l) => l.direction)
     : [...new Set(confirmation.documents.map((d) => d.direction))])
@@ -2632,6 +2642,29 @@ export function confirmationDocumentRows(
     }
   }
   return rows;
+}
+
+/** #423: reference-only note printed under the masked documents
+ *  when a refund was recorded after ticketing (mirrors the panel
+ *  detail #421 and the per-leg code note #389/#417). Full refund
+ *  may book a new trip; a partial refund keeps the guard while
+ *  support owns the remainder. Null in every other stage, and
+ *  when no ticket was ever issued (nothing to reference). */
+export function confirmationDocumentRefundNote(
+  confirmation: OrderConfirmationSummary | null | undefined,
+): string | null {
+  if (!confirmation || confirmation.ticketingStatus !== "ticketed") return null;
+  if (confirmation.stage === "refunded") {
+    return "Chứng từ trên chỉ còn để đối chiếu — vui lòng không dựa " +
+      "vào chứng từ/vé này để làm thủ tục bay. Nếu vẫn cần đi, " +
+      "bạn có thể đặt chuyến mới.";
+  }
+  if (confirmation.stage === "refund-processing") {
+    return "Chứng từ trên chỉ để đối chiếu — vui lòng chưa dựa vào " +
+      "chứng từ/vé này để làm thủ tục bay và chưa đặt lại cho tới " +
+      "khi bộ phận hỗ trợ xác nhận.";
+  }
+  return null;
 }
 
 /** OTA-071 (#72, docs/release-rollback.md): release readiness on the FE.

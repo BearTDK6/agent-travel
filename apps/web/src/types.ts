@@ -175,7 +175,8 @@ export interface PaymentStatusResponse {
 /** OTA-059: confirmation wire types (mirror @ota/contracts).
  *  `stage` is derived by the server — the FE never derives it from
  *  a return URL/query. Documents are masked (***last4) and present
- *  only when ticketed; there is no public itinerary link here. */
+ *  only when a ticket was issued (incl. a later refund stage, #423);
+ * there is no public itinerary link here. */
 export type OrderConfirmationStage =
   | "awaiting-payment" | "payment-received" | "ticketing" | "ticketed"
   | "refund-processing" | "refunded" | "late-payment-support";

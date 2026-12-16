@@ -709,7 +709,9 @@ export interface PaymentStatusResponse {
  *   recordedOnly — recording is not proof money reached the bank).
  * - refunded: recorded refunds cover the full paid amount.
  * - late-payment-support: LATE_PAID, support owns reconciliation.
- * `documents` is non-empty only when ticketed and masked (***last4);
+ * `documents` is non-empty only when a ticket was actually issued
+ * (stage ticketed, or a refund stage recorded after ticketing, #423)
+ * and masked (***last4);
  * there is deliberately NO itinerary/public link, redirect URL,
  * gateway reference, refund evidenceRef or staff id here — the
  * signed itinerary link travels only via the registered contact
@@ -730,7 +732,8 @@ export interface OrderConfirmationSummary {
   agencyRefundedTotalVnd?: number;
   /** Latest ticketing attempt state, customer-worded. */
   ticketingStatus: "not-started" | "processing" | "unknown" | "ticketed" | "failed";
-  /** Verified documents per passenger x leg; only when ticketed. */
+  /** Verified documents per passenger x leg; only when a ticket was
+   *  issued (incl. a later refund stage, #423), masked ***last4. */
   documents: TicketDocument[];
 }
 
