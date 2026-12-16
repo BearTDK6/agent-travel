@@ -1845,11 +1845,18 @@ export function supportAgencyMoneyView(payment: {
       fullyRefunded, partiallyRefunded, agencyHeldAmountVnd,
       listSuffix: " · agency còn giữ phần còn lại (hoàn thủ công)",
       heldLabel: "Agency còn giữ phần còn lại (hoàn thủ công)",
+      // #431: the partial branch must carry the same customer guard
+      // as the fully-refunded notice above and every customer
+      // surface (#413/#421/#427/#429) — staff reading this notice
+      // must not tell the traveller to fly on the old order/ticket
+      // or rebook while the remainder is still being settled.
       notice: "Agency đã ghi nhận hoàn thủ công một phần; phần còn lại " +
         "vẫn do agency/provider giữ, không nằm ở cổng thanh toán của OTA. " +
         "Không có API hủy/hoàn: phần còn lại xử lý thủ công qua agency, " +
         "không ghi hoàn gateway và không hứa khách hoàn tự động; ghi lại " +
-        "mã đối chiếu đã làm sạch vào ghi chú ca.",
+        "mã đối chiếu đã làm sạch vào ghi chú ca. Không thu lại tiền và " +
+        "chưa hướng dẫn khách dựa vào đơn/vé này để làm thủ tục bay " +
+        "hoặc đặt lại cho tới khi phần còn lại được xác nhận.",
     };
   }
   if (providerPaid > 0 || supportProviderPaidNotHeld(payment)) {
