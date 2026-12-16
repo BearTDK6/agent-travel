@@ -197,6 +197,45 @@ describe("#171 provider payment instructions exposure", () => {
     expect(ticketed.legs[0].payBy).toBeNull();
   });
 
+  it("QA #316: no customer deadline once paying is not the next step", async () => {
+    const { record, getOrder } = await awaitingOrder();
+    // Stored pay_by survives worker expire/reject paths; the
+    // customer view must not print it (order or leg) for statuses
+    // that must not be paid, nor once the provider recorded the
+    // QR payment — held or still awaiting confirmation.
+    record.payBy = "2027-01-01T00:00:00.000Z";
+    record.legs[0].payBy = "2027-01-01T00:00:00.000Z";
+    for (const status of [
+      "EXPIRED", "REJECTED", "UNKNOWN", "SUPPORT_REVIEW",
+      "DRAFT", "PENDING", "PARTIAL",
+    ] as const) {
+      record.status = status;
+      const view = await getOrder();
+      expect(view.payBy, status).toBeNull();
+      expect(view.legs[0].payBy, status).toBeNull();
+    }
+
+    record.status = "AWAITING_PAYMENT";
+    record.providerPaymentStatus = "DONE";
+    const awaitingPaid = await getOrder();
+    expect(awaitingPaid.payBy).toBeNull();
+    expect(awaitingPaid.legs[0].payBy).toBeNull();
+
+    record.status = "HELD";
+    record.pnr = "FAKEPN";
+    record.providerPaymentStatus = "PAID";
+    const heldPaid = await getOrder();
+    expect(heldPaid.payBy).toBeNull();
+    expect(heldPaid.legs[0].payBy).toBeNull();
+
+    // Unpaid HELD / AWAITING_PAYMENT still show the deadline.
+    record.providerPaymentStatus = null;
+    expect((await getOrder()).payBy).toBe("2027-01-01T00:00:00.000Z");
+    record.status = "AWAITING_PAYMENT";
+    expect((await getOrder()).legs[0].payBy)
+      .toBe("2027-01-01T00:00:00.000Z");
+  });
+
   it("hides instructions once HELD/paid or EXPIRED — never re-show QR", async () => {
     const { record, getOrder } = await awaitingOrder();
     expect((await getOrder()).providerPaymentInstructions)

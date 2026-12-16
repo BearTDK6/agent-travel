@@ -327,22 +327,39 @@ function orderPaymentBlocked(o: OrderRecord): boolean {
     orderScheduleChanged(o) || orderPriceMismatch(o);
 }
 
-/** #171 QA #315: the pay-by deadline a view may show. Our own
+/** #171: provider (Airdata QR) paymentStatus spellings that mean
+ *  the money was already taken, whatever the order status. */
+function providerPaymentRecorded(o: OrderRecord): boolean {
+  return /^(PAID|PAID[_\s-]+(IN[_\s-]+)?FULL|FULLY[_\s-]+(PAID|SETTLED)|SUCCESS|SUCCESSFUL|PAYMENT[_\s-]+(SUCCESS(FUL)?|PAID|COMPLETED|COMPLETE|DONE|SETTLED|IN[_\s-]+FULL)|COMPLETED|COMPLETE|DONE|SETTLED)$/.test(
+    (o.providerPaymentStatus ?? "").trim().toUpperCase());
+}
+
+/** #171 QA #315/#316: the pay-by deadline a view may show. Our own
  *  payment flow stays blocked for an AWAITING_PAYMENT draft
  *  (paymentBlocked above), but the provider QR deadline the worker
  *  stored in pay_by (draft timeHold) is a different fact — masking
  *  it left the web QR panel permanently at "no deadline issued"
- *  and the QR visible past the provider deadline. Customer/lookup
- *  views still hide it on price-mismatch/schedule-change (payment
- *  stopped, support owns it); the support console always sees the
- *  awaiting deadline so cases sort by urgency. Other statuses keep
- *  the OTA-043 rule: no deadline while payment is blocked, never a
- *  holdUntil fallback that would invite paying a half trip. */
+ *  and the QR visible past the provider deadline. The support
+ *  console keeps the old rule (awaiting deadline always, other
+ *  statuses unless payment is blocked) so cases sort by urgency.
+ *  Customer/lookup views only show a deadline while paying is
+ *  actually the next step: an unpaid AWAITING_PAYMENT draft with
+ *  no price-mismatch/schedule-change, or an unpaid HELD order that
+ *  is not blocked. A recorded provider payment (PAID-like, held
+ *  or not) and every other status (EXPIRED/REJECTED/UNKNOWN/
+ *  SUPPORT_REVIEW/DRAFT/PENDING/PARTIAL/TICKETED — the worker
+ *  expire/reject paths leave stored pay_by behind) mask it, so
+ *  neither the order nor a leg prints "hạn thanh toán" for an
+ *  order that must not be paid (again). */
 function payByDeadlineVisible(o: OrderRecord, support = false): boolean {
-  if (o.status === "AWAITING_PAYMENT") {
-    return support || !(orderPriceMismatch(o) || orderScheduleChanged(o));
+  if (support) {
+    return o.status === "AWAITING_PAYMENT" || !orderPaymentBlocked(o);
   }
-  return !orderPaymentBlocked(o);
+  if (providerPaymentRecorded(o)) return false;
+  if (o.status === "AWAITING_PAYMENT") {
+    return !(orderPriceMismatch(o) || orderScheduleChanged(o));
+  }
+  return o.status === "HELD" && !orderPaymentBlocked(o);
 }
 
 function payByView(o: OrderRecord, support = false): string | null {
@@ -527,8 +544,7 @@ async function confirmationFor(
 function providerPaid(o: OrderRecord): boolean {
   // #171: whitespace-only PNR is not a confirmed hold.
   return o.status === "HELD" && Boolean(o.pnr?.trim()) &&
-    /^(PAID|PAID[_\s-]+(IN[_\s-]+)?FULL|FULLY[_\s-]+(PAID|SETTLED)|SUCCESS|SUCCESSFUL|PAYMENT[_\s-]+(SUCCESS(FUL)?|PAID|COMPLETED|COMPLETE|DONE|SETTLED|IN[_\s-]+FULL)|COMPLETED|COMPLETE|DONE|SETTLED)$/.test(
-      (o.providerPaymentStatus ?? "").trim().toUpperCase());
+    providerPaymentRecorded(o);
 }
 
 function confirmationSummary(
