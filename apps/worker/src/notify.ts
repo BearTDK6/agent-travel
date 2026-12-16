@@ -140,6 +140,13 @@ export interface NotificationPayload {
    *  payment may land after queueing, and the safe direction never
    *  falls back to "you have not been charged". */
   providerPaid?: boolean;
+  /** #171/#331: gateway money already recorded for this order
+   *  (payment_transactions PAID/LATE_PAID/REFUNDED) when queued.
+   *  Same contract as providerPaid for wording: pay-now templates
+   *  are skipped at send time and the "not charged yet" variants
+   *  switch to the recorded-payment variant. OR-merged at send
+   *  time with the order's current transactions. */
+  recordedPayment?: boolean;
 }
 
 export interface OutboundMessage {
@@ -381,13 +388,23 @@ export function renderNotification(
   const support = `Cần hỗ trợ, vui lòng liên hệ ${brand.supportChannelLabel}.`;
   const sign = `— ${brand.brandName}`;
   // #171: paid variants of the "not charged yet" templates below.
-  const paidReceipt =
-    "Đơn đã được ghi nhận thanh toán qua kênh của hãng/agency. " +
-    "Vui lòng KHÔNG thanh toán lại và không đặt lại đơn này.";
-  const paidManual =
-    "Nếu cần hủy/hoàn hoặc xử lý chênh lệch, việc xử lý thực hiện " +
-    "thủ công qua agency theo điều kiện gói cước — không tự động " +
-    "trên trang và không cam kết trước số tiền/thời gian hoàn.";
+  // #331: gateway-recorded money gates the same templates as
+  // provider-QR money; only the rail wording differs (never claim
+  // the agency holds gateway money).
+  const anyPaid = payload.providerPaid === true ||
+    payload.recordedPayment === true;
+  const paidReceipt = payload.providerPaid
+    ? "Đơn đã được ghi nhận thanh toán qua kênh của hãng/agency. " +
+      "Vui lòng KHÔNG thanh toán lại và không đặt lại đơn này."
+    : "Đơn đã được ghi nhận thanh toán. " +
+      "Vui lòng KHÔNG thanh toán lại và không đặt lại đơn này.";
+  const paidManual = payload.providerPaid
+    ? "Nếu cần hủy/hoàn hoặc xử lý chênh lệch, việc xử lý thực hiện " +
+      "thủ công qua agency theo điều kiện gói cước — không tự động " +
+      "trên trang và không cam kết trước số tiền/thời gian hoàn."
+    : "Nếu cần hủy/hoàn hoặc xử lý chênh lệch, bộ phận hỗ trợ sẽ " +
+      "xử lý thủ công theo điều kiện gói cước — không tự động " +
+      "trên trang và không cam kết trước số tiền/thời gian hoàn.";
   switch (kind) {
     case "ORDER_HELD":
       return {
@@ -462,10 +479,10 @@ export function renderNotification(
         subject: `[${brand.brandName}] Chưa giữ được chỗ đơn ${payload.maskedOrderCode}`,
         body: [
           `Rất tiếc, hãng chưa giữ được chỗ cho đơn ${payload.maskedOrderCode}${route}${depart}.`,
-          payload.providerPaid
+          anyPaid
             ? paidReceipt
             : "Bạn chưa bị thu tiền cho đơn này. Vui lòng chọn chuyến khác.",
-          ...(payload.providerPaid
+          ...(anyPaid
             ? ["Bộ phận hỗ trợ sẽ liên hệ với bạn về khoản đã thanh toán.", paidManual]
             : []),
           support,
@@ -477,10 +494,10 @@ export function renderNotification(
         subject: `[${brand.brandName}] Đơn ${payload.maskedOrderCode} mới giữ được một chiều`,
         body: [
           `Đơn ${payload.maskedOrderCode}${route}${depart} mới giữ được một chiều; chiều còn lại hãng chưa giữ được.`,
-          payload.providerPaid
+          anyPaid
             ? paidReceipt
             : "Vui lòng chưa thanh toán và không đặt lại — bộ phận hỗ trợ đang xử lý và sẽ liên hệ với bạn.",
-          ...(payload.providerPaid
+          ...(anyPaid
             ? ["Bộ phận hỗ trợ đang xử lý và sẽ liên hệ với bạn.", paidManual]
             : []),
           support,
@@ -492,10 +509,10 @@ export function renderNotification(
         subject: `[${brand.brandName}] Giờ bay của đơn ${payload.maskedOrderCode} đã thay đổi`,
         body: [
           `Hãng đã thay đổi giờ khởi hành của đơn ${payload.maskedOrderCode}${route}.`,
-          payload.providerPaid
+          anyPaid
             ? paidReceipt
             : "Vui lòng chưa thanh toán — bộ phận hỗ trợ sẽ liên hệ để xác nhận giờ bay mới với bạn.",
-          ...(payload.providerPaid
+          ...(anyPaid
             ? ["Bộ phận hỗ trợ sẽ liên hệ để xác nhận giờ bay mới với bạn.", paidManual]
             : []),
           support,
@@ -507,10 +524,10 @@ export function renderNotification(
         subject: `[${brand.brandName}] Giá xác nhận của đơn ${payload.maskedOrderCode} có thay đổi`,
         body: [
           `Tổng tiền hãng xác nhận cho đơn ${payload.maskedOrderCode}${route}${depart} khác với tổng tiền bạn đã đồng ý.`,
-          payload.providerPaid
+          anyPaid
             ? paidReceipt
             : "Vui lòng chưa thanh toán và không đặt lại — bộ phận hỗ trợ đang kiểm tra chênh lệch và sẽ liên hệ với bạn trước khi thu tiền.",
-          ...(payload.providerPaid
+          ...(anyPaid
             ? ["Bộ phận hỗ trợ đang kiểm tra chênh lệch và sẽ liên hệ với bạn — vui lòng không thanh toán thêm phần chênh lệch.", paidManual]
             : []),
           support,
@@ -522,10 +539,10 @@ export function renderNotification(
         subject: `[${brand.brandName}] Đơn ${payload.maskedOrderCode} đã hết hạn giữ chỗ`,
         body: [
           `Đơn ${payload.maskedOrderCode}${route}${depart} đã hết hạn giữ chỗ và chỗ đã được nhả.`,
-          payload.providerPaid
+          anyPaid
             ? paidReceipt
             : "Nếu vẫn cần đi, vui lòng đặt lại chuyến mới.",
-          ...(payload.providerPaid
+          ...(anyPaid
             ? ["Bộ phận hỗ trợ sẽ liên hệ với bạn về khoản đã thanh toán.", paidManual]
             : []),
           support,
@@ -583,11 +600,17 @@ interface OrderNotifyRow {
   pay_by: string | Date | null;
   /** #171: captured into the payload so paid wording survives queueing. */
   provider_payment_status: string | null;
+  /** #331: gateway money recorded (PAID/LATE_PAID/REFUNDED). */
+  recorded_payment: boolean | null;
 }
 
 const SELECT_ORDER_FOR_NOTIFY_SQL = `
   SELECT order_code, contact, offer, total_price_vnd, hold_until, pay_by,
-         provider_payment_status
+         provider_payment_status,
+         EXISTS (SELECT 1 FROM payment_transactions pt
+                 WHERE pt.order_id = orders.id
+                   AND pt.status IN ('PAID', 'LATE_PAID', 'REFUNDED'))
+           AS recorded_payment
   FROM orders WHERE id = $1`;
 
 const INSERT_NOTIFICATION_SQL = `
@@ -641,6 +664,7 @@ export async function enqueueNotification(
       ? (row.pay_by ? new Date(row.pay_by) : holdUntil)
       : holdUntil)?.toISOString() ?? null,
     providerPaid: isProviderPaidStatus(row.provider_payment_status),
+    recordedPayment: row.recorded_payment === true,
   };
   const inserted = await client.query(INSERT_NOTIFICATION_SQL, [
     randomUUID(),
@@ -735,9 +759,15 @@ export async function enqueueHeldNotifications(
     pnr: string | null;
     price_mismatch_at: string | Date | null;
     schedule_changed_at: string | Date | null;
+    recorded_payment: boolean | null;
   }>(
     `SELECT provider_payment_status, pnr, price_mismatch_at,
-            schedule_changed_at FROM orders WHERE id = $1`,
+            schedule_changed_at,
+            EXISTS (SELECT 1 FROM payment_transactions pt
+                    WHERE pt.order_id = orders.id
+                      AND pt.status IN ('PAID', 'LATE_PAID', 'REFUNDED'))
+              AS recorded_payment
+     FROM orders WHERE id = $1`,
     [orderId],
   );
   if (rows.length === 0) return;
@@ -758,6 +788,9 @@ export async function enqueueHeldNotifications(
     }
     return;
   }
+  // #331: gateway money already recorded — ORDER_HELD / reminder
+  // "pay before the deadline" wording would invite a second payment.
+  if (rows[0].recorded_payment === true) return;
   if (opts.paymentBlocked || opts.statusChanged === false) return;
   await enqueueNotification(client, orderId, "ORDER_HELD", now);
   await enqueueNotification(client, orderId, "HOLD_EXPIRY_REMINDER", now);
@@ -849,10 +882,15 @@ export async function enqueueAwaitingPaymentNotification(
     created_at: string | Date | null;
     pay_by: string | Date | null;
     hold_until: string | Date | null;
+    recorded_payment: boolean | null;
   }>(
     `SELECT status, provider_payment_status, price_mismatch_at,
             schedule_changed_at, provider_payment_instructions, created_at,
-            pay_by, hold_until
+            pay_by, hold_until,
+            EXISTS (SELECT 1 FROM payment_transactions pt
+                    WHERE pt.order_id = orders.id
+                      AND pt.status IN ('PAID', 'LATE_PAID', 'REFUNDED'))
+              AS recorded_payment
      FROM orders WHERE id = $1`,
     [orderId],
   );
@@ -868,6 +906,8 @@ export async function enqueueAwaitingPaymentNotification(
     return enqueueNotification(client, orderId, "PROVIDER_PAID_NOT_HELD", now);
   }
   if (row.price_mismatch_at || row.schedule_changed_at) return false;
+  // #331: gateway money recorded — never invite a QR payment on top.
+  if (row.recorded_payment === true) return false;
   if (!hasValidProviderQrInstructions(row.provider_payment_instructions)) {
     return false;
   }
@@ -912,6 +952,9 @@ export async function enqueueDueReminders(db: Db, now: Date = new Date()): Promi
       `SELECT id FROM orders
        WHERE status = 'HELD' AND schedule_changed_at IS NULL AND price_mismatch_at IS NULL AND hold_until IS NOT NULL
          AND NOT (${providerPaidSql})
+         AND NOT EXISTS (SELECT 1 FROM payment_transactions pt
+                         WHERE pt.order_id = orders.id
+                           AND pt.status IN ('PAID', 'LATE_PAID', 'REFUNDED'))
          AND hold_until > $1::timestamptz
          AND hold_until <= $2::timestamptz
        ORDER BY hold_until ASC LIMIT 20`,
@@ -962,6 +1005,9 @@ export async function enqueueDueReminders(db: Db, now: Date = new Date()): Promi
       `SELECT id FROM orders
        WHERE status = 'AWAITING_PAYMENT'
          AND NOT (${providerPaidSql})
+         AND NOT EXISTS (SELECT 1 FROM payment_transactions pt
+                         WHERE pt.order_id = orders.id
+                           AND pt.status IN ('PAID', 'LATE_PAID', 'REFUNDED'))
          AND price_mismatch_at IS NULL AND schedule_changed_at IS NULL
          AND created_at >= $1::timestamptz
          AND (COALESCE(pay_by, hold_until) IS NULL
@@ -1035,6 +1081,8 @@ interface NotificationRow {
   /** #171: current PNR (send-time guard — PROVIDER_PAID_NOT_HELD is
    *  only sent while no confirmed hold exists). Never rendered. */
   pnr: string | null;
+  /** #331: gateway money recorded now (send-time guard + wording). */
+  gateway_recorded_payment: boolean | null;
 }
 
 const CLAIM_NOTIFICATION_SQL = `
@@ -1042,7 +1090,11 @@ const CLAIM_NOTIFICATION_SQL = `
          n.payload, n.attempts, o.status AS order_status, o.hold_until, o.schedule_changed_at, o.price_mismatch_at,
          t.id AS current_ticket_attempt_id, o.provider_payment_status,
          o.provider_payment_instructions, o.created_at AS order_created_at,
-         o.pay_by, o.pnr
+         o.pay_by, o.pnr,
+         EXISTS (SELECT 1 FROM payment_transactions pt
+                 WHERE pt.order_id = o.id
+                   AND pt.status IN ('PAID', 'LATE_PAID', 'REFUNDED'))
+           AS gateway_recorded_payment
   FROM notification_outbox n
   JOIN orders o ON o.id = n.order_id
   LEFT JOIN LATERAL (
@@ -1101,6 +1153,9 @@ export function skipReason(
    *  confirmed hold exists, PROVIDER_PAID_HELD owns the confirmation
    *  and this "hold not confirmed yet" notice must not go out. */
   providerPnr: string | null | undefined = undefined,
+  /** #331: gateway money already recorded — pay-now wording must
+   *  never go out, exactly as for provider-QR money. */
+  recordedPayment: boolean = false,
 ): string | null {
   switch (kind) {
     case "AWAITING_PAYMENT_QR":
@@ -1108,6 +1163,9 @@ export function skipReason(
       // the paid confirmation / support flow owns the order now.
       if (isProviderPaidStatus(providerPaymentStatus)) {
         return "provider already paid, do not invite payment again";
+      }
+      if (recordedPayment) {
+        return "gateway payment already recorded, do not invite payment again";
       }
       if (scheduleChangedAt) return "schedule changed, payment stopped";
       if (priceMismatchAt) return "price mismatch after hold, payment stopped";
@@ -1159,6 +1217,9 @@ export function skipReason(
       if (isProviderPaidStatus(providerPaymentStatus)) {
         return "provider already paid, do not invite payment again";
       }
+      if (recordedPayment) {
+        return "gateway payment already recorded, do not invite payment again";
+      }
       // OTA-043: a schedule-changed hold gets SCHEDULE_CHANGED instead.
       if (scheduleChangedAt) return "schedule changed, payment stopped";
       // OTA-044: a price-mismatch hold gets PRICE_MISMATCH instead.
@@ -1186,6 +1247,9 @@ export function skipReason(
     case "HOLD_EXPIRY_REMINDER":
       if (isProviderPaidStatus(providerPaymentStatus)) {
         return "provider already paid, do not invite payment again";
+      }
+      if (recordedPayment) {
+        return "gateway payment already recorded, do not invite payment again";
       }
       if (scheduleChangedAt) return "schedule changed, payment stopped";
       if (priceMismatchAt) return "price mismatch after hold, payment stopped";
@@ -1270,7 +1334,8 @@ export async function processNotificationOnce(
         row.provider_payment_instructions ?? null,
         row.order_created_at ?? null,
         row.pay_by ?? null,
-        row.pnr ?? null);
+        row.pnr ?? null,
+        row.gateway_recorded_payment === true);
       if (reason) {
         await client.query(
           `UPDATE notification_outbox
@@ -1345,6 +1410,9 @@ export async function processNotificationOnce(
           providerPaid:
             row.payload?.providerPaid === true ||
             isProviderPaidStatus(row.provider_payment_status),
+          recordedPayment:
+            row.payload?.recordedPayment === true ||
+            row.gateway_recorded_payment === true,
         },
         brand,
         itinerary,
