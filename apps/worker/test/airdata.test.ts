@@ -610,8 +610,9 @@ describe("AirdataDevBookProvider (#162)", () => {
       data: { booking: { bookingCode: "DRAFT-TEST1", isPaidFull: false },
         isPaidFull: true },
     })?.paymentStatus).toBe("");
-    // False/garbage invents nothing; a declared status is never
-    // overwritten (CANCELED stays visible, PENDING stays declared).
+    // False/garbage invents nothing; a terminal declared status
+    // is never overwritten (CANCELED stays visible), but paid
+    // evidence beats an ordinary declared status.
     for (const isPaidFull of [false, "false", 0, "yes", null]) {
       expect(parseBookingResponse({
         bookingCode: "DRAFT-TEST1", isPaidFull,
@@ -621,9 +622,17 @@ describe("AirdataDevBookProvider (#162)", () => {
       bookingCode: "DRAFT-TEST1", paymentStatus: "CANCELED",
       isPaidFull: true,
     })?.paymentStatus).toBe("CANCELED");
+    // Terminal paid evidence beats ordinary PENDING_PAYMENT /
+    // CONFIRMING on another wrapper — no second QR invite.
+    for (const paymentStatus of ["PENDING_PAYMENT", "CONFIRMING"]) {
+      expect(parseBookingResponse({
+        bookingCode: "DRAFT-TEST1", paymentStatus, isPaidFull: true,
+      })?.paymentStatus).toBe("DONE");
+    }
+    // A definite false keeps the ordinary declared status.
     expect(parseBookingResponse({
       bookingCode: "DRAFT-TEST1", paymentStatus: "PENDING_PAYMENT",
-      isPaidFull: true,
+      isPaidFull: false,
     })?.paymentStatus).toBe("PENDING_PAYMENT");
     // Placeholder paymentStatus is blank, so isPaidFull still counts.
     expect(parseBookingResponse({
@@ -693,8 +702,9 @@ describe("AirdataDevBookProvider (#162)", () => {
     });
     expect(held?.pnr).toBe("ABC123");
     expect(held?.holdUntil).toBe("2026-12-22T10:00:00.000Z");
-    // A declared Order paymentStatus still wins over isPaidFull.
-    expect(held?.paymentStatus).toBe("PENDING_PAYMENT");
+    // Paid evidence in bookings[] beats the Order's ordinary
+    // PENDING_PAYMENT — the held order is already paid.
+    expect(held?.paymentStatus).toBe("DONE");
     expect(parseBookingResponse({
       bookings: [{ bookingCode: "DRAFT-TEST1", isPaidFull: true }],
     })?.paymentStatus).toBe("DONE");
@@ -749,6 +759,24 @@ describe("AirdataDevBookProvider (#162)", () => {
     })).toMatchObject({
       found: true, kind: "awaiting-payment",
       paymentInstructions: QR_INSTRUCTIONS,
+    });
+    // Order PENDING_PAYMENT must not hide isPaidFull:true in
+    // bookings[0] — already paid, no scannable QR back.
+    expect(await retrieveWith({
+      ...QR_ORDER_RESPONSE, paymentStatus: "PENDING_PAYMENT",
+      bookings: [{ bookingCode: "DRAFT-TEST1", isPaidFull: true }],
+    })).toMatchObject({
+      found: true, kind: "awaiting-payment", paymentStatus: "DONE",
+      paymentInstructions: null,
+    });
+    // Order CANCELED + isPaidFull:true stays CANCELED (terminal
+    // declared wins, support sees paid-then-cancelled).
+    expect(await retrieveWith({
+      ...QR_ORDER_RESPONSE, paymentStatus: "CANCELED",
+      bookings: [{ bookingCode: "DRAFT-TEST1", isPaidFull: true }],
+    })).toMatchObject({
+      found: true, kind: "rejected", paymentStatus: "CANCELED",
+      paymentInstructions: null, reason: "AIRDATA_BOOKING_CANCELLED",
     });
   });
 

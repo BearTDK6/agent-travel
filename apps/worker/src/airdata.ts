@@ -404,17 +404,19 @@ function parseOrderPaymentStatus(body: unknown): string {
   const declared = firstDeclaredStatus(
     candidates.filter(isRec).map((c) => c.paymentStatus),
     (s) => isPaidStatus(s) || CANCELLED_RE.test(s));
-  if (declared) return declared;
-  // #171: no declared paymentStatus anywhere, but a bookings[0]
-  // (or wrapper) isPaidFull:true is the same paid evidence as in
-  // parseBookingResponse — returning "" handed back a scannable
-  // QR for an already-paid order. Only a definite true counts;
-  // a false/garbage invents nothing.
+  // #171: a terminal declared status (paid-like/cancelled) stands;
+  // an ordinary one (PENDING_PAYMENT/CONFIRMING) does not hide
+  // paid evidence — a bookings[0] (or wrapper) isPaidFull:true is
+  // terminal evidence (QA #297 class), and returning the ordinary
+  // status handed back a scannable QR for an already-paid order.
+  // Only a definite true counts; a false/garbage invents nothing.
+  if (declared && (isPaidStatus(declared) ||
+      CANCELLED_RE.test(declared))) return declared;
   for (const candidate of candidates) {
     if (!isRec(candidate)) continue;
     if (boolOrUndefined(candidate.isPaidFull) === true) return "DONE";
   }
-  return "";
+  return declared;
 }
 
 function firstRec(...values: unknown[]): Rec {
@@ -723,21 +725,26 @@ export function parseBookingResponse(body: unknown): ParsedBooking | null {
       const declared = firstDeclaredStatus(
         sources.map((s) => s.paymentStatus),
         (s) => isPaidStatus(s) || CANCELLED_RE.test(s));
-      if (declared) return declared;
+      // #171: a terminal declared status (paid-like/cancelled)
+      // stands — CANCELED + isPaidFull stays CANCELED so support
+      // sees the paid-then-cancelled order.
+      if (declared && (isPaidStatus(declared) ||
+          CANCELLED_RE.test(declared))) return declared;
       // #171: paymentStatus is an Order field; a booking retrieve
       // carries BookingInfo.isPaidFull instead (spec §3.3), which
-      // nothing read — isPaidFull:true with no paymentStatus left
-      // a paid QR order looking unpaid (second QR invite, no
-      // provider-paid notice/support state). The first definite
-      // boolean wins (booking -> root -> body); only a true with
-      // NO declared status synthesizes DONE, so a declared
-      // CANCELED/PENDING_PAYMENT is never overwritten and a false
-      // (possibly partial) invents nothing.
+      // nothing read — isPaidFull:true left a paid QR order
+      // looking unpaid (second QR invite, no provider-paid
+      // notice/support state), including behind an ordinary
+      // declared PENDING_PAYMENT/CONFIRMING on another wrapper
+      // (terminal evidence beats ordinary, QA #297 class). The
+      // first definite boolean wins (booking -> root -> body);
+      // a false (possibly partial) invents nothing and the
+      // ordinary declared status stands.
       for (const raw of sources.map((s) => s.isPaidFull)) {
         const paidFull = boolOrUndefined(raw);
-        if (paidFull !== undefined) return paidFull ? "DONE" : "";
+        if (paidFull !== undefined) return paidFull ? "DONE" : declared;
       }
-      return "";
+      return declared;
     })(),
     paymentInstructions: parsePaymentInstructions(body),
     orderId,
