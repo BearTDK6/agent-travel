@@ -1278,6 +1278,43 @@ describe("AirdataDevBookProvider (#162)", () => {
       pricingInfo: { total: { amount: 80, currency: "USD" } },
       priceHold: 1200000,
     })?.fareTotalVnd).toBe(1200000);
+    // QA #304: conflicting declarations never mask each other —
+    // a blank/VND `currency` beside `currencyCode: 840`, a
+    // `curr`/`currency_code`/`code: "USD"`, or amount/total
+    // disagreeing ({amount: 80, total: 1940362}) is no amount,
+    // not an 80đ QR invite. Agreeing duplicates still count.
+    for (const paymentAmount of [
+      { amount: 80, currency: "", currencyCode: 840 },
+      { amount: 80, currency: "VND", currencyCode: 840 },
+      { amount: 80, curr: "USD" },
+      { amount: 80, currency_code: "USD" },
+      { amount: 80, code: "USD" },
+      { amount: 80, total: 1940362 },
+    ]) {
+      expect(parseBookingResponse({
+        ...QR_ORDER_RESPONSE, paymentAmount,
+      })?.paymentInstructions).toBeNull();
+    }
+    expect(parseBookingResponse({
+      ...QR_ORDER_RESPONSE,
+      paymentAmount: { amount: 1940362, total: 1940362, code: "FAKEPAY" },
+    })?.paymentInstructions?.paymentAmountVnd).toBe(1940362);
+    // An explicit-zero fee component beside a positive non-VND
+    // sibling is not a zero fee: net+tax must not go through.
+    expect(parseBookingResponse({
+      bookingCode: "DRAFT-TEST1",
+      pricingInfo: {
+        netFare: 698000, tax: 1242362,
+        fee: { amount: 0, total: { amount: 2, currency: "USD" } },
+      },
+      priceHold: 1200000,
+    })?.fareTotalVnd).toBe(1200000);
+    // Pricing-level currencyCode conflict blocks the same way.
+    expect(parseBookingResponse({
+      bookingCode: "DRAFT-TEST1",
+      pricingInfo: { currency: "", currencyCode: 840, total: 80 },
+      priceHold: 1200000,
+    })?.fareTotalVnd).toBe(1200000);
   });
 
   it("non-VND booking pricingInfo never counts as đồng (#171)", () => {

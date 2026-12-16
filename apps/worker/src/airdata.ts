@@ -274,12 +274,37 @@ const isVndCurrency = (v: unknown): boolean => {
     return v.length === 0 ||
       (v.length === 1 && isVndCurrency(v[0]));
   }
-  if (isRec(v)) return isVndCurrency(v.code ?? v.currency);
+  if (isRec(v)) {
+    // QA #304: every declared currency key must agree — a blank
+    // or VND `currency` beside `currencyCode: 840` (or {code:"VND",
+    // currency:"USD"}) masked the non-VND declaration and the USD
+    // total still counted as đồng.
+    return ["code", "currency", "currencyCode", "currency_code", "curr"]
+      .every((key) => !(key in v) || isVndCurrency(v[key]));
+  }
   if (typeof v !== "string") return false;
   const s = v.trim();
   return !s || isPlaceholder(s) ||
     ["VND", "VNĐ", "₫"].includes(s.toUpperCase());
 };
+
+/** QA #304: a money/pricing record counts as VND only when EVERY
+ *  currency declaration on it does — `currency: ""`/`"VND"` beside
+ *  `currencyCode: 840`, or a `curr`/`currency_code: "USD"`, masked
+ *  the non-VND declaration behind the first key read. A bare
+ *  `code` counts as a currency declaration only when it is
+ *  currency-shaped (ISO numeric or 3 letters), so a payment/fare
+ *  code on the same record does not block a real VND amount. */
+const recCurrencyIsVnd = (rec: Rec): boolean =>
+  ["currency", "currencyCode", "currency_code", "curr"].every(
+    (key) => !(key in rec) || isVndCurrency(rec[key]),
+  ) &&
+  (!("code" in rec) ||
+    !(typeof rec.code === "number" ||
+      (typeof rec.code === "string" &&
+        (/^[A-Za-z]{3}$/.test(rec.code.trim()) ||
+          ["VNĐ", "₫"].includes(rec.code.trim().toUpperCase())))) ||
+    isVndCurrency(rec.code));
 
 /** #171: a provider amount as a positive VND value, or 0. The
  *  provider may send amounts as numeric strings (the QR amount
@@ -297,12 +322,17 @@ function amount(v: unknown, depth = 0): number {
     return v.length === 1 ? amount(v[0], depth + 1) : 0;
   }
   if (depth < 3 && isRec(v)) {
-    if (!isVndCurrency(v.currency ?? v.currencyCode)) return 0;
-    for (const key of ["amount", "value", "total"]) {
-      const inner = amount(v[key], depth + 1);
-      if (inner) return inner;
-    }
-    return 0;
+    if (!recCurrencyIsVnd(v)) return 0;
+    // QA #304: amount/value/total declaring different positive
+    // values is a conflict, not a choice — picking the first
+    // ({amount: 80, total: 1940362}) invites an 80đ QR payment.
+    // Agreeing duplicates count; zero/garbage keys stay no-data
+    // so a real sibling still wins.
+    const positives = ["amount", "value", "total"]
+      .map((key) => amount(v[key], depth + 1))
+      .filter((n) => n > 0);
+    return positives.length && positives.every((n) => n === positives[0])
+      ? positives[0] : 0;
   }
   // #171: a thousands-grouped string ("1.940.362" vi-VN style,
   // "1,940,362", "1 940 362") is a plausible provider amount, but
@@ -371,8 +401,14 @@ function pricingTotal(rec: Rec): number {
         return x.length === 1 && isZero(x[0], depth + 1);
       }
       if (isRec(x)) {
-        return ["amount", "value", "total"].some(
-          (key) => key in x && isZero(x[key], depth + 1));
+        // QA #304: EVERY declared component must be zero — an
+        // explicit-zero `amount` beside a positive non-VND
+        // `total` ({amount: 0, total: {amount: 2, currency:
+        // "USD"}}) read as a zero fee and let net+tax through.
+        const keys = ["amount", "value", "total"]
+          .filter((key) => key in x);
+        return keys.length > 0 &&
+          keys.every((key) => isZero(x[key], depth + 1));
       }
       if (typeof x !== "string") return false;
       const s = x.trim().replace(/\s+/g, " ")
@@ -785,9 +821,9 @@ export function parseBookingResponse(body: unknown): ParsedBooking | null {
     let complete = true;
     for (const p of pax) {
       const pricing = recList(p.pricingInfo).find(
-        (r) => pricingTotal(r) > 0 && isVndCurrency(r.currency)) ?? null;
+        (r) => pricingTotal(r) > 0 && recCurrencyIsVnd(r)) ?? null;
       const total = pricing ? pricingTotal(pricing) : 0;
-      if (!total || !isVndCurrency(pricing?.currency)) {
+      if (!total || !pricing || !recCurrencyIsVnd(pricing)) {
         complete = false;
         break;
       }
@@ -815,7 +851,7 @@ export function parseBookingResponse(body: unknown): ParsedBooking | null {
     // instead of inventing an 80đ fare (per-passenger pricingInfo
     // already had this guard).
     pricingRecs.reduce(
-      (acc, s) => acc || (isVndCurrency(s.currency)
+      (acc, s) => acc || (recCurrencyIsVnd(s)
         ? pricingTotal(s) : 0), 0) ||
     paxFareTotal ||
     sources.reduce((acc, s) => acc || amount(s.priceHold), 0);
