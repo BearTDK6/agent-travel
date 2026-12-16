@@ -2360,8 +2360,12 @@ function ConfirmationPanel(p: {
 function OrderLegsPanel(p: {
   legs: Order["legs"]; offer: Offer | null | undefined;
   paymentBlocked?: boolean;
+  /** #369: recorded refund — hide per-leg hold deadlines. */
+  hideHoldUntil?: boolean;
 }) {
-  const rows = orderLegRows({ legs: p.legs, offer: p.offer });
+  const rows = orderLegRows(
+    { legs: p.legs, offer: p.offer },
+    { hideHoldUntil: p.hideHoldUntil });
   const hasLegDetail = rows.some((r) =>
     r.holdCode || r.totalPriceVnd !== null || r.holdUntil || r.payBy);
   if (rows.length < 2 && !hasLegDetail) return null;
@@ -2995,6 +2999,7 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
       </dl>
       {order.offer && (<><h3>Hành trình</h3><OfferSummary offer={order.offer} /></>)}
       <OrderLegsPanel legs={order.legs} offer={order.offer}
+        hideHoldUntil={Boolean(refundBanner)}
         paymentBlocked={paymentBlockedException(order) && !isProviderPaid(order) &&
           !isProviderPaidNotHeld(order) && !isRecordedPayment(order)} />
       <RetrieveComparisonPanel order={order} />
@@ -3256,6 +3261,7 @@ function LookupScreen(p: { config: SystemConfig; onNewBooking: () => void }) {
             here; the lookup view carries whatever leg fields the API
             sends, masked contact stays masked). */}
         <OrderLegsPanel legs={order.legs} offer={order.offer}
+          hideHoldUntil={Boolean(recordedRefundBanner(order))}
           paymentBlocked={paymentBlockedException(order) && !isProviderPaid(order) &&
           !isProviderPaidNotHeld(order) && !isRecordedPayment(order)} />
         {order.passengers.length > 0 && (

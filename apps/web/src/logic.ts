@@ -189,6 +189,7 @@ export interface OrderLegRow {
 }
 export function orderLegRows(
   order: Pick<Order, "legs" | "offer">,
+  opts: { hideHoldUntil?: boolean } = {},
 ): OrderLegRow[] {
   const flights = order.offer ? offerLegs(order.offer) : [];
   const flightOf = (direction: string) =>
@@ -216,7 +217,9 @@ export function orderLegRows(
     pnr: leg.pnr ?? null,
     holdCode: leg.holdCode ?? null,
     totalPriceVnd: typeof leg.totalPriceVnd === "number" ? leg.totalPriceVnd : null,
-    holdUntil: leg.holdUntil ?? null,
+    // #369: recorded refund — never print a per-leg hold deadline
+    // (API masks it too; this guards older payloads).
+    holdUntil: opts.hideHoldUntil ? null : (leg.holdUntil ?? null),
     payBy: leg.payBy ?? null,
     departureAt: leg.departureAt ?? flightOf(leg.direction)?.departureAt ?? null,
     scheduleChanged: leg.scheduleChanged,

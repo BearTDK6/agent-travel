@@ -265,8 +265,14 @@ describe("#171 manual agency refund recording", () => {
   });
 
   it("#349 customer confirmation shows the recorded agency refund", async () => {
-    const { orderId, call } = await providerPaidOrder();
+    const { orderId, record, call } = await providerPaidOrder();
+    // #369: per-leg hold deadline present before any refund.
+    for (const leg of record.legs) {
+      leg.holdUntil = record.holdUntil;
+      leg.payBy = record.payBy;
+    }
     const before = await call("GET", `/api/v1/orders/${orderId}`);
+    expect(before.body.legs[0].holdUntil).toBe(record.holdUntil);
     expect(before.body.confirmation).toMatchObject({
       stage: "payment-received", refundedTotalVnd: 0,
       agencyRefundedTotalVnd: 0,
@@ -291,6 +297,8 @@ describe("#171 manual agency refund recording", () => {
       stage: "refund-processing", refundedTotalVnd: 900_000,
       agencyRefundedTotalVnd: 900_000,
     });
+    // #369: recorded refund masks the per-leg hold deadline.
+    expect(partial.body.legs[0].holdUntil).toBeNull();
     // Covering the agency-held sum reads fully refunded.
     expect((await post({
       outcome: "REFUNDED", amountVnd: 1_040_362, evidenceRef: "AG-22",
@@ -300,6 +308,7 @@ describe("#171 manual agency refund recording", () => {
       stage: "refunded", refundedTotalVnd: 1_940_362,
       agencyRefundedTotalVnd: 1_940_362,
     });
+    expect(full.body.legs[0].holdUntil).toBeNull();
     expect(JSON.stringify(full.body.confirmation)).not.toContain("AG-22");
   });
 

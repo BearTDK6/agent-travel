@@ -402,11 +402,18 @@ function orderLegsView(
   o: OrderRecord, confirmation?: OrderConfirmationSummary,
 ): OrderLeg[] {
   const deadlineVisible = payByDeadlineVisible(o, false, confirmation);
+  // #369: a recorded refund (either channel) ends the hold story —
+  // printing a per-leg "hạn giữ" next to the refund notice invites
+  // relying on a refunded order to fly. Unrefunded orders keep it
+  // (provider-paid HELD awaiting ticketing still shows the deadline,
+  // exactly like the held banner).
+  const refundRecorded = confirmation?.stage === "refunded" ||
+    confirmation?.stage === "refund-processing";
   return o.legs.map((l) => ({
     ...l,
     holdCode: l.holdCode ?? null,
     totalPriceVnd: l.totalPriceVnd ?? null,
-    holdUntil: l.holdUntil ?? null,
+    holdUntil: refundRecorded ? null : (l.holdUntil ?? null),
     payBy: deadlineVisible ? (l.payBy ?? null) : null,
   }));
 }
