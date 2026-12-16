@@ -736,13 +736,16 @@ export function parseBookingResponse(body: unknown): ParsedBooking | null {
       // looking unpaid (second QR invite, no provider-paid
       // notice/support state), including behind an ordinary
       // declared PENDING_PAYMENT/CONFIRMING on another wrapper
-      // (terminal evidence beats ordinary, QA #297 class). The
-      // first definite boolean wins (booking -> root -> body);
-      // a false (possibly partial) invents nothing and the
-      // ordinary declared status stands.
+      // (terminal evidence beats ordinary, QA #297 class). Any
+      // definite true wins, like parseOrderPaymentStatus: a false
+      // on an earlier candidate (booking/bookings[0], possibly a
+      // partial/stale leg) must not hide a true on a later one —
+      // the same payload suppressed the QR in retrieve's order
+      // lookup but invited a second payment from book (QA #298).
+      // False/garbage alone invents nothing and the ordinary
+      // declared status stands.
       for (const raw of sources.map((s) => s.isPaidFull)) {
-        const paidFull = boolOrUndefined(raw);
-        if (paidFull !== undefined) return paidFull ? "DONE" : declared;
+        if (boolOrUndefined(raw) === true) return "DONE";
       }
       return declared;
     })(),

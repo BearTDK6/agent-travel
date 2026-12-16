@@ -601,7 +601,11 @@ describe("AirdataDevBookProvider (#162)", () => {
         bookingCode: "DRAFT-TEST1", isPaidFull,
       })?.paymentStatus).toBe("DONE");
     }
-    // Root/body fallback; garbage falls through, definite false wins.
+    // Root/body fallback; garbage falls through. QA #298: a
+    // definite false on an earlier candidate must not hide a
+    // true on a later one (any-true-wins, like the Order
+    // lookup) — otherwise book invites a second QR payment for
+    // the payload retrieve already treats as paid.
     expect(parseBookingResponse({
       data: { booking: { bookingCode: "DRAFT-TEST1", isPaidFull: "yes" },
         isPaidFull: true },
@@ -609,7 +613,14 @@ describe("AirdataDevBookProvider (#162)", () => {
     expect(parseBookingResponse({
       data: { booking: { bookingCode: "DRAFT-TEST1", isPaidFull: false },
         isPaidFull: true },
-    })?.paymentStatus).toBe("");
+    })?.paymentStatus).toBe("DONE");
+    expect(parseBookingResponse({
+      paymentStatus: "PENDING_PAYMENT",
+      bookings: [
+        { bookingCode: "DRAFT-TEST1", isPaidFull: false },
+        { bookingCode: "DRAFT-TEST1", isPaidFull: true },
+      ],
+    })?.paymentStatus).toBe("DONE");
     // False/garbage invents nothing; a terminal declared status
     // is never overwritten (CANCELED stays visible), but paid
     // evidence beats an ordinary declared status.
