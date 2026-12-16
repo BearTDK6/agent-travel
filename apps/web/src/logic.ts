@@ -1794,11 +1794,13 @@ export function supportTimeline(detail: SupportOrderDetail): SupportTimelineEven
   push(detail.supportEscalatedAt, "Chuyển bộ phận hỗ trợ");
   push(supportLastCheckedAt(detail), "Kiểm tra cuối với hãng");
   // #371: fully refunded — deadlines are not timeline events.
+  // #491: partial recorded refund — deadline labels reference-only.
   if (!supportFullyRefunded(detail.operations?.payment)) {
-    push(detail.holdUntil, "Hạn giữ chỗ");
+    push(detail.holdUntil,
+      supportTotalLabel(detail.operations?.payment, "Hạn giữ chỗ"));
     if (detail.payBy && detail.payBy !== detail.holdUntil)
-      push(detail.payBy,
-        supportPayByLabel(detail.operations?.payment));
+      push(detail.payBy, supportTotalLabel(detail.operations?.payment,
+        supportPayByLabel(detail.operations?.payment)));
   }
   for (const note of detail.notes)
     push(note.createdAt, `Ghi chú của ${note.author}`, note.body);

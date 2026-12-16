@@ -68,8 +68,11 @@ describe("#371 support deadlines follow a fully recorded refund", () => {
     expect(supportTimeline(full).map((e) => e.label))
       .toEqual(["Tạo đơn"]);
     const partial = { ...base, operations: ops("partially-refunded") };
+    // #491: partial recorded refund keeps the events but their
+    // labels are reference-only.
     expect(supportTimeline(partial).map((e) => e.label))
-      .toEqual(["Tạo đơn", "Hạn thanh toán", "Hạn giữ chỗ"]);
+      .toEqual(["Tạo đơn", "Hạn thanh toán (chỉ để đối chiếu)",
+        "Hạn giữ chỗ (chỉ để đối chiếu)"]);
   });
 
   it("detail facts gate both deadlines through the helper", () => {

@@ -393,12 +393,14 @@ export default function SupportScreen(p: { onExit: () => void }) {
                     </span>
                     <small>{c.route.origin} → {c.route.destination}
                       {c.departureDate ? ` · bay ${formatDateVi(`${c.departureDate}T00:00:00`)}` : ""}
-                      {c.pnrMasked ? ` · PNR ${c.pnrMasked}` : ""}</small>
+                      {/* #491: PNR/deadline reference-only after refund. */}
+                      {c.pnrMasked ? ` · ${supportTotalLabel(c.operations.payment, "PNR")} ${c.pnrMasked}` : ""}</small>
                     <small>
                       {deadline
-                        ? `${deadline.kind === "payBy"
-                            ? supportPayByLabel(c.operations.payment)
-                            : "Hạn giữ chỗ"}: ${formatDateTimeVi(deadline.at)}`
+                        ? `${supportTotalLabel(c.operations.payment,
+                            deadline.kind === "payBy"
+                              ? supportPayByLabel(c.operations.payment)
+                              : "Hạn giữ chỗ")}: ${formatDateTimeVi(deadline.at)}`
                         : "Không có hạn chót"}
                       {" · "}{c.assignee ? `Phụ trách: ${c.assignee}` : "Chưa ai nhận"}
                     </small>
@@ -458,7 +460,7 @@ export default function SupportScreen(p: { onExit: () => void }) {
                 <div><dt>Tuyến</dt><dd>{detail.route.origin} → {detail.route.destination}</dd></div>
                 <div><dt>Ngày bay</dt><dd>{detail.departureDate
                   ? formatDateVi(`${detail.departureDate}T00:00:00`) : "—"}</dd></div>
-                <div><dt>PNR (đã che)</dt><dd>{detail.pnrMasked ?? "Chưa có"}</dd></div>
+                <div><dt>{supportTotalLabel(detail.operations.payment, "PNR (đã che)")}</dt><dd>{detail.pnrMasked ?? "Chưa có"}</dd></div>
                 <div><dt>Liên hệ (đã che)</dt><dd>{detail.contactMasked}</dd></div>
                 <div><dt>{supportTotalLabel(detail.operations.payment, "Tổng tiền")}</dt><dd>{formatVnd(detail.totalPriceVnd)}</dd></div>
                 {typeof detail.bookedTotalPriceVnd === "number" && (
@@ -470,10 +472,11 @@ export default function SupportScreen(p: { onExit: () => void }) {
                       : ""}</dd></div>
                 )}
                 {/* #371: fully refunded — no hold/pay deadline fact. */}
-                <div><dt>Hạn giữ chỗ</dt><dd>{detail.holdUntil &&
+                <div><dt>{supportTotalLabel(detail.operations.payment, "Hạn giữ chỗ")}</dt><dd>{detail.holdUntil &&
                   !supportFullyRefunded(detail.operations.payment)
                   ? formatDateTimeVi(detail.holdUntil) : "—"}</dd></div>
-                <div><dt>{supportPayByLabel(detail.operations.payment)}</dt>
+                <div><dt>{supportTotalLabel(detail.operations.payment,
+                  supportPayByLabel(detail.operations.payment))}</dt>
                   <dd>{detail.payBy &&
                   !supportFullyRefunded(detail.operations.payment)
                   ? formatDateTimeVi(detail.payBy) : "—"}</dd></div>
