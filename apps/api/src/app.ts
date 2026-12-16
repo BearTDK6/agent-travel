@@ -717,6 +717,19 @@ function itineraryView(
     totalPriceVnd: o.totalPriceVnd,
     currency: "VND",
     linkExpiresAt,
+    // #347: ticket paid through the provider QR — the money sits
+    // with the airline/agency, so cancel/refund is the manual
+    // agency flow (mirrors the web notice in #341 and the
+    // TICKET_ISSUED email in #345, whose link lands here).
+    // Gateway-recorded money alone never claims the agency
+    // holds it; no amount/timeline is promised either way.
+    cancelRefundNotice: providerPaymentRecorded(o)
+      ? "Khoản đã trả cho đơn này đang do hãng/agency giữ. " +
+        "Nếu cần hủy/hoàn, việc xử lý thực hiện thủ công qua " +
+        "agency theo điều kiện gói cước — không tự động trên " +
+        "trang và không cam kết trước số tiền/thời gian hoàn. " +
+        `Vui lòng liên hệ ${brand.supportChannelLabel} kèm mã đơn.`
+      : null,
     passengers: o.passengers.map((p) => ({
       type: p.type,
       nameMasked: maskPassengerName(p.firstName, p.lastName),

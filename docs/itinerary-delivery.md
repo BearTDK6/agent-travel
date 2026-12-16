@@ -110,7 +110,12 @@ trợ từ `SystemConfig` (không hard-code), tổng tiền VND, hạn của
 link, khách (loại + tên che kiểu `N*** V***`, không ngày sinh),
 từng chặng (hướng, tuyến, giờ khởi hành/đến, hãng/số hiệu cho
 chặng đi, PNR che `F***N`, chứng từ `***last4` theo khách).
-Không số vé đầy đủ, không PNR đầy đủ, không email/SĐT. Chặng về
+Không số vé đầy đủ, không PNR đầy đủ, không email/SĐT. Đơn đã thu
+tiền qua QR hãng/agency (`providerPaymentStatus` PAID-like) kèm
+`cancelRefundNotice`: tiền do hãng/agency giữ, hủy/hoàn thủ công
+qua agency theo điều kiện gói cước, không tự động, không cam kết
+số tiền/thời gian (OTA-171 #347, khớp web #341/email #345); tiền
+cổng thuần thì trường này `null`. Chặng về
 không có số hiệu/giờ đến trong snapshot đơn nên trả `null`,
 không bịa từ chặng đi.
 

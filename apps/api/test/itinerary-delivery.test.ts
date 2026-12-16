@@ -350,6 +350,37 @@ describe("OTA-057 itinerary delivery (#58, TC-38)", () => {
     }
   });
 
+  it("#347: provider-QR ticket itinerary shows manual agency cancel/refund notice; gateway-only does not", async () => {
+    provider.scenario = "success";
+    // Provider QR collected the money (PAID-like status recorded).
+    const qr = await paidOrder(store, ctx);
+    qr.record.providerPaymentStatus = "PAYMENT_COMPLETED";
+    await claim(qr.order.orderId);
+    const qrIssued = await issue(
+      qr.order.orderId, qr.tx.paymentTransactionId, "ota171-itin-qr-1");
+    expect(qrIssued.body.status).toBe("TICKETED");
+    const qrGot = await ctx.bareGet(
+      `/api/v1/itinerary/${tokenFor(qr.order.orderId, qrIssued.body.attemptId)}`);
+    expect(qrGot.status).toBe(200);
+    expect(qrGot.body.cancelRefundNotice).toContain("hãng/agency giữ");
+    expect(qrGot.body.cancelRefundNotice).toContain("thủ công qua agency");
+    expect(qrGot.body.cancelRefundNotice)
+      .toContain("không cam kết trước số tiền/thời gian hoàn");
+    expect(qrGot.body.cancelRefundNotice)
+      .toContain(qrGot.body.supportChannelLabel);
+    // Gateway-recorded money alone: never claim the agency holds it.
+    const gw = await paidOrder(store, ctx);
+    expect(gw.record.providerPaymentStatus ?? null).toBeNull();
+    await claim(gw.order.orderId);
+    const gwIssued = await issue(
+      gw.order.orderId, gw.tx.paymentTransactionId, "ota171-itin-gw-1");
+    expect(gwIssued.body.status).toBe("TICKETED");
+    const gwGot = await ctx.bareGet(
+      `/api/v1/itinerary/${tokenFor(gw.order.orderId, gwIssued.body.attemptId)}`);
+    expect(gwGot.status).toBe(200);
+    expect(gwGot.body.cancelRefundNotice).toBeNull();
+  });
+
   it("expired link is refused 410; bad signature / wrong version / unticketed are one generic 404", async () => {
     provider.scenario = "success";
     const { order, tx } = await paidOrder(store, ctx);
