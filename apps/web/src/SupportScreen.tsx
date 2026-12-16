@@ -645,8 +645,8 @@ export default function SupportScreen(p: { onExit: () => void }) {
                     hủy/hoàn — ghi lại kết quả agency đã báo. Thao tác này
                     <strong> không chuyển tiền</strong> và không hứa khách hoàn
                     tự động. Agency đang giữ:{" "}
-                    {formatVnd(supportProviderPaidAmountVnd(
-                      detail.operations.payment))}.
+                    {formatVnd(supportAgencyMoneyView(
+                      detail.operations.payment).agencyHeldAmountVnd)}.
                     {supportAgencyRefundSummary(detail.operations.payment)
                       .recordedRefundedVnd > 0 && (
                       <> Đã ghi nhận agency hoàn:{" "}

@@ -21,6 +21,7 @@ describe("#367 support console agency-refund wording", () => {
     expect(view.notice).toContain("không còn giữ tiền");
     expect(view.notice).toContain("không xử lý hủy/hoàn lại");
     expect(view.notice).not.toContain("cần hủy/hoàn thì xử lý");
+    expect(view.agencyHeldAmountVnd).toBe(0);
   });
 
   it("partial agency refund: remainder still held, manual flow stays", () => {
@@ -35,6 +36,9 @@ describe("#367 support console agency-refund wording", () => {
     expect(view.notice).toContain("phần còn lại");
     expect(view.notice).toContain("thủ công qua agency");
     expect(view.notice).toContain("không hứa khách hoàn tự động");
+    // QA #368: the record-refund form shows the remainder still held,
+    // not the full provider-paid amount.
+    expect(view.agencyHeldAmountVnd).toBe(1_040_362);
   });
 
   it("unrefunded agency money keeps the prior wording", () => {
@@ -47,6 +51,7 @@ describe("#367 support console agency-refund wording", () => {
     expect(view.listSuffix).toBe(" · agency giữ tiền (hoàn thủ công)");
     expect(view.heldLabel).toBe("Agency đang giữ (hoàn thủ công)");
     expect(view.notice).toBe(SUPPORT_PROVIDER_PAID_NOTICE);
+    expect(view.agencyHeldAmountVnd).toBe(1_940_362);
   });
 
   it("provider-paid-not-held keeps notice, asserts no amount label change", () => {
@@ -57,6 +62,7 @@ describe("#367 support console agency-refund wording", () => {
     expect(view.listSuffix).toBeNull();
     expect(view.heldLabel).toBe("Agency đang giữ (hoàn thủ công)");
     expect(view.notice).toBe(SUPPORT_PROVIDER_PAID_NOTICE);
+    expect(view.agencyHeldAmountVnd).toBe(0);
   });
 
   it("gateway money (incl. gateway refund) gets no agency wording", () => {
@@ -71,6 +77,7 @@ describe("#367 support console agency-refund wording", () => {
       expect(view.listSuffix).toBeNull();
       expect(view.heldLabel).toBe("Còn có thể ghi hoàn");
       expect(view.notice).toBeNull();
+      expect(view.agencyHeldAmountVnd).toBe(0);
     }
   });
 
@@ -82,6 +89,7 @@ describe("#367 support console agency-refund wording", () => {
     expect(screen).toContain(".listSuffix");
     expect(screen).toContain(".heldLabel");
     expect(screen).toContain(".notice");
+    expect(screen).toContain(".agencyHeldAmountVnd");
     // The stale unconditional claims are gone from the screen.
     expect(screen).not.toContain("agency giữ tiền (hoàn thủ công)");
     expect(screen).not.toContain("SUPPORT_PROVIDER_PAID_NOTICE");

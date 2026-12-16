@@ -1600,6 +1600,8 @@ export interface SupportAgencyMoneyView {
   heldLabel: string;
   /** Alert notice, or null when no agency money is involved. */
   notice: string | null;
+  /** Agency money still held: provider-paid minus recorded refund. */
+  agencyHeldAmountVnd: number;
 }
 export function supportAgencyMoneyView(payment: {
   state?: string;
@@ -1618,9 +1620,13 @@ export function supportAgencyMoneyView(payment: {
     refundable === 0;
   const partiallyRefunded = providerPaid > 0 && refunded > 0 &&
     !fullyRefunded;
+  // On the agency rail refundableVnd is exactly the remainder still
+  // held (rails never mix, #355); fall back to provider minus refund.
+  const agencyHeldAmountVnd = providerPaid > 0
+    ? refundable ?? Math.max(0, providerPaid - refunded) : 0;
   if (fullyRefunded) {
     return {
-      fullyRefunded, partiallyRefunded,
+      fullyRefunded, partiallyRefunded, agencyHeldAmountVnd,
       listSuffix: " · agency đã hoàn thủ công đủ",
       heldLabel: "Agency còn giữ (đã hoàn đủ)",
       notice: "Agency đã ghi nhận hoàn thủ công đủ cho ca này — agency " +
@@ -1631,7 +1637,7 @@ export function supportAgencyMoneyView(payment: {
   }
   if (partiallyRefunded) {
     return {
-      fullyRefunded, partiallyRefunded,
+      fullyRefunded, partiallyRefunded, agencyHeldAmountVnd,
       listSuffix: " · agency còn giữ phần còn lại (hoàn thủ công)",
       heldLabel: "Agency còn giữ phần còn lại (hoàn thủ công)",
       notice: "Agency đã ghi nhận hoàn thủ công một phần; phần còn lại " +
@@ -1643,7 +1649,7 @@ export function supportAgencyMoneyView(payment: {
   }
   if (providerPaid > 0 || supportProviderPaidNotHeld(payment)) {
     return {
-      fullyRefunded, partiallyRefunded,
+      fullyRefunded, partiallyRefunded, agencyHeldAmountVnd,
       listSuffix: providerPaid > 0
         ? " · agency giữ tiền (hoàn thủ công)" : null,
       heldLabel: "Agency đang giữ (hoàn thủ công)",
@@ -1651,7 +1657,7 @@ export function supportAgencyMoneyView(payment: {
     };
   }
   return {
-    fullyRefunded, partiallyRefunded,
+    fullyRefunded, partiallyRefunded, agencyHeldAmountVnd,
     listSuffix: null,
     heldLabel: "Còn có thể ghi hoàn",
     notice: null,
