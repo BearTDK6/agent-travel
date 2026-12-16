@@ -115,7 +115,13 @@ tiền qua QR hãng/agency (`providerPaymentStatus` PAID-like) kèm
 `cancelRefundNotice`: tiền do hãng/agency giữ, hủy/hoàn thủ công
 qua agency theo điều kiện gói cước, không tự động, không cam kết
 số tiền/thời gian (OTA-171 #347, khớp web #341/email #345); tiền
-cổng thuần thì trường này `null`. Chặng về
+cổng thuần thì trường này `null`. Khi agency đã ghi nhận hoàn thủ
+công (OTA-171 #353, cùng derivation #349/#351), payload kèm
+`agencyRefundedTotalVnd` + `agencyRefundNotice`: một phần ghi số đã
+ghi nhận và phần còn lại vẫn thủ công; đủ số agency giữ thì ghi đã
+hoàn đủ và cảnh báo không dựa vào hành trình này để làm thủ tục bay
+(notice hủy/hoàn lúc đó là `null`); chưa ghi nhận/tiền cổng thuần
+thì `0`/`null`, không bao giờ lộ `evidenceRef`. Chặng về
 không có số hiệu/giờ đến trong snapshot đơn nên trả `null`,
 không bịa từ chặng đi.
 

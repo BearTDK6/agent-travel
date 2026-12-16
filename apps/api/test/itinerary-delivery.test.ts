@@ -368,6 +368,9 @@ describe("OTA-057 itinerary delivery (#58, TC-38)", () => {
       .toContain("không cam kết trước số tiền/thời gian hoàn");
     expect(qrGot.body.cancelRefundNotice)
       .toContain(qrGot.body.supportChannelLabel);
+    // #353: no recorded agency refund yet.
+    expect(qrGot.body.agencyRefundedTotalVnd).toBe(0);
+    expect(qrGot.body.agencyRefundNotice).toBeNull();
     // #351: a partial recorded agency refund keeps the notice (the
     // remainder is still manual); once recorded REFUNDED notes cover
     // the agency-held sum it disappears, evidenceRef never leaks.
@@ -382,6 +385,15 @@ describe("OTA-057 itinerary delivery (#58, TC-38)", () => {
       `/api/v1/itinerary/${tokenFor(qr.order.orderId, qrIssued.body.attemptId)}`);
     expect(partialGot.body.cancelRefundNotice)
       .toContain("thủ công qua agency");
+    // #353: partial recorded refund is visible with its amount.
+    expect(partialGot.body.agencyRefundedTotalVnd).toBe(partialVnd);
+    expect(partialGot.body.agencyRefundNotice)
+      .toContain("đã ghi nhận hoàn thủ công");
+    expect(partialGot.body.agencyRefundNotice)
+      .toContain(partialVnd.toLocaleString("vi-VN"));
+    expect(partialGot.body.agencyRefundNotice)
+      .toContain("phần còn lại");
+    expect(JSON.stringify(partialGot.body)).not.toContain("AG-351");
     await store.supportAddNote(
       qr.order.orderId, "agent1", "support",
       "[agency-refund] outcome=REFUNDED " +
@@ -390,6 +402,15 @@ describe("OTA-057 itinerary delivery (#58, TC-38)", () => {
       `/api/v1/itinerary/${tokenFor(qr.order.orderId, qrIssued.body.attemptId)}`);
     expect(refundedGot.status).toBe(200);
     expect(refundedGot.body.cancelRefundNotice).toBeNull();
+    // #353: full recorded refund replaces the vanished notice —
+    // the old link must not read as a still-usable ticket.
+    expect(refundedGot.body.agencyRefundedTotalVnd).toBe(heldVnd);
+    expect(refundedGot.body.agencyRefundNotice)
+      .toContain("hoàn thủ công đủ");
+    expect(refundedGot.body.agencyRefundNotice)
+      .toContain(heldVnd.toLocaleString("vi-VN"));
+    expect(refundedGot.body.agencyRefundNotice)
+      .toContain("không dựa vào hành trình này để làm thủ tục bay");
     expect(JSON.stringify(refundedGot.body)).not.toContain("AG-351");
     // Gateway-recorded money alone: never claim the agency holds it.
     const gw = await paidOrder(store, ctx);
@@ -402,6 +423,8 @@ describe("OTA-057 itinerary delivery (#58, TC-38)", () => {
       `/api/v1/itinerary/${tokenFor(gw.order.orderId, gwIssued.body.attemptId)}`);
     expect(gwGot.status).toBe(200);
     expect(gwGot.body.cancelRefundNotice).toBeNull();
+    expect(gwGot.body.agencyRefundedTotalVnd).toBe(0);
+    expect(gwGot.body.agencyRefundNotice).toBeNull();
   });
 
   it("expired link is refused 410; bad signature / wrong version / unticketed are one generic 404", async () => {

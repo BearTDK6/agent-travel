@@ -726,9 +726,13 @@ function itineraryView(
   record: ItineraryRecord,
   brand: { brandName: string; supportChannelLabel: string },
   linkExpiresAt: string,
-  agencyRefundFullyRecorded = false,
+  agencyRefundedTotalVnd = 0,
 ) {
   const o = record.order;
+  // #353: same agency-held sum as the confirmation (#349).
+  const agencyHeldVnd = o.bookedTotalPriceVnd ?? o.totalPriceVnd;
+  const agencyRefundFullyRecorded =
+    agencyRefundedTotalVnd > 0 && agencyRefundedTotalVnd >= agencyHeldVnd;
   return {
     orderCodeMasked:
       o.orderCode.length <= 5
@@ -757,6 +761,28 @@ function itineraryView(
         "agency theo điều kiện gói cước — không tự động trên " +
         "trang và không cam kết trước số tiền/thời gian hoàn. " +
         `Vui lòng liên hệ ${brand.supportChannelLabel} kèm mã đơn.`
+      : null,
+    // #353: a recorded manual agency refund must be visible on the
+    // itinerary itself — after #351 the cancel/refund notice above
+    // disappears once the refund is full, and without this the old
+    // email link would read as a still-usable ticket with no refund
+    // fact at all. Partial keeps the remainder manual; full warns
+    // not to rely on this itinerary for travel. evidenceRef (staff
+    // evidence) never enters this payload.
+    agencyRefundedTotalVnd,
+    agencyRefundNotice: agencyRefundedTotalVnd > 0
+      ? agencyRefundFullyRecorded
+        ? "Agency đã ghi nhận hoàn thủ công đủ " +
+          `${agencyRefundedTotalVnd.toLocaleString("vi-VN")} VND ` +
+          "cho đơn này. Vui lòng không dựa vào hành trình này để " +
+          "làm thủ tục bay; nếu cần hỗ trợ thêm, liên hệ " +
+          `${brand.supportChannelLabel} kèm mã đơn.`
+        : "Agency đã ghi nhận hoàn thủ công " +
+          `${agencyRefundedTotalVnd.toLocaleString("vi-VN")} VND ` +
+          "cho đơn này; phần còn lại (nếu có) vẫn xử lý thủ công " +
+          "qua agency theo điều kiện gói cước, không cam kết trước " +
+          "số tiền/thời gian hoàn. Vui lòng liên hệ " +
+          `${brand.supportChannelLabel} kèm mã đơn.`
       : null,
     passengers: o.passengers.map((p) => ({
       type: p.type,
@@ -1992,20 +2018,18 @@ export function createApp(
     // #351: same agency-refund derivation as the customer
     // confirmation (#349) — only read support notes when provider
     // money was recorded, and never expose evidenceRef here.
-    let agencyRefundFullyRecorded = false;
+    let agencyRefundedTotalVnd = 0;
     if (providerPaymentRecorded(record.order)) {
       const supportCase = await store.getSupportCase(record.order.orderId);
       if (supportCase) {
         const agencyHeldVnd = record.order.bookedTotalPriceVnd ??
           record.order.totalPriceVnd;
-        const recorded = agencyRefundSummary(
+        agencyRefundedTotalVnd = agencyRefundSummary(
           supportCase.notes, agencyHeldVnd).recordedRefundedVnd;
-        agencyRefundFullyRecorded =
-          recorded > 0 && recorded >= agencyHeldVnd;
       }
     }
     res.json(itineraryView(
-      record, config, claims.expiresAt, agencyRefundFullyRecorded));
+      record, config, claims.expiresAt, agencyRefundedTotalVnd));
   }));
 
   // OTA-042 (#43): support console backend (docs/support-console.md).
