@@ -722,8 +722,12 @@ export interface OrderConfirmationSummary {
   stage: OrderConfirmationStage;
   /** Latest payment transaction, minimised (OTA-058 shape) or null. */
   payment: PaymentStatusSummary | null;
-  /** Cumulative recorded refund total for the order, integer VND. */
+  /** Cumulative recorded refund total for the order, integer VND
+   *  (gateway refunds + recorded manual agency refunds, #349). */
   refundedTotalVnd: number;
+  /** #349: part of refundedTotalVnd recorded as manual agency
+   *  refund for provider-QR money; 0/absent for gateway-only. */
+  agencyRefundedTotalVnd?: number;
   /** Latest ticketing attempt state, customer-worded. */
   ticketingStatus: "not-started" | "processing" | "unknown" | "ticketed" | "failed";
   /** Verified documents per passenger x leg; only when ticketed. */

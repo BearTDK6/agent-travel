@@ -576,11 +576,24 @@ function paymentStatusSummary(
 async function confirmationFor(
   store: Store, o: OrderRecord,
 ): Promise<OrderConfirmationSummary> {
-  const [tx, state] = await Promise.all([
+  const [tx, state, supportCase] = await Promise.all([
     store.latestPaymentTransaction(o.orderId),
     store.orderConfirmationState(o.orderId),
+    // #349: a manual agency refund recorded by support is the only
+    // refund fact for provider-QR money (no gateway transaction) —
+    // the customer confirmation must show it, not "payment received"
+    // forever. Only read notes when provider money was recorded.
+    providerPaymentRecorded(o)
+      ? store.getSupportCase(o.orderId)
+      : Promise.resolve(null),
   ]);
-  return confirmationSummary(o, tx, state, Date.now());
+  const agencyRefundedTotalVnd = supportCase
+    ? agencyRefundSummary(
+        supportCase.notes, o.bookedTotalPriceVnd ?? o.totalPriceVnd,
+      ).recordedRefundedVnd
+    : 0;
+  return confirmationSummary(
+    o, tx, state, Date.now(), agencyRefundedTotalVnd);
 }
 
 /** #171: provider (Airdata QR) already took the money. */
@@ -595,6 +608,7 @@ function confirmationSummary(
   tx: PaymentTransactionRecord | null,
   state: OrderConfirmationState,
   nowMs: number,
+  agencyRefundedTotalVnd = 0,
 ): OrderConfirmationSummary {
   const payment = paymentStatusSummary(tx, nowMs);
   const ticketingStatus =
@@ -604,12 +618,19 @@ function confirmationSummary(
     : state.ticketingStatus === "TICKETED" ? "ticketed"
     : "failed";
   const ticketed = o.status === "TICKETED" || ticketingStatus === "ticketed";
+  const refundedTotalVnd = state.refundedTotalVnd + agencyRefundedTotalVnd;
+  // #349: agency-held sum mirrors the support derivation — the
+  // provider-confirmed total. A recorded agency refund covering it
+  // is a full refund even though no gateway refund row exists.
+  const agencyHeldVnd = o.bookedTotalPriceVnd ?? o.totalPriceVnd;
   let stage: OrderConfirmationStage;
-  if (state.refundedTotalVnd > 0 &&
+  if (refundedTotalVnd > 0 &&
       (payment?.status === "REFUNDED" ||
-        (payment !== null && state.refundedTotalVnd >= payment.amountVnd))) {
+        (payment !== null && state.refundedTotalVnd >= payment.amountVnd) ||
+        (agencyRefundedTotalVnd > 0 &&
+          agencyRefundedTotalVnd >= agencyHeldVnd))) {
     stage = "refunded";
-  } else if (state.refundedTotalVnd > 0) {
+  } else if (refundedTotalVnd > 0) {
     stage = "refund-processing";
   } else if (ticketed) {
     stage = "ticketed";
@@ -637,7 +658,8 @@ function confirmationSummary(
   return {
     stage,
     payment,
-    refundedTotalVnd: state.refundedTotalVnd,
+    refundedTotalVnd,
+    agencyRefundedTotalVnd,
     ticketingStatus,
     documents: stage === "ticketed" ? state.documents : [],
   };

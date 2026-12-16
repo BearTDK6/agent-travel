@@ -119,7 +119,7 @@ describe("#171 manual agency refund recording", () => {
     record!.holdCode = "FAKEPN";
     record!.bookedTotalPriceVnd = 1_940_362;
     record!.providerPaymentStatus = providerPaid ? "PAID" : "PENDING_PAYMENT";
-    return { orderId: order.body.orderId as string, record: record! };
+    return { orderId: order.body.orderId as string, record: record!, call };
   }
 
   it("offers record-agency-refund only for agency-held money and records outcome", async () => {
@@ -258,5 +258,44 @@ describe("#171 manual agency refund recording", () => {
       LEAD_TOKEN,
       { outcome: "REQUESTED", amountVnd: 1000, evidenceRef: "AG-3" });
     expect(lead.status).toBe(201);
+  });
+
+  it("#349 customer confirmation shows the recorded agency refund", async () => {
+    const { orderId, call } = await providerPaidOrder();
+    const before = await call("GET", `/api/v1/orders/${orderId}`);
+    expect(before.body.confirmation).toMatchObject({
+      stage: "payment-received", refundedTotalVnd: 0,
+      agencyRefundedTotalVnd: 0,
+    });
+    await support(
+      "POST", `/api/v1/support/orders/${orderId}/claim`, AGENT1_TOKEN, {});
+    const post = (body: unknown) => support(
+      "POST", `/api/v1/support/orders/${orderId}/agency-refunds`,
+      AGENT1_TOKEN, body);
+    // REQUESTED/APPROVED are not money back yet — stage unchanged.
+    expect((await post({
+      outcome: "APPROVED", amountVnd: 1_940_362, evidenceRef: "AG-20",
+    })).status).toBe(201);
+    const approved = await call("GET", `/api/v1/orders/${orderId}`);
+    expect(approved.body.confirmation.stage).toBe("payment-received");
+    // Partial recorded refund reads refund-processing with the sum.
+    expect((await post({
+      outcome: "REFUNDED", amountVnd: 900_000, evidenceRef: "AG-21",
+    })).status).toBe(201);
+    const partial = await call("GET", `/api/v1/orders/${orderId}`);
+    expect(partial.body.confirmation).toMatchObject({
+      stage: "refund-processing", refundedTotalVnd: 900_000,
+      agencyRefundedTotalVnd: 900_000,
+    });
+    // Covering the agency-held sum reads fully refunded.
+    expect((await post({
+      outcome: "REFUNDED", amountVnd: 1_040_362, evidenceRef: "AG-22",
+    })).status).toBe(201);
+    const full = await call("GET", `/api/v1/orders/${orderId}`);
+    expect(full.body.confirmation).toMatchObject({
+      stage: "refunded", refundedTotalVnd: 1_940_362,
+      agencyRefundedTotalVnd: 1_940_362,
+    });
+    expect(JSON.stringify(full.body.confirmation)).not.toContain("AG-22");
   });
 });

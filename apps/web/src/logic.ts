@@ -2139,7 +2139,20 @@ export function confirmationView(
 ): ConfirmationView | null {
   if (!confirmation) return null;
   const stage = confirmation.stage;
-  const copy = CONFIRMATION_COPY[stage] ?? {
+  // #349: a recorded manual agency refund never travelled through
+  // our bank/gateway — wording must not claim it did.
+  const agencyRefund = (confirmation.agencyRefundedTotalVnd ?? 0) > 0;
+  const copy = agencyRefund && stage === "refunded" ? {
+    label: "Đã ghi nhận hoàn toàn bộ",
+    detail: "Toàn bộ số tiền đã trả qua hãng/agency đã được ghi nhận " +
+      "hoàn thủ công qua agency. Thời điểm tiền về phụ thuộc hãng/agency " +
+      "xử lý — vui lòng không thanh toán lại cho đơn này.",
+  } : agencyRefund && stage === "refund-processing" ? {
+    label: "Đang xử lý hoàn tiền",
+    detail: "Một phần tiền đã trả qua hãng/agency đã được ghi nhận hoàn " +
+      "thủ công qua agency và đang được xử lý. Thời điểm tiền về phụ " +
+      "thuộc hãng/agency xử lý — vui lòng không thanh toán lại cho đơn này.",
+  } : CONFIRMATION_COPY[stage] ?? {
     label: "Đang kiểm tra trạng thái",
     detail: "Hệ thống đang kiểm tra trạng thái tiền/vé của đơn này. " +
       "Vui lòng không đặt lại và không thanh toán lại.",

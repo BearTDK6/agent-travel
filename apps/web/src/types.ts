@@ -189,6 +189,7 @@ export interface OrderConfirmationSummary {
   stage: OrderConfirmationStage;
   payment: PaymentStatusSummary | null;
   refundedTotalVnd: number;
+  agencyRefundedTotalVnd?: number;
   ticketingStatus: "not-started" | "processing" | "unknown" | "ticketed" | "failed";
   documents: TicketDocumentSummary[];
 }

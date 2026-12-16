@@ -156,3 +156,33 @@ describe("confirmationDocumentRows (OTA-059)", () => {
     ]);
   });
 });
+
+describe("confirmationView agency refund (#349)", () => {
+  it("full agency refund words the manual agency channel, not bank/gateway", () => {
+    const view = confirmationView(summary({
+      stage: "refunded", refundedTotalVnd: 1_940_362,
+      agencyRefundedTotalVnd: 1_940_362,
+    }));
+    expect(view?.label).toContain("hoàn toàn bộ");
+    expect(view?.detail).toContain("thủ công qua agency");
+    expect(view?.detail).not.toContain("ngân hàng/cổng thanh toán");
+    expect(view?.detail).toContain("không thanh toán lại");
+  });
+
+  it("partial agency refund reads processing via agency", () => {
+    const view = confirmationView(summary({
+      stage: "refund-processing", refundedTotalVnd: 900_000,
+      agencyRefundedTotalVnd: 900_000,
+    }));
+    expect(view?.detail).toContain("thủ công qua agency");
+    expect(view?.detail).not.toContain("ngân hàng/cổng thanh toán");
+  });
+
+  it("gateway refund keeps the bank/gateway wording", () => {
+    const view = confirmationView(summary({
+      stage: "refunded", payment: paid, refundedTotalVnd: 1_040_000,
+      agencyRefundedTotalVnd: 0,
+    }));
+    expect(view?.detail).toContain("ngân hàng/cổng thanh toán");
+  });
+});
