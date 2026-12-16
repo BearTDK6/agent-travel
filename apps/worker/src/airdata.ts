@@ -370,6 +370,23 @@ function firstNonBlank(...values: unknown[]): string {
   return "";
 }
 
+/** #171: first usable identifier candidate, or null. bookingCode /
+ *  PNR were string-only while orderId and the bank/payment codes
+ *  already accepted numbers: a numeric bookingCode parsed to null,
+ *  so book went UNKNOWN (the draft may exist — never re-sent,
+ *  support-only) and retrieve stayed inconclusive, losing the QR;
+ *  a numeric PNR/supplierPNRs entry was dropped, missing the held
+ *  state after payment. codeOrNull rules apply (positive safe
+ *  integer -> decimal string; 0/negative/fraction/unsafe/overlong/
+ *  placeholder falls through to the next candidate). */
+function firstCode(max: number, ...values: unknown[]): string | null {
+  for (const v of values) {
+    const s = codeOrNull(v, max);
+    if (s) return s;
+  }
+  return null;
+}
+
 /** #171: canonical flight-number digits, or "" when the value is
  *  no flight number. Search/snapshot and retrieve need not agree
  *  on the airline designator ("9G855" vs "855", "VN210" vs "210"):
@@ -403,8 +420,8 @@ export function parseBookingResponse(body: unknown): ParsedBooking | null {
   if (!isRec(body)) return null;
   const root = firstRec(body.data, body.booking, body);
   const booking = firstRec(root.booking, root);
-  const bookingCode = firstNonBlank(
-    booking.bookingCode, root.bookingCode, body.bookingCode);
+  const bookingCode = firstCode(
+    128, booking.bookingCode, root.bookingCode, body.bookingCode);
   if (!bookingCode) return null;
   // #171 QA #280/#281: a whitespace-only PNR candidate is no PNR —
   // trim every candidate from BOTH booking and root and fall through
@@ -424,9 +441,7 @@ export function parseBookingResponse(body: unknown): ParsedBooking | null {
     body.pnr, body.recordLocatorBookingCode,
     ...(Array.isArray(body.supplierPNRs) ? body.supplierPNRs : []),
   ];
-  const pnr = pnrCandidates
-    .map((c) => str(c).trim())
-    .find((c) => c.length > 0 && !isPlaceholder(c)) ?? null;
+  const pnr = firstCode(64, ...pnrCandidates);
   // #171: a garbage timeHold ("N/A", "not-a-date") is non-blank, so
   // firstNonBlank let it win and dropped the real deadline in
   // root/body; and Date() parses "123" as the year 123, inventing a

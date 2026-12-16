@@ -752,6 +752,42 @@ describe("AirdataDevBookProvider (#162)", () => {
     expect(inner?.pnr).toBe("INNER1");
   });
 
+  it("numeric bookingCode/PNR are identifiers, garbage numbers fall through (#171)", () => {
+    // String-only parsing dropped a numeric bookingCode (book went
+    // UNKNOWN, retrieve inconclusive, QR lost) and a numeric PNR
+    // (held state missed after payment).
+    const numeric = parseBookingResponse({
+      bookingCode: 123456, pnr: 789012,
+    });
+    expect(numeric?.bookingCode).toBe("123456");
+    expect(numeric?.pnr).toBe("789012");
+    // Garbage numbers in booking fall through to the real root/body
+    // values, like numeric orderId; strings keep leading zeros.
+    const fallback = parseBookingResponse({
+      bookingCode: "00123456", pnr: "XYZ789",
+      data: { booking: {
+        bookingCode: 0, supplierPNRs: [-1, 1.5, "N/A"],
+      } },
+    });
+    expect(fallback?.bookingCode).toBe("00123456");
+    expect(fallback?.pnr).toBe("XYZ789");
+    expect(parseBookingResponse({ bookingCode: 0 })).toBeNull();
+    expect(parseBookingResponse({
+      bookingCode: Number.MAX_SAFE_INTEGER + 1,
+    })).toBeNull();
+    // Overlong string candidates are no value, never stored verbatim.
+    expect(parseBookingResponse({
+      bookingCode: "DRAFT-REAL1", pnr: "ABC123",
+      data: { booking: {
+        bookingCode: "X".repeat(129), pnr: "Y".repeat(65),
+      } },
+    })?.bookingCode).toBe("DRAFT-REAL1");
+    expect(parseBookingResponse({
+      bookingCode: "DRAFT-REAL1", pnr: "ABC123",
+      data: { booking: { bookingCode: "DRAFT-REAL1", pnr: "Y".repeat(65) } },
+    })?.pnr).toBe("ABC123");
+  });
+
   it("placeholder N/A/UNKNOWN never hides real fallback (#171)", () => {
     // A placeholder is non-blank, so it used to win over root/body:
     // pnr "N/A" reported held on a fake locator, status "UNKNOWN"
