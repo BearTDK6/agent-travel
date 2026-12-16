@@ -206,6 +206,16 @@ describe("#171 provider payment instructions exposure", () => {
     })).toMatchObject({
       bankAccountNo: "1".repeat(64), paymentCode: "P".repeat(128),
     });
+    // QA #291: stored placeholder bank/payment fields read as
+    // null, mirroring the worker parse — never copy values.
+    expect(parseProviderPaymentInstructions({
+      ...INSTRUCTIONS,
+      bankCode: "N/A", bankAccountNo: "\u2014",
+      bankAccountName: "UNKNOWN", paymentCode: "n/a.",
+    })).toMatchObject({
+      bankCode: null, bankAccountNo: null, bankAccountName: null,
+      paymentCode: null,
+    });
     expect(MIGRATION_SQL).toContain(
       "ALTER TABLE orders ADD COLUMN IF NOT EXISTS " +
       "provider_payment_instructions JSONB;");

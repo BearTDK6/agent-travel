@@ -300,9 +300,14 @@ export function parseProviderPaymentInstructions(
   // and a numeric bank/payment code (legacy row) is kept as its
   // decimal string; only a positive safe integer counts. The
   // account NAME stays string-only.
+  // QA #291: mirror the worker placeholder rule too — a stored
+  // "N/A" account / "UNKNOWN" transfer content is no value, never
+  // a copy field for a transfer the webhook cannot match.
+  const placeholder =
+    /^(?:n\s*[/.]\s*a|na|unknown|none|null|undefined|tbc|tbd|[-\u2013\u2014]+)\.?$/i;
   const text = (v: unknown, max: number): string | null => {
     const t = typeof v === "string" ? v.trim() : "";
-    return t && t.length <= max ? t : null;
+    return t && t.length <= max && !placeholder.test(t) ? t : null;
   };
   const code = (v: unknown, max: number): string | null => {
     if (typeof v === "number") {

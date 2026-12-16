@@ -212,6 +212,19 @@ interface ParsedBooking {
   flightNumbers: string[];
 }
 
+/** #171: a placeholder string ("N/A", "UNKNOWN", "-", ...) is
+ *  non-blank, so it won over the real root/body fallback exactly
+ *  like a blank did: pnr "N/A" reported held on a fake locator,
+ *  bookingCode "N/A" hid the retrievable code, status "UNKNOWN"
+ *  hid CANCELLED (QR invite for a dead draft), paymentStatus
+ *  "N/A" hid PAID (second QR invite), orderId "N/A" queried
+ *  GET /order/N%2FA and lost the QR. Placeholders are no data.
+ *  QA #291: punctuated variants ("N.A.", "n/a.", "N / A", em/en
+ *  dash) hid the fallback the same way. */
+const PLACEHOLDER_RE =
+  /^(?:n\s*[/.]\s*a|na|unknown|none|null|undefined|tbc|tbd|[-\u2013\u2014]+)\.?$/i;
+const isPlaceholder = (s: string): boolean => PLACEHOLDER_RE.test(s);
+
 /** #171: a trimmed string within the length cap, or null. An
  *  overlong value is NO value, never a truncated one: slicing a
  *  bank account / payment code / orderId at the cap produced a
@@ -220,7 +233,10 @@ interface ParsedBooking {
  *  showing nothing / falling through to the next candidate. */
 const trimmedOrNull = (v: unknown, max: number): string | null => {
   const s = str(v).trim();
-  return s && s.length <= max ? s : null;
+  // QA #291: a placeholder bank/payment field ("N/A" account,
+  // "UNKNOWN" transfer content) is no value either — showing it
+  // for the traveller to copy loses the webhook match.
+  return s && s.length <= max && !isPlaceholder(s) ? s : null;
 };
 
 /** #171: a bank/payment identifier, or null. The provider may send
@@ -340,16 +356,6 @@ function firstRec(...values: unknown[]): Rec {
   for (const v of values) if (isRec(v)) return v;
   return {};
 }
-
-/** #171: a placeholder string ("N/A", "UNKNOWN", "-", ...) is
- *  non-blank, so it won over the real root/body fallback exactly
- *  like a blank did: pnr "N/A" reported held on a fake locator,
- *  bookingCode "N/A" hid the retrievable code, status "UNKNOWN"
- *  hid CANCELLED (QR invite for a dead draft), paymentStatus
- *  "N/A" hid PAID (second QR invite), orderId "N/A" queried
- *  GET /order/N%2FA and lost the QR. Placeholders are no data. */
-const PLACEHOLDER_RE = /^(?:n\/?a|unknown|none|null|undefined|tbc|tbd|-+)$/i;
-const isPlaceholder = (s: string): boolean => PLACEHOLDER_RE.test(s);
 
 /** #171: first non-blank string, trimmed. A whitespace-only value
  *  is truthy, so `str(a) || str(b)` let a blank bookingCode /

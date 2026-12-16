@@ -781,6 +781,30 @@ describe("AirdataDevBookProvider (#162)", () => {
     expect(empty?.pnr).toBeNull();
     expect(empty?.orderId).toBeNull();
     expect(parseBookingResponse({ bookingCode: "N/A" })).toBeNull();
+    // QA #291: punctuated variants hide the fallback the same way.
+    const punct = parseBookingResponse({
+      bookingCode: "DRAFT-REAL2", status: "CANCELLED",
+      paymentStatus: "PAID", pnr: "ABC123", orderId: 888,
+      data: { booking: {
+        bookingCode: "N.A.", status: "unknown.", paymentStatus: "N / A",
+        supplierPNRs: ["\u2014", "\u2013"], orderId: "n/a.",
+      } },
+    });
+    expect(punct?.bookingCode).toBe("DRAFT-REAL2");
+    expect(punct?.status).toBe("CANCELLED");
+    expect(punct?.paymentStatus).toBe("PAID");
+    expect(punct?.pnr).toBe("ABC123");
+    expect(punct?.orderId).toBe("888");
+    // QA #291: placeholder bank/payment fields are no copy value —
+    // a transfer with content "UNKNOWN" cannot match the webhook.
+    expect(parsePaymentInstructions({
+      ...QR_ORDER_RESPONSE,
+      bankCode: "N/A", bankAccountNo: "-", bankAccountName: "UNKNOWN",
+      paymentCode: "TBC",
+    })).toMatchObject({
+      bankCode: null, bankAccountNo: null, bankAccountName: null,
+      paymentCode: null,
+    });
   });
 
   it("body-level fare/pax/itineraries never hidden by wrapper (#171 QA #284)", () => {
