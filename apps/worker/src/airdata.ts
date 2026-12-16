@@ -287,7 +287,23 @@ const isVndCurrency = (v: unknown): boolean => {
  *  "no amount" so the next candidate wins instead of a negative
  *  truthy value blocking the fallback, and a sub-đồng value that
  *  would round to 0 never becomes a real total. */
-function amount(v: unknown): number {
+function amount(v: unknown, depth = 0): number {
+  // #171: a money object ({amount|value|total, currency?}) or a
+  // lone-element array (swapped cardinality, QA #299/#302 class)
+  // read as no amount, losing the QR instructions / price-mismatch
+  // check. Unwrap them, but a declared non-VND currency inside the
+  // wrapper still blocks: {amount: 80, currency: "USD"} is not 80đ.
+  if (depth < 3 && Array.isArray(v)) {
+    return v.length === 1 ? amount(v[0], depth + 1) : 0;
+  }
+  if (depth < 3 && isRec(v)) {
+    if (!isVndCurrency(v.currency ?? v.currencyCode)) return 0;
+    for (const key of ["amount", "value", "total"]) {
+      const inner = amount(v[key], depth + 1);
+      if (inner) return inner;
+    }
+    return 0;
+  }
   // #171: a thousands-grouped string ("1.940.362" vi-VN style,
   // "1,940,362", "1 940 362") is a plausible provider amount, but
   // Number() reads the first as 1.94 — a 2đ fare total / QR amount
@@ -344,9 +360,28 @@ function pricingTotal(rec: Rec): number {
   const nonNegative = (v: unknown): number | null => {
     const n = amount(v);
     if (n) return n;
-    if (v === 0) return 0;
-    return typeof v === "string" && /^0+(?:[.,]0+)?$/.test(v.trim())
-      ? 0 : null;
+    // Explicit zero in any amount shape (0, "0", "0 VND",
+    // {amount: 0}, [0]) is a declared zero; a positive non-VND
+    // money object is not zero — amount() blocked it above and
+    // it must still block net+tax here.
+    const isZero = (x: unknown, depth: number): boolean => {
+      if (x === 0) return true;
+      if (depth >= 3) return false;
+      if (Array.isArray(x)) {
+        return x.length === 1 && isZero(x[0], depth + 1);
+      }
+      if (isRec(x)) {
+        return ["amount", "value", "total"].some(
+          (key) => key in x && isZero(x[key], depth + 1));
+      }
+      if (typeof x !== "string") return false;
+      const s = x.trim().replace(/\s+/g, " ")
+        .replace(/^(?:vnd|vnđ|₫|đ) ?/i, "")
+        .replace(/ ?(?:vnd|vnđ|₫|đ)$/i, "")
+        .replace(/^\+/, "");
+      return /^0+(?:[.,]0+)?$/.test(s);
+    };
+    return isZero(v, 0) ? 0 : null;
   };
   // QA #303: an extra money component under any other name
   // (fee/serviceFee/customFeeService, discountAmount,

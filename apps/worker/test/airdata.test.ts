@@ -1222,6 +1222,64 @@ describe("AirdataDevBookProvider (#162)", () => {
     }
   });
 
+  it("money-object / lone-array amounts count, USD wrapper never does (#171)", () => {
+    // paymentAmount / pricing totals as {amount|value|total,
+    // currency?} or [x] read as no amount: QR lost, price-mismatch
+    // check lost. A declared non-VND currency inside the wrapper
+    // still blocks — {amount: 80, currency: "USD"} is not 80đ.
+    for (const paymentAmount of [
+      { amount: 1940362, currency: "VND" },
+      { value: "1.940.362" },
+      { total: 1940362, currencyCode: 704 },
+      [1940362],
+      [{ amount: 1940362 }],
+    ]) {
+      expect(parseBookingResponse({
+        ...QR_ORDER_RESPONSE, paymentAmount,
+      })?.paymentInstructions?.paymentAmountVnd).toBe(1940362);
+    }
+    for (const paymentAmount of [
+      { amount: 80, currency: "USD" },
+      { amount: 80, currencyCode: 840 },
+      [1940362, 1940362],
+      { amount: "garbage" },
+    ]) {
+      expect(parseBookingResponse({
+        ...QR_ORDER_RESPONSE, paymentAmount,
+      })?.paymentInstructions).toBeNull();
+    }
+    // Pricing level: wrapper total / net+tax, explicit-zero tax
+    // and fee wrappers do not block; a USD fee wrapper does.
+    expect(parseBookingResponse({
+      bookingCode: "DRAFT-TEST1",
+      pricingInfo: { total: { amount: 1940362, currency: "VND" } },
+    })?.fareTotalVnd).toBe(1940362);
+    expect(parseBookingResponse({
+      bookingCode: "DRAFT-TEST1",
+      pricingInfo: {
+        netFare: { amount: 698000 }, tax: { amount: 1242362 },
+        fee: { amount: 0 },
+      },
+    })?.fareTotalVnd).toBe(1940362);
+    expect(parseBookingResponse({
+      bookingCode: "DRAFT-TEST1",
+      pricingInfo: { netFare: 970181, tax: { amount: 0 } },
+    })?.fareTotalVnd).toBe(970181);
+    expect(parseBookingResponse({
+      bookingCode: "DRAFT-TEST1",
+      pricingInfo: {
+        netFare: 698000, tax: 1242362,
+        fee: { amount: 2, currency: "USD" },
+      },
+      priceHold: 1200000,
+    })?.fareTotalVnd).toBe(1200000);
+    expect(parseBookingResponse({
+      bookingCode: "DRAFT-TEST1",
+      pricingInfo: { total: { amount: 80, currency: "USD" } },
+      priceHold: 1200000,
+    })?.fareTotalVnd).toBe(1200000);
+  });
+
   it("non-VND booking pricingInfo never counts as đồng (#171)", () => {
     // Booking-level pricingInfo carries a currency too: USD 80 is
     // not an 80đ fare — it falls through to priceHold / the pax
