@@ -81,7 +81,7 @@ import {
   confirmationSupportVisible,
   isProviderPaid, isProviderPaidNotHeld, isRecordedPayment, lookupPaymentWording,
   lookupPnrRefundNote, lookupProviderPaid, lookupRefundFooterWording,
-  newBookingActionVisible, orderTotalLabel,
+  awaitingAmountLabel, newBookingActionVisible, orderTotalLabel,
   providerPaidCancelRefundVisible,
   recordedPaymentStage, recordedRefundBanner,
   recordedRefundLegsCodeNote, retrieveComparisonRefundNote,
@@ -2845,8 +2845,8 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
             )}
             <dl className="order-facts">
               {awaitingPanel.amountVnd !== null && (
-                <div><dt>{awaitingPanel.recordedPayment || awaitingPanel.qrCodeUrl
-                  ? "Tổng tiền đơn hàng" : "Số tiền cần thanh toán"}</dt>
+                <div><dt>{awaitingAmountLabel(order,
+                  awaitingPanel.recordedPayment || !!awaitingPanel.qrCodeUrl)}</dt>
                   <dd>{formatVnd(awaitingPanel.amountVnd)}</dd></div>
               )}
               {awaitingPanel.orderCode && (

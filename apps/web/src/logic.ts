@@ -1077,6 +1077,29 @@ export function orderTotalLabel(order: {
   return stage === "refunded" || stage === "refund-processing"
     ? `${base} (chỉ để đối chiếu)` : base;
 }
+/** #477: the awaiting-payment panel kept a bare "Tổng tiền đơn
+ *  hàng" — or worse, "Số tiền cần thanh toán" when no payment/QR
+ *  was recorded — next to the refund banner. A recorded refund
+ *  (partial or full) makes the amount reference-only either way;
+ *  no refund keeps the prior recorded/QR-dependent label. */
+export function awaitingAmountLabel(order: {
+  confirmation?: { stage?: string } | null;
+}, recordedOrQr: boolean): string {
+  const stage = order.confirmation?.stage;
+  if (stage === "refunded" || stage === "refund-processing") {
+    return "Tổng tiền đơn hàng (chỉ để đối chiếu)";
+  }
+  return recordedOrQr ? "Tổng tiền đơn hàng" : "Số tiền cần thanh toán";
+}
+/** #477: the support detail printed bare total labels after a
+ *  recorded refund — reference-only once any refund is recorded
+ *  (either rail; refundedTotalVnd already sums both). */
+export function supportTotalLabel(payment: {
+  refundedTotalVnd?: number;
+} | undefined, base: string): string {
+  return (payment?.refundedTotalVnd ?? 0) > 0
+    ? `${base} (chỉ để đối chiếu)` : base;
+}
 /** #171: cancel/refund for provider-paid (Airdata QR) orders is a
  *  manual agency flow — the partner has no cancel/refund API and the
  *  money sits with the agency/airline, not the OTA gateway. The page

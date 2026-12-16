@@ -17,6 +17,7 @@ import {
   supportProviderPaidNotHeld,
   supportRefundFingerprint,
   supportStatusLabel, supportTicketingFingerprint, supportTicketingStateLabel,
+  supportTotalLabel,
   supportTimeline, validateAgencyRefund, validateSupportFilters,
   validateSupportNote, validateSupportRefund,
   type AgencyRefundForm, type SupportFilters, type SupportRefundForm,
@@ -458,9 +459,9 @@ export default function SupportScreen(p: { onExit: () => void }) {
                   ? formatDateVi(`${detail.departureDate}T00:00:00`) : "—"}</dd></div>
                 <div><dt>PNR (đã che)</dt><dd>{detail.pnrMasked ?? "Chưa có"}</dd></div>
                 <div><dt>Liên hệ (đã che)</dt><dd>{detail.contactMasked}</dd></div>
-                <div><dt>Tổng tiền</dt><dd>{formatVnd(detail.totalPriceVnd)}</dd></div>
+                <div><dt>{supportTotalLabel(detail.operations.payment, "Tổng tiền")}</dt><dd>{formatVnd(detail.totalPriceVnd)}</dd></div>
                 {typeof detail.bookedTotalPriceVnd === "number" && (
-                  <div><dt>Tổng hãng xác nhận</dt><dd>{formatVnd(detail.bookedTotalPriceVnd)}
+                  <div><dt>{supportTotalLabel(detail.operations.payment, "Tổng hãng xác nhận")}</dt><dd>{formatVnd(detail.bookedTotalPriceVnd)}
                     {typeof detail.priceDeltaVnd === "number" && detail.priceDeltaVnd !== 0
                       ? ` (chênh ${detail.priceDeltaVnd > 0 ? "+" : ""}${formatVnd(detail.priceDeltaVnd)})`
                       : ""}</dd></div>
