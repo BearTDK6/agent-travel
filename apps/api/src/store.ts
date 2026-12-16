@@ -1096,6 +1096,12 @@ export function deriveSupportOperations(
     : latePaidOpen ? "late-paid"
     : collected.some((t) => t.status === "PAID") ||
         providerPaidAmountVnd > 0 ? "paid"
+    // #171: provider took the QR money but no confirmed hold yet —
+    // never "none"/"open"/"expired" from a stale gateway session,
+    // or staff read "chưa thu tiền" and may collect again. Gateway
+    // money recorded above keeps its own state; no amount asserted.
+    : providerPaidStatus && !providerPaid &&
+        order.status !== "TICKETED" ? "provider-paid-not-held"
     : latestTx === undefined ? "none"
     : latestTx.status === "OPEN"
       // Read-time derivation like OTA-058: an OPEN row past its

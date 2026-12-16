@@ -83,7 +83,9 @@ describe("#171 provider-paid support operations", () => {
       expect(ops.providerPaidAmountVnd).toBe(0);
       expect(ops.discrepancyReasons).toEqual(["PROVIDER_PAID_NOT_HELD"]);
       expect(ops.queues).toEqual(["discrepancy"]);
-      expect(ops.paymentState).toBe("none");
+      // #171: never "none" — staff must not read "chưa thu tiền"
+      // for money the provider already recorded.
+      expect(ops.paymentState).toBe("provider-paid-not-held");
     }
   });
 
@@ -105,5 +107,36 @@ describe("#171 provider-paid support operations", () => {
     expect(ops.paidAmountVnd).toBe(1_900_000);
     expect(ops.providerPaidAmountVnd).toBe(0);
     expect(ops.refundTransactionId).toBe("fake-tx-171");
+  });
+
+  it("stale gateway session never masks provider-paid-not-held", () => {
+    const tx = (status: string) => ({
+      transactions: [{
+        paymentTransactionId: "fake-tx-171b",
+        status, amountVnd: 1_900_000, currency: "VND",
+        refundedTotalVnd: 0, resultAt: null,
+        expiresAt: "2026-12-20T00:00:00.000Z", createdAt: NOW,
+      }],
+      ticketing: null,
+    }) as SupportOperationsFacts;
+    // OPEN/EXPIRED/FAILED gateway session + provider PAID, no PNR:
+    // the recorded provider payment owns the state.
+    for (const status of ["OPEN", "EXPIRED", "FAILED"]) {
+      const ops = deriveSupportOperations(
+        order({ pnr: null }), tx(status), NOW);
+      expect(ops.paymentState).toBe("provider-paid-not-held");
+      expect(ops.paidAmountVnd).toBe(0);
+    }
+    // Gateway money actually collected keeps "paid" (truthful, and
+    // the PROVIDER_PAID_NOT_HELD reason still flags the other rail).
+    const both = deriveSupportOperations(
+      order({ pnr: null }), tx("PAID"), NOW);
+    expect(both.paymentState).toBe("paid");
+    expect(both.discrepancyReasons).toContain("PROVIDER_PAID_NOT_HELD");
+    // TICKETED is the normal end state, not paid-not-held.
+    const ticketed = deriveSupportOperations(
+      order({ status: "TICKETED" }), NO_FACTS, NOW);
+    expect(ticketed.paymentState).toBe("none");
+    expect(ticketed.discrepancyReasons).toEqual([]);
   });
 });

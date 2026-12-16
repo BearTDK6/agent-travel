@@ -1371,6 +1371,10 @@ const SUPPORT_PAYMENT_STATE_LABELS: Record<string, string> = {
   "late-paid": "Thu tiền muộn (sau hết hạn)",
   "partially-refunded": "Đã ghi hoàn một phần",
   refunded: "Đã ghi hoàn đủ",
+  // #171: agency/airline already took the QR money, hold not yet
+  // confirmed — never "Chưa thu tiền" / "Đang chờ thanh toán".
+  "provider-paid-not-held":
+    "Đã thu qua hãng/agency — chưa xác nhận giữ chỗ",
 };
 export function supportPaymentStateLabel(state: string): string {
   return SUPPORT_PAYMENT_STATE_LABELS[state] ?? state;

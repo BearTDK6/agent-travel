@@ -258,7 +258,8 @@ export interface SupportOperations {
   discrepancyReasons: SupportDiscrepancyReason[];
   payment: {
     state: "none" | "open" | "expired" | "failed"
-      | "paid" | "late-paid" | "partially-refunded" | "refunded";
+      | "paid" | "late-paid" | "partially-refunded" | "refunded"
+      | "provider-paid-not-held";
     paidAmountVnd: number;
     /** #171: agency/provider-collected amount (manual agency refund,
      *  no gateway record-refund); absent/0 for gateway orders. */

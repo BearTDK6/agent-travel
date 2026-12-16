@@ -874,7 +874,13 @@ export type SupportDiscrepancyReason =
   | "PROVIDER_PAID_NOT_HELD";
 export type SupportPaymentState =
   | "none" | "open" | "expired" | "failed"
-  | "paid" | "late-paid" | "partially-refunded" | "refunded";
+  | "paid" | "late-paid" | "partially-refunded" | "refunded"
+  /** #171: provider paymentStatus is PAID-like but the order is not
+   *  HELD with a PNR (and not TICKETED) — the agency/airline took the
+   *  QR money without a confirmed hold. Never read as "none"/"open":
+   *  staff must not collect again. No amount is asserted
+   *  (providerPaidAmountVnd stays 0 until HELD + PNR). */
+  | "provider-paid-not-held";
 export type SupportTicketingState =
   | "not-started" | "issuing" | "unknown" | "failed" | "ticketed";
 export type SupportAction =

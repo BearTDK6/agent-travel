@@ -265,6 +265,8 @@ describe("OTA-060 operations labels", () => {
     expect(supportPaymentStateLabel("partially-refunded")).toContain("một phần");
     expect(supportPaymentStateLabel("refunded")).toContain("hoàn đủ");
     expect(supportPaymentStateLabel("none")).toContain("Chưa thu");
+    expect(supportPaymentStateLabel("provider-paid-not-held"))
+      .toContain("Đã thu qua hãng/agency");
     expect(supportTicketingStateLabel("not-started")).toContain("Chưa xuất");
     expect(supportTicketingStateLabel("unknown")).toContain("chưa rõ");
     expect(supportTicketingStateLabel("ticketed")).toContain("Đã xuất");
