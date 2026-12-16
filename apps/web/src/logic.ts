@@ -755,6 +755,25 @@ export const PROVIDER_PAID_NOT_HELD_NOTICE =
 export const PROVIDER_PAID_NOT_TICKETED_NOTICE =
   "Đã ghi nhận thanh toán — vui lòng không thanh toán lại và không " +
   "đặt lại. Vé chưa được xuất; chứng từ sẽ gửi qua kênh liên hệ đã đăng ký.";
+/** #359: recorded-refund guidance, channel-true like the API
+ *  nextStep — the manual-agency claim only when an agency refund
+ *  was recorded (#349), never for gateway money. */
+export const AGENCY_REFUNDED_NOTICE =
+  "Agency đã ghi nhận hoàn thủ công đủ cho đơn này — vui lòng " +
+  "KHÔNG thanh toán lại, không đặt lại và không dựa vào đơn này " +
+  "để làm thủ tục bay. Nếu cần hỗ trợ thêm, vui lòng liên hệ " +
+  "kênh hỗ trợ kèm mã đơn.";
+export const REFUNDED_NOTICE =
+  "Khoản hoàn của đơn này đã được ghi nhận đầy đủ — vui lòng " +
+  "KHÔNG thanh toán lại, không đặt lại và không dựa vào đơn này " +
+  "để làm thủ tục bay. Nếu cần hỗ trợ thêm, vui lòng liên hệ " +
+  "kênh hỗ trợ kèm mã đơn.";
+export const AGENCY_REFUND_PROCESSING_NOTICE =
+  "Agency đã ghi nhận hoàn thủ công một phần cho đơn này; phần " +
+  "còn lại (nếu có) vẫn xử lý thủ công qua agency theo điều kiện " +
+  "gói cước, không cam kết trước số tiền/thời gian hoàn. Vui lòng " +
+  "KHÔNG thanh toán lại và không đặt lại — bộ phận hỗ trợ sẽ " +
+  "liên hệ với bạn.";
 /** #171: cancel/refund for provider-paid (Airdata QR) orders is a
  *  manual agency flow — the partner has no cancel/refund API and the
  *  money sits with the agency/airline, not the OTA gateway. The page
@@ -1774,7 +1793,11 @@ export function orderStatusGuidance(order: {
   priceMismatch?: boolean;
   providerPaymentStatus?: string | null;
   /** #329: server confirmation summary (gateway-recorded money). */
-  confirmation?: { stage?: string } | null;
+  confirmation?: {
+    stage?: string;
+    /** #349 recorded manual agency refund total, when any. */
+    agencyRefundedTotalVnd?: number;
+  } | null;
   nextStep?: string | null;
   /** OTA-046 lookup view has no holdCode field; the caller states
    *  whether provider confirmation is complete (PNR + booked total)
@@ -1824,6 +1847,35 @@ export function orderStatusGuidance(order: {
     },
   };
   const base = fallback[tracking.category];
+  // #359: a recorded refund outranks provider-paid and the
+  // ticketed fallback — a fully agency-refunded order must not
+  // read "đang chờ xuất vé" / "đã xuất vé thành công" or invite a
+  // second manual cancel/refund request (mirrors API nextStep).
+  const refundStage = order.confirmation?.stage;
+  if (refundStage === "refunded" ||
+      refundStage === "refund-processing") {
+    const agency = (order.confirmation?.agencyRefundedTotalVnd ?? 0) > 0;
+    if (refundStage === "refunded") {
+      return {
+        label: agency
+          ? "Agency đã ghi nhận hoàn thủ công đủ"
+          : "Đã ghi nhận hoàn tiền đầy đủ",
+        nextStep: agency ? AGENCY_REFUNDED_NOTICE : REFUNDED_NOTICE,
+        doNotRebook: true,
+        mayPay: false,
+      };
+    }
+    return {
+      label: agency
+        ? "Agency đã ghi nhận hoàn thủ công một phần"
+        : "Đã ghi nhận thanh toán — đang chờ hỗ trợ đối soát",
+      nextStep: agency
+        ? AGENCY_REFUND_PROCESSING_NOTICE
+        : RECORDED_PAYMENT_SUPPORT_NOTICE,
+      doNotRebook: true,
+      mayPay: false,
+    };
+  }
   // #171: provider-paid but hold unconfirmed outranks every stale
   // "chưa thanh toán / chờ thanh toán" wording and any API nextStep —
   // the customer must never be told to pay (again) or re-book.

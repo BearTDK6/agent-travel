@@ -421,8 +421,36 @@ export function orderPresentation(
     providerPaid?: boolean; providerPaymentRecorded?: boolean;
     /** OTA-059 confirmation stage (server-derived). */
     confirmationStage?: string;
+    /** #349 recorded manual agency refund total, when any. */
+    agencyRefundedTotalVnd?: number;
   } = {},
 ): { nextStep: string; actions: string[] } {
+  // #359: a recorded refund outranks every paid/ticketed wording
+  // below — including TICKETED. After #349 a fully agency-refunded
+  // HELD+PNR order still read "vé đang được xử lý xuất" here, an
+  // unheld one still invited a manual cancel/refund request, and a
+  // refunded TICKETED order still read "vé đã được xuất thành
+  // công", so the traveller could rely on a refunded order to fly
+  // or ask for the refund twice. Wording stays channel-true: the
+  // manual-agency claim only when an agency refund was recorded.
+  if (opts.confirmationStage === "refunded" ||
+      opts.confirmationStage === "refund-processing") {
+    const agency = (opts.agencyRefundedTotalVnd ?? 0) > 0;
+    if (opts.confirmationStage === "refunded") {
+      return {
+        nextStep: agency
+          ? "Agency đã ghi nhận hoàn thủ công đủ cho đơn này — vui lòng KHÔNG thanh toán lại, không đặt lại và không dựa vào đơn này để làm thủ tục bay. Nếu cần hỗ trợ thêm, vui lòng liên hệ kênh hỗ trợ kèm mã đơn."
+          : "Khoản hoàn của đơn này đã được ghi nhận đầy đủ — vui lòng KHÔNG thanh toán lại, không đặt lại và không dựa vào đơn này để làm thủ tục bay. Nếu cần hỗ trợ thêm, vui lòng liên hệ kênh hỗ trợ kèm mã đơn.",
+        actions: ["CONTACT_SUPPORT"],
+      };
+    }
+    return {
+      nextStep: agency
+        ? "Agency đã ghi nhận hoàn thủ công một phần cho đơn này; phần còn lại (nếu có) vẫn xử lý thủ công qua agency theo điều kiện gói cước, không cam kết trước số tiền/thời gian hoàn. Vui lòng KHÔNG thanh toán lại và không đặt lại — bộ phận hỗ trợ sẽ liên hệ với bạn."
+        : "Khoản thanh toán của đơn này đã được ghi nhận và đang chờ bộ phận hỗ trợ đối soát/xử lý hoàn. Vui lòng KHÔNG thanh toán lại và không đặt lại — bộ phận hỗ trợ sẽ liên hệ với bạn. Đơn này chưa có vé.",
+      actions: ["CONTACT_SUPPORT"],
+    };
+  }
   // #171: the provider (Airdata QR) already recorded the payment.
   // providerPaid is the confirmed sub-case (HELD + PNR); recorded
   // without it (still AWAITING_PAYMENT, HELD without PNR, UNKNOWN,

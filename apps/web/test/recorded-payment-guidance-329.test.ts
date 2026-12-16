@@ -32,7 +32,7 @@ describe("#329 recorded payment guidance", () => {
 
   it("refund/late stages read as support-owned", () => {
     for (const stage of [
-      "refund-processing", "refunded", "late-payment-support",
+      "refund-processing", "late-payment-support",
     ]) {
       const g = orderStatusGuidance({
         ...held, confirmation: { stage },
@@ -41,6 +41,14 @@ describe("#329 recorded payment guidance", () => {
       expect(g.nextStep, stage).toContain("KHÔNG thanh toán lại");
       expect(g.mayPay, stage).toBe(false);
     }
+    // #359: a fully recorded refund reads as refunded, not as
+    // still awaiting support reconciliation.
+    const refunded = orderStatusGuidance({
+      ...held, confirmation: { stage: "refunded" },
+    });
+    expect(refunded.label).toBe("Đã ghi nhận hoàn tiền đầy đủ");
+    expect(refunded.nextStep).toContain("KHÔNG thanh toán lại");
+    expect(refunded.mayPay).toBe(false);
   });
 
   it("awaiting-payment/ticketed/absent keep old behaviour", () => {
