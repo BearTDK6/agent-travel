@@ -848,8 +848,14 @@ interface AgencyRefundRecord {
   evidenceRef: string;
   createdAt: string;
 }
+// #357: same 15-digit amount cap as the store.ts derivation parser
+// and its SQL mirror (#356) — a hand-typed 16-digit amount is still
+// a safe integer, so without the cap this parser counted it as a
+// full refund (customer confirmation "refunded", action dropped)
+// while the support derivation/queue ignored it. Recorded amounts
+// are capped at the agency-held sum, far below this bound.
 const AGENCY_REFUND_NOTE_RE =
-  /^\[agency-refund\] outcome=(REQUESTED|APPROVED|REFUNDED|REJECTED) amountVnd=([0-9]+) evidenceRef=([A-Za-z0-9][A-Za-z0-9._:/-]{0,127})$/;
+  /^\[agency-refund\] outcome=(REQUESTED|APPROVED|REFUNDED|REJECTED) amountVnd=([0-9]{1,15}) evidenceRef=([A-Za-z0-9][A-Za-z0-9._:/-]{0,127})$/;
 function agencyRefundRecords(
   notes: { body: string; createdAt: string }[],
 ): AgencyRefundRecord[] {

@@ -302,4 +302,38 @@ describe("#171 manual agency refund recording", () => {
     });
     expect(JSON.stringify(full.body.confirmation)).not.toContain("AG-22");
   });
+
+  it("#357 hand-typed 16-digit amount is ignored like derivation/SQL", async () => {
+    const { orderId, call } = await providerPaidOrder();
+    await support(
+      "POST", `/api/v1/support/orders/${orderId}/claim`, AGENT1_TOKEN, {});
+    // 16 digits but still a safe integer: store.ts/SQL (#356) ignore
+    // it, so the app.ts parser must too — otherwise the customer
+    // reads "refunded" while support still reads paid/in-queue.
+    await store.supportAddNote(
+      orderId, "agent1", "support",
+      "[agency-refund] outcome=REFUNDED amountVnd=1000000000000000 " +
+        "evidenceRef=AG-357-BIG");
+    const view = await call("GET", `/api/v1/orders/${orderId}`);
+    expect(view.body.confirmation).toMatchObject({
+      stage: "payment-received", refundedTotalVnd: 0,
+      agencyRefundedTotalVnd: 0,
+    });
+    const detail = await support(
+      "GET", `/api/v1/support/orders/${orderId}`, AGENT1_TOKEN);
+    expect(detail.body.operations.payment.agencyRefund).toMatchObject({
+      recordedRefundedVnd: 0, remainingVnd: 1_940_362,
+      latestOutcome: null,
+    });
+    expect(detail.body.actions).toContain("record-agency-refund");
+    // A legitimate recorded refund afterwards still counts.
+    await store.supportAddNote(
+      orderId, "agent1", "support",
+      "[agency-refund] outcome=REFUNDED amountVnd=900000 " +
+        "evidenceRef=AG-357-OK");
+    const after = await call("GET", `/api/v1/orders/${orderId}`);
+    expect(after.body.confirmation).toMatchObject({
+      stage: "refund-processing", agencyRefundedTotalVnd: 900_000,
+    });
+  });
 });
