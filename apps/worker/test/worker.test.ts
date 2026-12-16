@@ -576,7 +576,7 @@ class FakeDb implements Db {
       // carries it, a stored PAID-like status survives a later
       // non-PAID-like (FAILED/UNPAID/null) write.
       const paidLike = (s: string | null) =>
-        ["PAID", "SUCCESS", "COMPLETED"].includes(
+        ["PAID", "SUCCESS", "COMPLETED", "DONE"].includes(
           (s ?? "").trim().toUpperCase());
       if (!(sql.includes("CASE") && paidLike(order.provider_payment_status) &&
             !paidLike(status))) {
@@ -1101,6 +1101,13 @@ describe("processOnce", () => {
     expect(await processOnce(db2, T0, provider))
       .toMatchObject({ action: "rejected" });
     expect(seeded2.order.provider_payment_status).toBe("FAILED");
+
+    // DONE is the Airdata Order enum's paid state — same protection.
+    const db3 = new FakeDb();
+    const seeded3 = seed(db3, {}, { provider_payment_status: "DONE" });
+    expect(await processOnce(db3, T0, provider))
+      .toMatchObject({ action: "rejected" });
+    expect(seeded3.order.provider_payment_status).toBe("DONE");
   });
 
   it("sold-out reaching the worker is also REJECTED (defensive)", async () => {
