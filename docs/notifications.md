@@ -18,7 +18,7 @@ kiện, mẫu email ẩn dữ liệu. Chưa có nhà cung cấp email/SMS thật
 | `HOLD_EXPIRY_REMINDER` | Cùng lúc HELD (provider chưa thu tiền), hẹn `hold_until − 30 phút`; sweep bổ sung cho đơn HELD lọt vào cửa sổ nhắc mà chưa có lịch, loại provider-paid ngay trong SQL | Đơn còn `HELD`, chưa qua `hold_until` **và** provider chưa PAID-like |
 | `ORDER_REJECTED` | Hãng từ chối (trực tiếp hoặc qua đối soát) | Đơn còn `REJECTED` |
 | `ORDER_EXPIRED` | Sweep hết hạn khóa thanh toán/hạn giữ | Đơn còn `EXPIRED` |
-| `TICKET_ISSUED` (OTA-057) | API xếp hàng cùng transaction chuyển `TICKETED`, dedupe theo attempt (phiên bản vé) | Đơn còn `TICKETED` đúng phiên bản; link hành trình ký HMAC sinh lúc gửi, không lưu trữ (docs/itinerary-delivery.md) |
+| `TICKET_ISSUED` (OTA-057) | API xếp hàng cùng transaction chuyển `TICKETED`, dedupe theo attempt (phiên bản vé); đơn đã thu tiền QR hãng/agency (`providerPaid`, hợp nhất OR lúc gửi) thêm notice tiền do hãng/agency giữ, hủy/hoàn thủ công qua agency không cam kết số tiền/thời gian (#345) — tiền cổng của OTA thuần không hiện notice này | Đơn còn `TICKETED` đúng phiên bản; link hành trình ký HMAC sinh lúc gửi, không lưu trữ (docs/itinerary-delivery.md) |
 | OTP tra cứu (OTA-040) | `order_lookup_otp_outbox` khi khách yêu cầu OTP | Chưa hết hạn 5 phút |
 
 **Biến thể provider-paid (#171):** các mẫu vốn ghi "chưa thanh toán /

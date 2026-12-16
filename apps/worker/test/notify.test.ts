@@ -359,6 +359,26 @@ describe("TICKET_ISSUED itinerary delivery (OTA-057, TC-38)", () => {
       .toThrow(/itinerary link/);
   });
 
+  it("#345 provider-QR-paid ticket mail carries the manual agency cancel/refund notice", () => {
+    const minted = mintItineraryLink(
+      orderId, attemptId, new Date("2026-12-12T10:00:00Z"), linkEnv);
+    const paid = renderNotification(
+      "TICKET_ISSUED", { ...ticketPayload, providerPaid: true },
+      brand, minted);
+    expect(paid.body).toContain("đang do hãng/agency giữ");
+    expect(paid.body).toContain("thủ công qua agency");
+    expect(paid.body).toContain("không cam kết trước số tiền/thời gian hoàn");
+    expect(paid.body).toContain(minted.link);
+    // Gateway-recorded money alone never claims the agency holds it,
+    // and a ticket with no recorded payment shows no such notice.
+    for (const extra of [{ recordedPayment: true }, {}]) {
+      const other = renderNotification(
+        "TICKET_ISSUED", { ...ticketPayload, ...extra }, brand, minted);
+      expect(other.body).not.toContain("thủ công qua agency");
+      expect(other.body).not.toContain("đang do hãng/agency giữ");
+    }
+  });
+
   it("minted token matches the API verifier's HMAC format; config fails closed in production", () => {
     const now = new Date("2026-12-12T10:00:00Z");
     const { link } = mintItineraryLink(orderId, attemptId, now, linkEnv);

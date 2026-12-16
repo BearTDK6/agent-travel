@@ -566,6 +566,14 @@ export function renderNotification(
           `Xem hành trình tại: ${itinerary.link}`,
           `Đường dẫn có hiệu lực đến ${formatWhen(itinerary.expiresAt)} và là đường dẫn cá nhân — vui lòng không chia sẻ cho người khác.`,
           total,
+          // #345: ticket paid through the provider QR — the money
+          // sits with the airline/agency, so cancel/refund is the
+          // manual agency flow (mirrors the web notice in #341 and
+          // PROVIDER_PAID_HELD). Gateway-recorded money alone never
+          // claims the agency holds it.
+          ...(payload.providerPaid
+            ? ["Khoản đã trả cho đơn này đang do hãng/agency giữ. Nếu cần hủy/hoàn, việc xử lý thực hiện thủ công qua agency theo điều kiện gói cước — không tự động trên trang và không cam kết trước số tiền/thời gian hoàn."]
+            : []),
           support,
           sign,
         ].join("\n"),
