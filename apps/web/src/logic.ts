@@ -2346,6 +2346,12 @@ const CONFIRMATION_COPY: Record<OrderConfirmationStage, { label: string; detail:
 
 export function confirmationView(
   confirmation: OrderConfirmationSummary | null | undefined,
+  /** #381: the order's own status, when the caller has it. The
+   *  confirmation stage alone cannot say whether a hold ever
+   *  happened — a provider-QR order paid but never held, then
+   *  refunded manually through the agency (#349), still read
+   *  "✓ Giữ chỗ". Absent (older payloads) keeps the prior reading. */
+  orderStatus?: string | null,
 ): ConfirmationView | null {
   if (!confirmation) return null;
   const stage = confirmation.stage;
@@ -2368,8 +2374,26 @@ export function confirmationView(
       "Vui lòng không đặt lại và không thanh toán lại.",
   };
   const paidDone = stage !== "awaiting-payment" && stage !== "late-payment-support";
+  // #381: the hold step follows the order status — done only for a
+  // confirmed hold (HELD/TICKETED), attention while a hold is
+  // partial or still being confirmed, todo once it can no longer
+  // happen (EXPIRED/REJECTED/DRAFT). No status = prior reading.
+  const heldState: ConfirmationStep["state"] =
+    orderStatus === undefined || orderStatus === null ||
+      orderStatus === "HELD" || orderStatus === "TICKETED"
+      ? "done"
+      : orderStatus === "EXPIRED" || orderStatus === "REJECTED" ||
+          orderStatus === "DRAFT"
+        ? "todo"
+        : "attention";
+  // #381: a refund stage outranks ticketing in the stage, but the
+  // ticketing fact survives it — a ticket issued before the refund
+  // was recorded keeps its done steps, and an unticketed refund
+  // must not read as ticketing still in progress.
+  const refundStage = stage === "refund-processing" || stage === "refunded";
+  const wasTicketed = confirmation.ticketingStatus === "ticketed";
   const steps: ConfirmationStep[] = [
-    { id: "held", label: "Giữ chỗ", state: "done" },
+    { id: "held", label: "Giữ chỗ", state: heldState },
     {
       id: "paid", label: "Tiền về",
       state: paidDone ? "done"
@@ -2377,13 +2401,16 @@ export function confirmationView(
     },
     {
       id: "ticketing", label: "Xuất vé",
-      state: stage === "ticketed" ? "done"
-        : stage === "ticketing" ? "current"
-        : stage === "payment-received" ? "current" : "todo",
+      state: stage === "ticketed" || wasTicketed ? "done"
+        : refundStage
+          ? confirmation.ticketingStatus === "not-started"
+            ? "todo" : "attention"
+          : stage === "ticketing" ? "current"
+          : stage === "payment-received" ? "current" : "todo",
     },
     {
       id: "ticketed", label: "Đã có vé",
-      state: stage === "ticketed" ? "done" : "todo",
+      state: stage === "ticketed" || wasTicketed ? "done" : "todo",
     },
   ];
   if (stage === "refund-processing" || stage === "refunded") {

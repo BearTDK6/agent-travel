@@ -186,3 +186,58 @@ describe("confirmationView agency refund (#349)", () => {
     expect(view?.detail).toContain("ngân hàng/cổng thanh toán");
   });
 });
+
+describe("confirmationView steps follow hold/ticketing facts (#381)", () => {
+  const step = (
+    view: ReturnType<typeof confirmationView>, id: string,
+  ) => view?.steps.find((s) => s.id === id)?.state;
+
+  it("full agency refund never held: hold step is not done", () => {
+    const refunded = summary({
+      stage: "refunded", refundedTotalVnd: 1_940_362,
+      agencyRefundedTotalVnd: 1_940_362,
+    });
+    expect(step(confirmationView(refunded, "EXPIRED"), "held")).toBe("todo");
+    expect(step(confirmationView(refunded, "REJECTED"), "held")).toBe("todo");
+    expect(step(confirmationView(refunded, "AWAITING_PAYMENT"), "held"))
+      .toBe("attention");
+    expect(step(confirmationView(refunded, "HELD"), "held")).toBe("done");
+    // Older payload without the order status keeps the prior reading.
+    expect(step(confirmationView(refunded), "held")).toBe("done");
+    expect(step(confirmationView(refunded, "EXPIRED"), "refund")).toBe("done");
+  });
+
+  it("refund after ticketing keeps the ticketed steps done", () => {
+    const view = confirmationView(summary({
+      stage: "refund-processing", payment: paid,
+      refundedTotalVnd: 400_000, ticketingStatus: "ticketed",
+    }), "TICKETED");
+    expect(step(view, "held")).toBe("done");
+    expect(step(view, "ticketing")).toBe("done");
+    expect(step(view, "ticketed")).toBe("done");
+    expect(step(view, "refund")).toBe("current");
+  });
+
+  it("unticketed refund does not read as ticketing in progress", () => {
+    const partial = confirmationView(summary({
+      stage: "refund-processing", refundedTotalVnd: 900_000,
+      agencyRefundedTotalVnd: 900_000,
+    }), "HELD");
+    expect(step(partial, "ticketing")).toBe("todo");
+    expect(step(partial, "ticketed")).toBe("todo");
+    const failed = confirmationView(summary({
+      stage: "refunded", refundedTotalVnd: 1_940_362,
+      agencyRefundedTotalVnd: 1_940_362, ticketingStatus: "failed",
+    }), "HELD");
+    expect(step(failed, "ticketing")).toBe("attention");
+    expect(step(failed, "ticketed")).toBe("todo");
+  });
+
+  it("partial hold reads attention, payment-received steps unchanged", () => {
+    const view = confirmationView(summary({
+      stage: "payment-received", payment: paid,
+    }), "PARTIAL");
+    expect(step(view, "held")).toBe("attention");
+    expect(step(view, "ticketing")).toBe("current");
+  });
+});

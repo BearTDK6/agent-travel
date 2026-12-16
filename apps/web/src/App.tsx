@@ -2268,11 +2268,14 @@ function PaymentBox(p: { config: SystemConfig; order: Order }) {
 function ConfirmationPanel(p: {
   config: SystemConfig;
   confirmation: OrderConfirmationSummary | undefined;
+  /** #381: order status so the hold step never claims a hold that
+   *  never happened (provider-paid-not-held, then agency refund). */
+  orderStatus?: string;
   legs: { direction: string; departureAt?: string | null }[] | undefined;
   passengers: { type: PassengerType; firstName: string; lastName: string }[] | undefined;
   readOnly?: boolean;
 }) {
-  const view = confirmationView(p.confirmation);
+  const view = confirmationView(p.confirmation, p.orderStatus);
   if (!view || !view.visible || !p.confirmation) return null;
   const c = p.confirmation;
   const passengers = p.passengers ?? [];
@@ -3023,6 +3026,7 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
         <p className="muted">Liên hệ: {order.contact.name} · {order.contact.email} · {order.contact.phone}</p>
       )}
       <ConfirmationPanel config={p.config} confirmation={order.confirmation}
+        orderStatus={order.status}
         legs={order.legs} passengers={order.passengers} />
       {tracking.showPayment &&
         !(confirmationView(order.confirmation)?.visible) && (
@@ -3250,6 +3254,7 @@ function LookupScreen(p: { config: SystemConfig; onNewBooking: () => void }) {
           </div>
         )}
         <ConfirmationPanel config={p.config} confirmation={order.confirmation}
+          orderStatus={order.status}
           legs={order.legs} passengers={order.passengers} readOnly />
         <h3>Hành trình</h3>
         <OfferSummary offer={order.offer} />
