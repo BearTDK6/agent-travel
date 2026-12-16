@@ -416,8 +416,28 @@ function stableStringify(value: unknown): string {
 
 export function orderPresentation(
   status: OrderStatus,
-  opts: { scheduleChanged?: boolean; priceMismatch?: boolean; providerPaid?: boolean } = {},
+  opts: {
+    scheduleChanged?: boolean; priceMismatch?: boolean;
+    providerPaid?: boolean; providerPaymentRecorded?: boolean;
+  } = {},
 ): { nextStep: string; actions: string[] } {
+  // #171: the provider (Airdata QR) already recorded the payment.
+  // providerPaid is the confirmed sub-case (HELD + PNR); recorded
+  // without it (still AWAITING_PAYMENT, HELD without PNR, UNKNOWN,
+  // EXPIRED…) must never read as "chưa thu tiền / chờ thanh toán" —
+  // the QR/payBy gates already hide the means to pay again, the
+  // wording must not invite it either. This outranks the
+  // price-mismatch/schedule-change wording below, which also claims
+  // nothing was charged. TICKETED keeps its own wording.
+  if (opts.providerPaymentRecorded && status !== "TICKETED") {
+    if (opts.providerPaid) {
+      return { nextStep: "Đã ghi nhận thanh toán và giữ chỗ thành công — vui lòng không thanh toán lại và không đặt lại. Vé đang được xử lý xuất; chứng từ sẽ gửi qua kênh liên hệ đã đăng ký.", actions: [] };
+    }
+    return {
+      nextStep: "Hãng/agency đã ghi nhận thanh toán cho đơn này, nhưng chưa xác nhận giữ chỗ/mã đặt chỗ. Vui lòng KHÔNG thanh toán lại và không đặt lại — hệ thống đang kiểm tra lại với hãng và bộ phận hỗ trợ sẽ liên hệ nếu cần. Đơn này chưa có vé; nếu cần hủy/hoàn, việc xử lý thực hiện thủ công qua agency theo điều kiện gói cước, không cam kết trước số tiền/thời gian hoàn.",
+      actions: ["CONTACT_SUPPORT"],
+    };
+  }
   // OTA-044: a held order whose confirmed total differs from the
   // accepted total is NOT payable at either price — support resolves
   // the difference with the customer first (TC-12/TC-24).
