@@ -341,6 +341,16 @@ function firstRec(...values: unknown[]): Rec {
   return {};
 }
 
+/** #171: a placeholder string ("N/A", "UNKNOWN", "-", ...) is
+ *  non-blank, so it won over the real root/body fallback exactly
+ *  like a blank did: pnr "N/A" reported held on a fake locator,
+ *  bookingCode "N/A" hid the retrievable code, status "UNKNOWN"
+ *  hid CANCELLED (QR invite for a dead draft), paymentStatus
+ *  "N/A" hid PAID (second QR invite), orderId "N/A" queried
+ *  GET /order/N%2FA and lost the QR. Placeholders are no data. */
+const PLACEHOLDER_RE = /^(?:n\/?a|unknown|none|null|undefined|tbc|tbd|-+)$/i;
+const isPlaceholder = (s: string): boolean => PLACEHOLDER_RE.test(s);
+
 /** #171: first non-blank string, trimmed. A whitespace-only value
  *  is truthy, so `str(a) || str(b)` let a blank bookingCode /
  *  status / paymentStatus / timeHold block the real fallback in
@@ -349,7 +359,7 @@ function firstRec(...values: unknown[]): Rec {
 function firstNonBlank(...values: unknown[]): string {
   for (const v of values) {
     const s = str(v).trim();
-    if (s) return s;
+    if (s && !isPlaceholder(s)) return s;
   }
   return "";
 }
@@ -410,7 +420,7 @@ export function parseBookingResponse(body: unknown): ParsedBooking | null {
   ];
   const pnr = pnrCandidates
     .map((c) => str(c).trim())
-    .find((c) => c.length > 0) ?? null;
+    .find((c) => c.length > 0 && !isPlaceholder(c)) ?? null;
   // #171: a garbage timeHold ("N/A", "not-a-date") is non-blank, so
   // firstNonBlank let it win and dropped the real deadline in
   // root/body; and Date() parses "123" as the year 123, inventing a
@@ -506,7 +516,7 @@ export function parseBookingResponse(body: unknown): ParsedBooking | null {
       orderId = Number.isSafeInteger(raw) && raw > 0 ? String(raw) : null;
     } else {
       const s = trimmedOrNull(raw, 128);
-      if (!s) {
+      if (!s || isPlaceholder(s)) {
         orderId = null;
       } else if (/^\d+$/.test(s)) {
         orderId = s.replace(/^0+/, "") || null;

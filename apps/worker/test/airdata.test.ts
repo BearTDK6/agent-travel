@@ -752,6 +752,37 @@ describe("AirdataDevBookProvider (#162)", () => {
     expect(inner?.pnr).toBe("INNER1");
   });
 
+  it("placeholder N/A/UNKNOWN never hides real fallback (#171)", () => {
+    // A placeholder is non-blank, so it used to win over root/body:
+    // pnr "N/A" reported held on a fake locator, status "UNKNOWN"
+    // hid CANCELLED (QR invite for a dead draft), paymentStatus
+    // "N/A" hid PAID (second QR invite), bookingCode/orderId "N/A"
+    // hid the retrievable code / QR order id.
+    const parsed = parseBookingResponse({
+      bookingCode: "DRAFT-REAL1", status: "CANCELLED",
+      paymentStatus: "PAID", pnr: "XYZ789", orderId: 777,
+      data: { booking: {
+        bookingCode: "N/A", status: "UNKNOWN", paymentStatus: "n/a",
+        supplierPNRs: ["N/A", "-"], orderId: "N/A",
+      } },
+    });
+    expect(parsed?.bookingCode).toBe("DRAFT-REAL1");
+    expect(parsed?.status).toBe("CANCELLED");
+    expect(parsed?.paymentStatus).toBe("PAID");
+    expect(parsed?.pnr).toBe("XYZ789");
+    expect(parsed?.orderId).toBe("777");
+    // Placeholders everywhere are no data, not a held booking.
+    const empty = parseBookingResponse({
+      bookingCode: "DRAFT-TEST1", status: "UNKNOWN",
+      paymentStatus: "NONE", pnr: "N/A", orderId: "TBC",
+    });
+    expect(empty?.status).toBe("");
+    expect(empty?.paymentStatus).toBe("");
+    expect(empty?.pnr).toBeNull();
+    expect(empty?.orderId).toBeNull();
+    expect(parseBookingResponse({ bookingCode: "N/A" })).toBeNull();
+  });
+
   it("body-level fare/pax/itineraries never hidden by wrapper (#171 QA #284)", () => {
     // Fare/pax/flights at body level behind a data wrapper: dropping
     // them loses price-mismatch + schedule-change detection.
