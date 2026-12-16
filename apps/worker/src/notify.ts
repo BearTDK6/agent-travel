@@ -750,9 +750,14 @@ export function renderNotification(
           ...(refundLookupLine ? [refundLookupLine] : []),
           // #391: fully recorded refund — no new departure time
           // left to confirm; the refund line above already says
-          // to book a new trip. Partial keeps the follow-up.
+          // to book a new trip. #465: partial keeps a follow-up,
+          // but about the remaining refund — confirming the new
+          // departure time would read as still flying this order.
           ...(anyPaid && !refundFully
-            ? ["Bộ phận hỗ trợ sẽ liên hệ để xác nhận giờ bay mới với bạn.", ...(manualLine ? [manualLine] : [])]
+            ? [refundLine
+                ? "Bộ phận hỗ trợ sẽ liên hệ với bạn về phần hoàn còn lại của đơn này."
+                : "Bộ phận hỗ trợ sẽ liên hệ để xác nhận giờ bay mới với bạn.",
+              ...(manualLine ? [manualLine] : [])]
             : []),
           support,
           sign,
@@ -778,9 +783,14 @@ export function renderNotification(
           // for the refund status (mirrors #459/#461).
           ...(refundLookupLine ? [refundLookupLine] : []),
           // #391: fully recorded refund — no fare difference left
-          // to check or collect; partial keeps the follow-up.
+          // to check or collect. #465: partial keeps a follow-up,
+          // but about the remaining refund — checking the fare
+          // difference would read as a sum still to settle.
           ...(anyPaid && !refundFully
-            ? ["Bộ phận hỗ trợ đang kiểm tra chênh lệch và sẽ liên hệ với bạn — vui lòng không thanh toán thêm phần chênh lệch.", ...(manualLine ? [manualLine] : [])]
+            ? [refundLine
+                ? "Bộ phận hỗ trợ sẽ liên hệ với bạn về phần hoàn còn lại của đơn này — vui lòng không thanh toán thêm bất kỳ khoản nào cho đơn này."
+                : "Bộ phận hỗ trợ đang kiểm tra chênh lệch và sẽ liên hệ với bạn — vui lòng không thanh toán thêm phần chênh lệch.",
+              ...(manualLine ? [manualLine] : [])]
             : []),
           support,
           sign,

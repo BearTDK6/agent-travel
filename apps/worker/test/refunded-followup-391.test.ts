@@ -8,8 +8,11 @@ import { renderNotification } from "../src/notify.js";
  * "support will contact you to confirm the new departure time" /
  * "support is checking the fare difference" on an order whose
  * refund line already says to book a new trip. Fully recorded
- * (either rail) drops the follow-up; partial and no-refund keep
- * it, channel-true, with no bank-arrival promise.
+ * (either rail) drops the follow-up; no-refund keeps it,
+ * channel-true, with no bank-arrival promise. #465 supersedes
+ * the partial case: the follow-up is about the remaining
+ * refund, never confirming the new time / checking the fare
+ * difference.
  */
 
 const brand = { brandName: "Muse Travel", supportChannelLabel: "Hỗ trợ Muse" };
@@ -66,13 +69,15 @@ describe("#391 schedule/price email follow-up follows recorded refund", () => {
   it.each([
     ["agency", agencyPartial],
     ["gateway", gatewayPartial],
-  ] as const)("partial refund (%s) keeps both follow-up lines",
+  ] as const)("partial refund (%s) follow-up is about the remaining refund (#465)",
     (_rail, payload) => {
       const schedule = renderNotification("SCHEDULE_CHANGED", payload, brand);
-      expect(schedule.body).toContain("xác nhận giờ bay mới");
+      expect(schedule.body).toContain("phần hoàn còn lại");
+      expect(schedule.body).not.toContain("xác nhận giờ bay mới");
       expect(schedule.body).not.toContain("đặt lại chuyến mới");
       const price = renderNotification("PRICE_MISMATCH", payload, brand);
-      expect(price.body).toContain("kiểm tra chênh lệch");
+      expect(price.body).toContain("phần hoàn còn lại");
+      expect(price.body).not.toContain("kiểm tra chênh lệch");
       expect(price.body).not.toContain("đặt lại chuyến mới");
     });
 
