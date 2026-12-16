@@ -1194,6 +1194,39 @@ describe("AirdataDevBookProvider (#162)", () => {
       bookingCode: "DRAFT-TEST1",
       pricingInfo: { currency: "USD", total: 80 },
     })?.fareTotalVnd).toBeNull();
+    // QA #302: a non-string currency is not blank — 840 (ISO
+    // numeric USD), ["USD"], {code:"USD"} must not let a USD
+    // total count as đồng; 704 (ISO numeric VND), ["VND"],
+    // {code:"VND"} and the VNĐ/₫ spellings do count.
+    for (const currency of [840, ["USD"], { code: "USD" }, true]) {
+      expect(parseBookingResponse({
+        bookingCode: "DRAFT-TEST1",
+        pricingInfo: { currency, total: 80 },
+        priceHold: 1200000,
+      })?.fareTotalVnd).toBe(1200000);
+    }
+    for (const currency of [704, ["VND"], { code: "VND" }, "VNĐ", "₫"]) {
+      expect(parseBookingResponse({
+        bookingCode: "DRAFT-TEST1",
+        pricingInfo: { currency, total: 1500000 },
+      })?.fareTotalVnd).toBe(1500000);
+    }
+    // QA #302: pricingInfo as an array (swapped cardinality)
+    // still counts at booking level and per passenger; a USD
+    // entry ahead of a VND one does not hide it.
+    expect(parseBookingResponse({
+      bookingCode: "DRAFT-TEST1",
+      pricingInfo: [
+        { currency: "USD", total: 80 },
+        { currency: "VND", total: 1500000 },
+      ],
+    })?.fareTotalVnd).toBe(1500000);
+    expect(parseBookingResponse({
+      bookingCode: "DRAFT-TEST1",
+      paxLists: [{
+        pricingInfo: [{ currency: "VND", total: 970181 }],
+      }],
+    })?.fareTotalVnd).toBe(970181);
     // VND (any case), blank and placeholder currency = no contrary
     // data, the total counts — booking-level and per-passenger.
     for (const currency of ["VND", "vnd", "", "N/A"]) {

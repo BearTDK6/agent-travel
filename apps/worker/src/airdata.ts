@@ -260,10 +260,25 @@ const codeOrNull = (v: unknown, max: number): string | null => {
  *  blank/placeholder (no data, like every other field) or VND
  *  itself. A declared non-VND currency (the spec's search currency
  *  is VND|USD) means the total is not đồng — reading USD 80 as an
- *  80đ fare invents a huge price delta after QR payment. */
+ *  80đ fare invents a huge price delta after QR payment.
+ *  QA #302: a non-string currency is not blank — 840 (ISO numeric
+ *  USD), ["USD"] and {code:"USD"} all read as no currency, so the
+ *  USD total still counted as đồng. Only 704 (ISO numeric VND),
+ *  a lone-element array / {code|currency} wrapper around a VND
+ *  value, and the VNĐ/₫ spellings count; any other present value
+ *  is a declared non-VND currency. */
 const isVndCurrency = (v: unknown): boolean => {
-  const s = str(v).trim();
-  return !s || isPlaceholder(s) || s.toUpperCase() === "VND";
+  if (v === null || v === undefined) return true;
+  if (typeof v === "number") return v === 704;
+  if (Array.isArray(v)) {
+    return v.length === 0 ||
+      (v.length === 1 && isVndCurrency(v[0]));
+  }
+  if (isRec(v)) return isVndCurrency(v.code ?? v.currency);
+  if (typeof v !== "string") return false;
+  const s = v.trim();
+  return !s || isPlaceholder(s) ||
+    ["VND", "VNĐ", "₫"].includes(s.toUpperCase());
 };
 
 /** #171: a provider amount as a positive VND value, or 0. The
@@ -673,10 +688,12 @@ export function parseBookingResponse(body: unknown): ParsedBooking | null {
   }
   // #171 QA #281: an empty nested record/array is no data — it must
   // not block the real root fallback (same class as blank strings).
-  const pricingRecs = sources.map(
-    (s) => (isRec(s.pricingInfo) ? s.pricingInfo : {}));
   const recList = (v: unknown): Rec[] =>
     (Array.isArray(v) ? v : [v]).filter(isRec);
+  // QA #302: pricingInfo as a lone-element array (swapped
+  // cardinality, QA #299 class) was dropped at both levels,
+  // losing price-mismatch detection; every entry is a candidate.
+  const pricingRecs = sources.flatMap((s) => recList(s.pricingInfo));
   // #171: spec §3.3 puts pricingInfo {currency, netFare, tax,
   // total} on each paxLists[] passenger, not (only) on the
   // booking — a retrieve carrying per-passenger pricing but no
@@ -693,7 +710,8 @@ export function parseBookingResponse(body: unknown): ParsedBooking | null {
     let sum = 0;
     let complete = true;
     for (const p of pax) {
-      const pricing = isRec(p.pricingInfo) ? p.pricingInfo : null;
+      const pricing = recList(p.pricingInfo).find(
+        (r) => amount(r.total) > 0 && isVndCurrency(r.currency)) ?? null;
       const total = pricing ? amount(pricing.total) : 0;
       if (!total || !isVndCurrency(pricing?.currency)) {
         complete = false;
