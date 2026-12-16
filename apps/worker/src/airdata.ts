@@ -651,11 +651,12 @@ function firstCode(max: number, ...values: unknown[]): string | null {
  *  already taken (mirror of notify.isProviderPaidStatus; DONE is
  *  the Airdata Order enum's paid state). The booking paymentStatus
  *  is a free string, so the full-payment spellings count too —
- *  PAID_FULL/FULLY_PAID/SUCCESSFUL/PAYMENT_SUCCESS(FUL) (any
+ *  PAID_FULL/FULLY_PAID/SUCCESSFUL/PAYMENT_SUCCESS(FUL) and the
+ *  symmetric PAYMENT_PAID/PAYMENT_COMPLETE(D)/PAYMENT_DONE (any
  *  separator) read as unpaid invited a second QR scan for money
  *  already taken. PAID_PARTIAL stays unpaid: part payment is not
  *  enough. Keep every mirror (notify/hold/api/web + SQL) in step. */
-const PAID_STATUS_RE = /^(PAID|PAID[_\s-]+FULL|FULLY[_\s-]+PAID|SUCCESS|SUCCESSFUL|PAYMENT[_\s-]+SUCCESS(FUL)?|COMPLETED|COMPLETE|DONE)$/;
+const PAID_STATUS_RE = /^(PAID|PAID[_\s-]+FULL|FULLY[_\s-]+PAID|SUCCESS|SUCCESSFUL|PAYMENT[_\s-]+(SUCCESS(FUL)?|PAID|COMPLETED|COMPLETE|DONE)|COMPLETED|COMPLETE|DONE)$/;
 const isPaidStatus = (s: string): boolean =>
   PAID_STATUS_RE.test(s.trim().toUpperCase());
 

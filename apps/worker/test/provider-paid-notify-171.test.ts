@@ -66,11 +66,13 @@ describe("isProviderPaidStatus (#171)", () => {
     for (const s of ["PAID", " success ", "Completed", "PAID_FULL",
       "Paid Full", "FULLY-PAID", "SUCCESSFUL", "PAYMENT_SUCCESS",
       "Payment Successful", "COMPLETE",
-      "PAID  FULL", "PAID\tFULL", "PAID - FULL", "PAID__FULL"]) {
+      "PAID  FULL", "PAID\tFULL", "PAID - FULL", "PAID__FULL",
+      "PAYMENT_PAID", "Payment Completed", "PAYMENT-DONE"]) {
       expect(isProviderPaidStatus(s)).toBe(true);
     }
     for (const s of [null, undefined, "", "PENDING_PAYMENT", "UNPAID", "PAID_PARTIAL",
-      "UNPAID_FULL", "PAID_FULLY", "PAYMENT_UNSUCCESSFUL", "INCOMPLETE"]) {
+      "UNPAID_FULL", "PAID_FULLY", "PAYMENT_UNSUCCESSFUL", "INCOMPLETE",
+      "PAYMENT_PENDING", "PAYMENT_PARTIAL"]) {
       expect(isProviderPaidStatus(s)).toBe(false);
     }
   });

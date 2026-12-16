@@ -577,7 +577,9 @@ class FakeDb implements Db {
       // non-PAID-like (FAILED/UNPAID/null) write.
       const paidLike = (s: string | null) =>
         ["PAID", "PAID_FULL", "FULLY_PAID", "SUCCESS", "SUCCESSFUL",
-          "PAYMENT_SUCCESS", "PAYMENT_SUCCESSFUL", "COMPLETED",
+          "PAYMENT_SUCCESS", "PAYMENT_SUCCESSFUL", "PAYMENT_PAID",
+          "PAYMENT_COMPLETED", "PAYMENT_COMPLETE", "PAYMENT_DONE",
+          "COMPLETED",
           "COMPLETE", "DONE"].includes(
           (s ?? "").trim().toUpperCase().replace(/[\s_-]+/g, "_"));
       if (!(sql.includes("CASE") && paidLike(order.provider_payment_status) &&
