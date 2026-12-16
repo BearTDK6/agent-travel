@@ -780,6 +780,16 @@ export function parseBookingResponse(body: unknown): ParsedBooking | null {
   // deadline later than the provider sent — the Y-M-D part must be
   // a real calendar date (checked in UTC, independent of any offset
   // suffix) before the candidate counts.
+  // #171: a naive timeHold (no offset — "2027-01-01T19:00:00", the
+  // space form, or date-only) was parsed by Date() in the SERVER's
+  // timezone: on a UTC container a 19:00 Vietnam wall-clock deadline
+  // stored as 19:00Z = 02:00 VN next day, 7h after the airline's
+  // real hold expiry, and the result changed with the deploy TZ.
+  // Airdata is a Vietnam provider (partner: timeHold defaults per
+  // airline), so a naive value is Asia/Ho_Chi_Minh wall time
+  // (+07:00, no DST) — pinned explicitly. Offset/Z forms keep their
+  // declared instant; an overflowing time (24:00, 19:60) is garbage
+  // like a nonexistent date and falls through to the next candidate.
   let holdUntil: string | null = null;
   for (const raw of sources.map((s) => s.timeHold)) {
     const candidate = str(raw).trim();
@@ -790,7 +800,20 @@ export function parseBookingResponse(body: unknown): ParsedBooking | null {
     if (calendar.getUTCFullYear() !== year ||
         calendar.getUTCMonth() !== month - 1 ||
         calendar.getUTCDate() !== day) continue;
-    const parsed = new Date(candidate);
+    const iso = /^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(\.\d+)?)?)?(Z|[+-]\d{2}:?\d{2}|[+-]\d{2})?$/i
+      .exec(candidate);
+    let normalized = candidate;
+    if (iso) {
+      const [, date, hh, mm, ss, frac, offset] = iso;
+      if (hh !== undefined &&
+          (Number(hh) > 23 || Number(mm) > 59 ||
+            (ss !== undefined && Number(ss) > 59))) continue;
+      if (!offset) {
+        normalized = `${date}T${hh ?? "00"}:${mm ?? "00"}:` +
+          `${ss ?? "00"}${frac ?? ""}+07:00`;
+      }
+    }
+    const parsed = new Date(normalized);
     if (!Number.isNaN(parsed.getTime())) {
       holdUntil = parsed.toISOString();
       break;

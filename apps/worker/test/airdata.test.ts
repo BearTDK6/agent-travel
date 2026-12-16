@@ -1479,6 +1479,42 @@ describe("AirdataDevBookProvider (#162)", () => {
     })?.holdUntil).toBe("2028-02-29T00:00:00.000Z");
   });
 
+  it("naive timeHold is Vietnam wall time, not server TZ (#171)", () => {
+    // No offset: Date() would read it in the server timezone (UTC
+    // container -> 19:00Z = 02:00 VN next day, 7h past the real
+    // hold expiry). Pin Asia/Ho_Chi_Minh (+07:00) explicitly.
+    for (const timeHold of [
+      "2027-01-01T19:00:00", "2027-01-01 19:00:00",
+      "2027-01-01T19:00", " 2027-01-01T19:00:00 ",
+    ]) {
+      expect(parseBookingResponse({
+        bookingCode: "DRAFT-TEST1", timeHold,
+      })?.holdUntil).toBe("2027-01-01T12:00:00.000Z");
+    }
+    // Fractional seconds survive; date-only is VN midnight.
+    expect(parseBookingResponse({
+      bookingCode: "DRAFT-TEST1", timeHold: "2027-01-01T19:00:00.500",
+    })?.holdUntil).toBe("2027-01-01T12:00:00.500Z");
+    expect(parseBookingResponse({
+      bookingCode: "DRAFT-TEST1", timeHold: "2027-01-01",
+    })?.holdUntil).toBe("2026-12-31T17:00:00.000Z");
+    // Declared offset/Z keeps its instant, naive garbage time
+    // (24:00 rolls to next day in Date()) falls through.
+    expect(parseBookingResponse({
+      bookingCode: "DRAFT-TEST1", timeHold: "2027-01-01T19:00:00+07:00",
+    })?.holdUntil).toBe("2027-01-01T12:00:00.000Z");
+    expect(parseBookingResponse({
+      bookingCode: "DRAFT-TEST1", timeHold: "2027-01-01T19:00:00Z",
+    })?.holdUntil).toBe("2027-01-01T19:00:00.000Z");
+    expect(parseBookingResponse({
+      booking: { bookingCode: "DRAFT-TEST1", timeHold: "2027-01-01T24:00:00" },
+      timeHold: "2027-01-02T19:00:00",
+    })?.holdUntil).toBe("2027-01-02T12:00:00.000Z");
+    expect(parseBookingResponse({
+      bookingCode: "DRAFT-TEST1", timeHold: "2027-01-01T19:60:00Z",
+    })?.holdUntil).toBeNull();
+  });
+
   it("body-level status/paymentStatus/PNR never hidden by wrapper (#171)", () => {
     // PAID + PNR at body level behind a data wrapper: dropping them
     // would re-invite QR payment and miss the held state.
