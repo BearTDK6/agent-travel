@@ -407,7 +407,6 @@ export function renderNotification(
 ): { subject: string; body: string } {
   const route = payload.route ? ` ${payload.route}` : "";
   const depart = payload.departureAt ? `, khởi hành ${formatWhen(payload.departureAt)}` : "";
-  const total = `Tổng tiền: ${formatVnd(payload.totalPriceVnd)}.`;
   const support = `Cần hỗ trợ, vui lòng liên hệ ${brand.supportChannelLabel}.`;
   const sign = `— ${brand.brandName}`;
   // #171: paid variants of the "not charged yet" templates below.
@@ -497,6 +496,13 @@ export function renderNotification(
         `${gatewayRefundFully ? "đủ" : "một phần"} đơn ${payload.maskedOrderCode}`
       : null;
   const receiptLine = refundLine ?? paidReceipt;
+  // #473: with a recorded refund a bare "Tổng tiền: …" reads as
+  // an amount still due, contradicting the do-not-pay guard —
+  // mark it reference-only. No refund keeps the prior wording.
+  const total = refundLine
+    ? "Tổng tiền của đơn (chỉ để đối chiếu, không phải khoản " +
+      `cần thanh toán): ${formatVnd(payload.totalPriceVnd)}.`
+    : `Tổng tiền: ${formatVnd(payload.totalPriceVnd)}.`;
   // #401: a gateway-rail partial refund keeps the generic manual
   // follow-up — PROVIDER_PAID_* kinds imply the agency rail for the
   // paid wording, but must not claim the agency holds gateway money.
