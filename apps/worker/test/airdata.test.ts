@@ -2057,6 +2057,8 @@ class FakeDb implements Db {
   queries: { sql: string; params: any[] }[] = [];
   orderStatus = "PENDING";
   retrievePending = false;
+  /** #333: gateway money recorded for the order. */
+  recordedPayment = false;
   async connect(): Promise<DbClient> {
     const query = async (sql: string, params: any[] = []) => {
         this.queries.push({ sql, params });
@@ -2072,6 +2074,13 @@ class FakeDb implements Db {
                 note: "", created_at: new Date(), updated_at: new Date(),
               }])
             : rows([]);
+        }
+        if (sql.includes("SELECT provider_payment_status, pnr")) {
+          return rows([{
+            provider_payment_status: null, pnr: null,
+            price_mismatch_at: null, schedule_changed_at: null,
+            recorded_payment: this.recordedPayment,
+          }]);
         }
         if (sql.includes("LEFT JOIN hold_commands")) {
           return rows([{
@@ -2098,6 +2107,7 @@ class FakeDb implements Db {
             provider_snapshot: SNAPSHOT,
             contact: INPUT.contact,
             schedule_changed_at: null, price_delta_vnd: 0, price_mismatch_at: null,
+            recorded_payment: this.recordedPayment,
           }]);
         }
         if (sql.includes("status = 'PENDING'") && sql.includes("hold_commands")) {
@@ -2254,6 +2264,29 @@ describe("processOnce with Airdata provider (#162)", () => {
       q.sql.includes("UPDATE retrieve_requests"))?.params[3];
     expect(doneNote).toContain("đã ghi nhận thanh toán qua QR");
     expect(doneNote).not.toContain("chờ thanh toán");
+    // #333: gateway-collected money (provider QR still unpaid) gates
+    // both notes the same way — never "chờ thanh toán".
+    const gateway = new FakeDb();
+    gateway.recordedPayment = true;
+    await processOnce(gateway, new Date(), provider());
+    const gatewayNote = gateway.queries.find((q) =>
+      q.sql.includes("INSERT INTO reconciliation_log"))?.params[5];
+    expect(gatewayNote).toContain("ghi nhận qua cổng");
+    expect(gatewayNote).toContain("không thu lại");
+    expect(gatewayNote).not.toContain("chờ thanh toán");
+    const gatewayRetrieved = new FakeDb();
+    gatewayRetrieved.orderStatus = "UNKNOWN";
+    gatewayRetrieved.retrievePending = true;
+    gatewayRetrieved.recordedPayment = true;
+    await processOnce(gatewayRetrieved, new Date(), provider());
+    const gatewayRetrievedNote = gatewayRetrieved.queries.find((q) =>
+      q.sql.includes("INSERT INTO reconciliation_log"))?.params[5];
+    expect(gatewayRetrievedNote).toContain("ghi nhận qua cổng");
+    expect(gatewayRetrievedNote).not.toContain("chờ thanh toán");
+    const gatewayDoneNote = gatewayRetrieved.queries.find((q) =>
+      q.sql.includes("UPDATE retrieve_requests"))?.params[3];
+    expect(gatewayDoneNote).toContain("ghi nhận qua cổng");
+    expect(gatewayDoneNote).not.toContain("chờ thanh toán");
   });
 
   it("retrieve applies the draft comparison (versioned)", async () => {

@@ -65,6 +65,17 @@ export type { ProviderPaymentInstructions } from "./airdata.js";
 
 export const HOLD_DURATION_MS = 2 * 60 * 60 * 1000; // hold_until = now + 2h
 
+/** #333: gateway money already recorded for an order (same set as
+ *  #331 notify) — reconciliation notes must gate on it exactly like
+ *  provider QR money, or staff read "chưa thanh toán" for an order
+ *  our own gateway already collected and may collect again.
+ *  `alias` is the orders table alias in the enclosing query. */
+const recordedPaymentSql = (alias: string) =>
+  `EXISTS (SELECT 1 FROM payment_transactions pt
+           WHERE pt.order_id = ${alias}.id
+             AND pt.status IN ('PAID', 'LATE_PAID', 'REFUNDED'))
+     AS recorded_payment`;
+
 /** #171: resolve the hold deadline a provider reported.
  *  - string: the provider deadline (Airdata `timeHold`) — use as-is.
  *  - null: the provider explicitly has no deadline (PNR issued after
@@ -1040,7 +1051,8 @@ const RECONCILE_CANDIDATE_SQL = `
  */
 const EXPIRED_LOCK_CANDIDATE_SQL = `
   SELECT o.id AS order_id, o.status AS order_status, h.id AS command_id,
-         h.client_ref, h.scenario, h.attempts, o.provider_payment_status
+         h.client_ref, h.scenario, h.attempts, o.provider_payment_status,
+         ${recordedPaymentSql("o")}
   FROM orders o
   JOIN hold_commands h ON h.order_id = o.id
   WHERE o.status IN ('HELD', 'UNKNOWN')
@@ -1399,13 +1411,18 @@ async function applyAwaitingPayment(
   // still waiting for payment once the provider took the QR money.
   const { rows: paymentRows } = await client.query<{
     provider_payment_status: string | null;
+    recorded_payment?: boolean | null;
   }>(
     `SELECT provider_payment_status, pnr, price_mismatch_at,
-            schedule_changed_at FROM orders WHERE id = $1`,
+            schedule_changed_at,
+            ${recordedPaymentSql("orders")}
+       FROM orders WHERE id = $1`,
     [input.orderId],
   );
   const providerPaid = isProviderPaidStatus(
     paymentRows[0]?.provider_payment_status ?? input.providerPaymentStatus);
+  // #333: gateway-collected money gates the note the same way.
+  const recordedPayment = paymentRows[0]?.recorded_payment === true;
   await client.query(
     "UPDATE hold_commands SET status = 'DONE', updated_at = $1::timestamptz WHERE id = $2",
     [input.now, input.commandId],
@@ -1424,7 +1441,9 @@ async function applyAwaitingPayment(
     input.priceDeltaVnd,
     providerPaid
       ? "Airdata dev đã ghi nhận thanh toán qua QR — chưa xác nhận giữ chỗ/PNR, không thu lại."
-      : "Airdata dev đã tạo đơn nháp chờ thanh toán — chưa có PNR/hạn giữ chỗ.",
+      : recordedPayment
+        ? "Airdata dev đã tạo đơn nháp — thanh toán đã được ghi nhận qua cổng, chưa xác nhận giữ chỗ/PNR, không thu lại."
+        : "Airdata dev đã tạo đơn nháp chờ thanh toán — chưa có PNR/hạn giữ chỗ.",
   ]);
   if (isPriceMismatch(input.priceDeltaVnd)) {
     await applyPriceMismatch(client, {
@@ -1724,6 +1743,7 @@ const SELECT_RETRIEVE_ORDER_SQL = `
          o.offer, o.hold_until, o.pay_by,
          o.provider_booking_code, o.provider_snapshot, o.contact,
          o.provider_payment_status,
+         ${recordedPaymentSql("o")},
          h.id AS command_id, h.client_ref,
          h.status AS command_status, h.updated_at AS command_updated_at
   FROM orders o
@@ -1865,6 +1885,8 @@ interface RetrieveOrderRow {
   /** #171: stored provider paymentStatus — a PAID-like value survives
    *  a later unpaid retrieve response, so notes must gate on it too. */
   provider_payment_status?: string | null;
+  /** #333: gateway money recorded — notes gate on it like QR money. */
+  recorded_payment?: boolean | null;
   contact?: { name: string; email: string; phone: string };
 }
 
@@ -2236,6 +2258,8 @@ async function processRetrieve(client: DbClient, now: Date, provider: HoldProvid
     const providerPaid = isProviderPaidStatus(
       providerState.providerPaymentStatus) ||
       isProviderPaidStatus(order.provider_payment_status);
+    // #333: gateway-collected money gates the notes the same way.
+    const recordedPayment = order.recorded_payment === true;
     if (statusChanged) {
       await client.query(INSERT_RECONCILIATION_SQL, [
         order.id,
@@ -2245,7 +2269,9 @@ async function processRetrieve(client: DbClient, now: Date, provider: HoldProvid
         providerState.priceDeltaVnd,
         providerPaid
           ? "Đọc lại từ Airdata dev: đã ghi nhận thanh toán qua QR, chưa xác nhận giữ chỗ/PNR — không thu lại."
-          : "Đọc lại từ Airdata dev: đơn nháp đang chờ thanh toán, chưa có PNR/hạn giữ.",
+          : recordedPayment
+            ? "Đọc lại từ Airdata dev: thanh toán đã được ghi nhận qua cổng, chưa xác nhận giữ chỗ/PNR — không thu lại."
+            : "Đọc lại từ Airdata dev: đơn nháp đang chờ thanh toán, chưa có PNR/hạn giữ.",
       ]);
     }
     if (isPriceMismatch(providerState.priceDeltaVnd)) {
@@ -2269,7 +2295,9 @@ async function processRetrieve(client: DbClient, now: Date, provider: HoldProvid
       statusChanged
         ? providerPaid
           ? "Đọc lại từ Airdata dev: đã ghi nhận thanh toán qua QR, chưa xác nhận giữ chỗ."
-          : "Đọc lại từ Airdata dev: đơn đang chờ thanh toán."
+          : recordedPayment
+            ? "Đọc lại từ Airdata dev: thanh toán đã được ghi nhận qua cổng, chưa xác nhận giữ chỗ."
+            : "Đọc lại từ Airdata dev: đơn đang chờ thanh toán."
         : "Đã đồng bộ, trạng thái không đổi.",
     );
     return { action: "retrieved", retrieveId: req.id, orderId: req.order_id, scenario: order.scenario };
@@ -2349,6 +2377,7 @@ export async function processOnce(
       scenario: string | null;
       attempts: number;
       provider_payment_status: string | null;
+      recorded_payment?: boolean | null;
     }>(EXPIRED_LOCK_CANDIDATE_SQL, [now]);
     if (expired.rows.length > 0) {
       const row = expired.rows[0];
@@ -2359,6 +2388,9 @@ export async function processOnce(
       // reconciliation note staff read must never claim the order
       // was unpaid, or the case reads as safe to collect/close.
       const providerPaid = isProviderPaidStatus(row.provider_payment_status);
+      // #333: our own gateway may already have collected — the note
+      // and event must never claim the order was unpaid then either.
+      const recordedPayment = row.recorded_payment === true;
       await client.query(MARK_ORDER_EXPIRED_SQL, [now, row.order_id]);
       await client.query(
         "UPDATE hold_commands SET status = 'DONE', next_reconcile_at = NULL, updated_at = $1::timestamptz WHERE id = $2 AND status <> 'ESCALATED'",
@@ -2369,7 +2401,7 @@ export async function processOnce(
         "PAYMENT_LOCK_EXPIRED",
         JSON.stringify({
           commandId: row.command_id, previousStatus: row.order_status,
-          providerPaid,
+          providerPaid, recordedPayment,
         }),
       ]);
       await client.query(INSERT_RECONCILIATION_SQL, [
@@ -2380,7 +2412,9 @@ export async function processOnce(
         null,
         providerPaid
           ? "Hết hạn khóa thanh toán / hạn giữ chỗ sau khi hãng/agency đã ghi nhận thanh toán — không thu lại, chuyển hỗ trợ xử lý thủ công qua agency."
-          : "Hết hạn khóa thanh toán / hạn giữ chỗ mà chưa thanh toán.",
+          : recordedPayment
+            ? "Hết hạn khóa thanh toán / hạn giữ chỗ sau khi thanh toán đã được ghi nhận qua cổng — không thu lại, chuyển hỗ trợ đối soát/hoàn theo quy trình."
+            : "Hết hạn khóa thanh toán / hạn giữ chỗ mà chưa thanh toán.",
       ]);
       // OTA-041: expiry notice queued in the same transaction.
       await enqueueNotification(client, row.order_id, "ORDER_EXPIRED", now);

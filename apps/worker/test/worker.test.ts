@@ -50,6 +50,8 @@ interface FakeOrder {
   provider_booking_code: string | null;
   /** #171: provider paymentStatus (PAID-like = QR already paid). */
   provider_payment_status: string | null;
+  /** #333: gateway money recorded (payment_transactions PAID-like). */
+  recorded_payment: boolean;
   total_price_vnd: number;
   service_fee_vnd: number;
   pnr: string | null;
@@ -237,6 +239,7 @@ class FakeDb implements Db {
           order_id: order.id, order_status: order.status, command_id: cmd.id,
           client_ref: cmd.client_ref, scenario: cmd.scenario, attempts: cmd.attempts,
           provider_payment_status: order.provider_payment_status,
+          recorded_payment: order.recorded_payment,
         }],
         rowCount: 1,
       };
@@ -321,6 +324,7 @@ class FakeDb implements Db {
           price_delta_vnd: order.price_delta_vnd,
           price_mismatch_at: order.price_mismatch_at,
           provider_payment_status: order.provider_payment_status,
+          recorded_payment: order.recorded_payment,
         }],
         rowCount: 1,
       };
@@ -597,6 +601,7 @@ class FakeDb implements Db {
       return {
         rows: [{
           provider_payment_status: order.provider_payment_status,
+          recorded_payment: order.recorded_payment,
           pnr: order.pnr,
           price_mismatch_at: order.price_mismatch_at,
           schedule_changed_at: order.schedule_changed_at,
@@ -737,6 +742,7 @@ function seed(
     hold_until: null,
     provider_booking_code: null,
     provider_payment_status: null,
+    recorded_payment: false,
     total_price_vnd: 1_500_000,
     service_fee_vnd: 50_000,
     pnr: null,
@@ -1622,6 +1628,7 @@ describe("OTA-032 lost-response: bounded lookup, support escalation, lock expiry
     expect(db.reconciliation[0].reference_hash).toBe(referenceHash("client-ref-1"));
     expect(db.reconciliation[0].note).toContain("chưa thanh toán");
     expect(db.events[0].payload.providerPaid).toBe(false);
+    expect(db.events[0].payload.recordedPayment).toBe(false);
     // Terminal: never processed again.
     expect(await processOnce(db, at(HOLD_DURATION_MS + 60_000))).toMatchObject({ action: "idle" });
   });
@@ -1645,6 +1652,31 @@ describe("OTA-032 lost-response: bounded lookup, support escalation, lock expiry
     expect(db.events[0].payload.providerPaid).toBe(true);
     expect(db.reconciliation).toHaveLength(1);
     expect(db.reconciliation[0].note).toContain("đã ghi nhận thanh toán");
+    expect(db.reconciliation[0].note).toContain("không thu lại");
+    expect(db.reconciliation[0].note).not.toContain("chưa thanh toán");
+    expect(db.notifications.map((n) => n.kind)).toEqual(["ORDER_EXPIRED"]);
+  });
+
+  it("#333 payment lock expiry after gateway payment never records unpaid", async () => {
+    const db = new FakeDb();
+    const { order } = seed(
+      db,
+      { status: "DONE", attempts: 1, scenario: "success", updated_at: T0 },
+      {
+        status: "HELD", hold_code: holdCodeFor("client-ref-1"),
+        hold_until: at(HOLD_DURATION_MS), payment_lock_expires_at: at(HOLD_DURATION_MS),
+        pnr: pnrFor("client-ref-1"), booked_total_price_vnd: 1_500_000, price_delta_vnd: 0,
+        recorded_payment: true,
+      },
+    );
+    expect(await processOnce(db, at(HOLD_DURATION_MS))).toMatchObject({ action: "expired" });
+    expect(order.status).toBe("EXPIRED");
+    expect(db.events).toHaveLength(1);
+    expect(db.events[0].type).toBe("PAYMENT_LOCK_EXPIRED");
+    expect(db.events[0].payload.providerPaid).toBe(false);
+    expect(db.events[0].payload.recordedPayment).toBe(true);
+    expect(db.reconciliation).toHaveLength(1);
+    expect(db.reconciliation[0].note).toContain("ghi nhận qua cổng");
     expect(db.reconciliation[0].note).toContain("không thu lại");
     expect(db.reconciliation[0].note).not.toContain("chưa thanh toán");
     expect(db.notifications.map((n) => n.kind)).toEqual(["ORDER_EXPIRED"]);
