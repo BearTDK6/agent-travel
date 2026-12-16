@@ -520,6 +520,16 @@ export function renderNotification(
       : "Vui lòng chưa dựa vào đơn này để làm thủ tục bay cho tới " +
         "khi bộ phận hỗ trợ xác nhận."
     : null;
+  // #461: a partial recorded refund keeps the OTP lookup
+  // reference-only for the refund status (mirrors PROVIDER_PAID_*
+  // #459) — ORDER_HELD / AWAITING_PAYMENT_QR dropped it entirely
+  // in #399, leaving no way to reconcile the partial refund.
+  // Fully recorded: no lookup invite at all.
+  const refundLookupLine = refundLine && !refundFully
+    ? "Bạn có thể tra cứu đơn và xác thực OTP chỉ để đối chiếu " +
+      "trạng thái hoàn — không dùng mã đặt chỗ của đơn này để " +
+      "làm thủ tục bay."
+    : null;
   switch (kind) {
     case "ORDER_HELD":
       // #399: queued before a recorded refund — never urge payment
@@ -531,6 +541,7 @@ export function renderNotification(
           `Đơn ${payload.maskedOrderCode}${route}${depart} không còn cần thanh toán để giữ chỗ, và đơn đã có khoản hoàn được ghi nhận.`,
           refundLine,
           ...(refundHoldWarning ? [refundHoldWarning] : []),
+          ...(refundLookupLine ? [refundLookupLine] : []),
           ...(manualLine ? [manualLine] : []),
           total,
           support,
@@ -558,6 +569,9 @@ export function renderNotification(
           // an airline booking code — warn not to fly on it, same
           // as ORDER_HELD (#401) / HOLD_EXPIRY_REMINDER (#407).
           ...(refundHoldWarning ? [refundHoldWarning] : []),
+          // #461: partial refund — lookup reconciles the refund
+          // status only, never the QR to scan again.
+          ...(refundLookupLine ? [refundLookupLine] : []),
           ...(manualLine ? [manualLine] : []),
           total,
           support,
