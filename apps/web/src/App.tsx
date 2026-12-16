@@ -78,8 +78,9 @@ import {
   PROVIDER_PAID_CANCEL_REFUND_NOTICE, PROVIDER_PAID_NOT_HELD_NOTICE,
   PROVIDER_PAID_NOT_TICKETED_NOTICE, RECORDED_PAYMENT_NOT_TICKETED_NOTICE,
   RECORDED_PAYMENT_SUPPORT_NOTICE,
+  confirmationSupportVisible,
   isProviderPaid, isProviderPaidNotHeld, isRecordedPayment, lookupPaymentWording,
-  lookupProviderPaid,
+  lookupProviderPaid, lookupRefundFooterWording,
   providerPaidCancelRefundVisible,
   recordedPaymentStage, recordedRefundBanner,
   retrieveComparisonRefundNote,
@@ -2347,8 +2348,10 @@ function ConfirmationPanel(p: {
             Nếu chưa nhận được, liên hệ {supportLine} kèm mã đơn.</p>
         )
       )}
-      {(view.stage === "refund-processing" || view.stage === "late-payment-support") && (
-        <p className="muted">Cần kiểm tra thêm: liên hệ {supportLine} và cung cấp mã đơn.
+      {confirmationSupportVisible(view.stage) && (
+        <p className="muted">{view.stage === "refunded"
+          ? "Nếu chưa nhận được tiền hoàn hoặc cần kiểm tra thêm: liên hệ "
+          : "Cần kiểm tra thêm: liên hệ "}{supportLine} và cung cấp mã đơn.
           {p.readOnly ? " Màn tra cứu chỉ để xem — không xử lý hoàn/thanh toán tại đây." : ""}</p>
       )}
     </div>
@@ -3287,10 +3290,11 @@ function LookupScreen(p: { config: SystemConfig; onNewBooking: () => void }) {
           <button type="button" className="btn ghost" onClick={startOver}>Tra cứu đơn khác</button>
           <button type="button" className="btn ghost" onClick={p.onNewBooking}>Đặt chuyến mới</button>
         </div>
-        <p className="muted">{lookupProviderPaid(order) || isRecordedPayment(order)
+        <p className="muted">{lookupRefundFooterWording(order) ??
+          (lookupProviderPaid(order) || isRecordedPayment(order)
           ? "Tra cứu chỉ để xem đơn — thanh toán đã được ghi nhận, vui lòng không thanh toán lại."
           : <>Tra cứu chỉ để xem đơn — thanh toán/giữ chỗ vẫn thực hiện trên
-            thiết bị đã đặt vé hoặc qua {p.config.supportChannelLabel}.</>}</p>
+            thiết bị đã đặt vé hoặc qua {p.config.supportChannelLabel}.</>)}</p>
       </section>
     );
   }

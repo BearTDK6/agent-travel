@@ -873,6 +873,51 @@ export function retrieveComparisonRefundNote(order: {
     " — vui lòng chưa thanh toán thêm và không đặt lại cho tới " +
     "khi bộ phận hỗ trợ xác nhận.";
 }
+/** #387: confirmation-panel support line. The refunded banner /
+ *  guidance (#359/#363) tell a fully refunded traveller to contact
+ *  the support channel with the order code if needed, but the panel
+ *  only printed the actual SystemConfig channel for
+ *  refund-processing / late-payment-support — and the manual
+ *  cancel/refund notice that carried it is hidden once the refund
+ *  is full (#351). A recorded-full refund is not proof the money
+ *  reached the traveller, so the channel must stay reachable.
+ *  Every other stage keeps its prior panel (no support line). */
+export function confirmationSupportVisible(
+  stage: string | null | undefined,
+): boolean {
+  return stage === "refund-processing" || stage === "refunded" ||
+    stage === "late-payment-support";
+}
+/** #387: lookup-screen footer under a recorded refund. The footer
+ *  still read "thanh toán đã được ghi nhận" as if the money were
+ *  awaiting ticketing, and never said a fully refunded traveller
+ *  may book a new trip. Channel-true via the agency amount (#349);
+ *  a partial refund keeps the do-not-rebook guard while support
+ *  owns the remainder. Null when no refund stage, so the footer
+ *  keeps its prior paid/unpaid wording. Recorded is not banked:
+ *  no arrival/timing promise. */
+export function lookupRefundFooterWording(order: {
+  confirmation?: {
+    stage?: string; agencyRefundedTotalVnd?: number;
+  } | null;
+}): string | null {
+  const stage = order.confirmation?.stage;
+  if (stage !== "refunded" && stage !== "refund-processing") return null;
+  const agency = (order.confirmation?.agencyRefundedTotalVnd ?? 0) > 0;
+  if (stage === "refunded") {
+    return "Tra cứu chỉ để xem đơn — " + (agency
+      ? "agency đã ghi nhận hoàn thủ công đủ"
+      : "khoản hoàn đã được ghi nhận đầy đủ") +
+      " cho đơn này, vui lòng không thanh toán lại cho đơn này. " +
+      "Nếu vẫn cần đi, bạn có thể đặt chuyến mới.";
+  }
+  return "Tra cứu chỉ để xem đơn — " + (agency
+    ? "agency đã ghi nhận hoàn thủ công một phần"
+    : "một phần tiền đã được ghi nhận hoàn") +
+    " cho đơn này; phần còn lại bộ phận hỗ trợ đang xử lý, vui " +
+    "lòng không thanh toán lại và chưa đặt lại cho tới khi bộ " +
+    "phận hỗ trợ xác nhận.";
+}
 /** #171: cancel/refund for provider-paid (Airdata QR) orders is a
  *  manual agency flow — the partner has no cancel/refund API and the
  *  money sits with the agency/airline, not the OTA gateway. The page
