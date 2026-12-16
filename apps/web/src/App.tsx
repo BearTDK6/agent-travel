@@ -2380,6 +2380,8 @@ function OrderLegsPanel(p: {
   hideHoldUntil?: boolean;
   /** #389: recorded refund — PNR/hold codes are reference-only. */
   refundCodeNote?: string | null;
+  /** #479: recorded refund — per-leg fare is reference-only. */
+  refundReferenceOnly?: boolean;
 }) {
   const rows = orderLegRows(
     { legs: p.legs, offer: p.offer },
@@ -2401,7 +2403,7 @@ function OrderLegsPanel(p: {
             {r.status && <> · trạng thái: {r.status}</>}
             {r.pnr?.trim() && <> · PNR: <strong className="hold-code">{r.pnr.trim()}</strong></>}
             {r.holdCode && <> · mã giữ chỗ: <strong className="hold-code">{r.holdCode}</strong></>}
-            {r.totalPriceVnd !== null && <> · tiền vé chiều này: {formatVnd(r.totalPriceVnd)}</>}
+            {r.totalPriceVnd !== null && <> · tiền vé chiều này{p.refundReferenceOnly ? " (chỉ để đối chiếu)" : ""}: {formatVnd(r.totalPriceVnd)}</>}
             {r.holdUntil && <> · hạn giữ: {formatDateTimeVi(r.holdUntil)}</>}
             {r.payBy && <> · hạn thanh toán: {formatDateTimeVi(r.payBy)}</>}
             {r.scheduleChanged && r.previousDepartureAt && (
@@ -2444,7 +2446,7 @@ function RetrieveComparisonPanel(p: { order: Order }) {
             <strong>{leg.label}</strong> · trạng thái: {leg.status}
             {leg.pnr?.trim() && <> · PNR: <strong className="hold-code">{leg.pnr.trim()}</strong></>}
             {leg.holdCode && <> · mã giữ chỗ: <strong className="hold-code">{leg.holdCode}</strong></>}
-            {leg.totalPriceVnd !== null && <> · tiền vé chiều này: {formatVnd(leg.totalPriceVnd)}</>}
+            {leg.totalPriceVnd !== null && <> · {orderTotalLabel(p.order, "tiền vé chiều này")}: {formatVnd(leg.totalPriceVnd)}</>}
             {leg.departureAt && <> · khởi hành {formatDateTimeVi(leg.departureAt)}</>}
             {leg.segments.length > 0 && (
               <ul>
@@ -2468,10 +2470,10 @@ function RetrieveComparisonPanel(p: { order: Order }) {
           ))}
         </ul>
       )}
-      <p>Tổng đơn: <strong>{formatVnd(view.totalPriceVnd)}</strong>
+      <p>{orderTotalLabel(p.order, "Tổng đơn")}: <strong>{formatVnd(view.totalPriceVnd)}</strong>
         {" · "}phí dịch vụ: {formatVnd(view.serviceFeeVnd)}
         {view.bookedTotalPriceVnd !== null && (
-          <> · tổng hãng xác nhận: <strong>{formatVnd(view.bookedTotalPriceVnd)}</strong></>
+          <> · {orderTotalLabel(p.order, "tổng hãng xác nhận")}: <strong>{formatVnd(view.bookedTotalPriceVnd)}</strong></>
         )}</p>
       {refundNote ? (
         <p className="alert warn" role="alert">{refundNote}</p>
@@ -3026,6 +3028,7 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
       {order.offer && (<><h3>Hành trình</h3><OfferSummary offer={order.offer} /></>)}
       <OrderLegsPanel legs={order.legs} offer={order.offer}
         hideHoldUntil={Boolean(refundBanner)}
+        refundReferenceOnly={Boolean(recordedRefundBanner(order))}
         refundCodeNote={recordedRefundLegsCodeNote(order)}
         paymentBlocked={paymentBlockedException(order) && !isProviderPaid(order) &&
           !isProviderPaidNotHeld(order) && !isRecordedPayment(order)} />
@@ -3295,6 +3298,7 @@ function LookupScreen(p: { config: SystemConfig; onNewBooking: () => void }) {
             sends, masked contact stays masked). */}
         <OrderLegsPanel legs={order.legs} offer={order.offer}
           hideHoldUntil={Boolean(recordedRefundBanner(order))}
+          refundReferenceOnly={Boolean(recordedRefundBanner(order))}
           refundCodeNote={recordedRefundLegsCodeNote(order)}
           paymentBlocked={paymentBlockedException(order) && !isProviderPaid(order) &&
           !isProviderPaidNotHeld(order) && !isRecordedPayment(order)} />
