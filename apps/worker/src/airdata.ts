@@ -295,10 +295,20 @@ const isVndCurrency = (v: unknown): boolean => {
  *  `code` counts as a currency declaration only when it is
  *  currency-shaped (ISO numeric or 3 letters), so a payment/fare
  *  code on the same record does not block a real VND amount. */
-const recCurrencyIsVnd = (rec: Rec): boolean =>
+/** #171: explicit currency declarations on a record (every one
+ *  must be VND/blank/placeholder). Unlike recCurrencyIsVnd this
+ *  ignores a bare `code`: an Order/booking record may carry an
+ *  unrelated code beside paymentAmount, but a declared
+ *  currency/currencyCode/currency_code/curr beside it states what
+ *  unit that amount is in — {currency:"USD", paymentAmount:80}
+ *  is not an 80đ QR, and fareTotalVnd=80 invents a price delta. */
+const declaredCurrencyIsVnd = (rec: Rec): boolean =>
   ["currency", "currencyCode", "currency_code", "curr"].every(
     (key) => !(key in rec) || isVndCurrency(rec[key]),
-  ) &&
+  );
+
+const recCurrencyIsVnd = (rec: Rec): boolean =>
+  declaredCurrencyIsVnd(rec) &&
   (!("code" in rec) ||
     !(typeof rec.code === "number" ||
       (typeof rec.code === "string" &&
@@ -452,6 +462,10 @@ function instructionsFrom(rec: Rec): ProviderPaymentInstructions | null {
       url.username || url.password || qrCodeUrl.length > 2048) {
     return null;
   }
+  // #171: a non-VND currency declared beside paymentAmount means
+  // the amount is not đồng — no QR invite at that figure; the
+  // next candidate may still carry a real VND instruction.
+  if (!declaredCurrencyIsVnd(rec)) return null;
   const paymentAmountVnd = amount(rec.paymentAmount);
   if (!paymentAmountVnd) return null;
   return {
@@ -882,9 +896,16 @@ export function parseBookingResponse(body: unknown): ParsedBooking | null {
   // itinerary fields sitting at body level behind a data/booking
   // wrapper were dropped, losing price-mismatch and schedule-change
   // detection after payment.
+  // #171: the same declared-currency guard as the QR parse — a
+  // source declaring USD beside paymentAmount/totalAmountToBePaid/
+  // priceHold contributes no đồng total; later sources still count.
+  const sourceAmount = (key: string): number =>
+    sources.reduce(
+      (acc, s) => acc || (declaredCurrencyIsVnd(s) ? amount(s[key]) : 0),
+      0);
   const fareTotal =
-    sources.reduce((acc, s) => acc || amount(s.paymentAmount), 0) ||
-    sources.reduce((acc, s) => acc || amount(s.totalAmountToBePaid), 0) ||
+    sourceAmount("paymentAmount") ||
+    sourceAmount("totalAmountToBePaid") ||
     // #171: booking-level pricingInfo carries a currency too —
     // only a VND/blank/placeholder one lets its total count as
     // đồng; a USD total falls through to the pax sum / priceHold
@@ -894,7 +915,7 @@ export function parseBookingResponse(body: unknown): ParsedBooking | null {
       (acc, s) => acc || (recCurrencyIsVnd(s)
         ? pricingTotal(s) : 0), 0) ||
     paxFareTotal ||
-    sources.reduce((acc, s) => acc || amount(s.priceHold), 0);
+    sourceAmount("priceHold");
   // #171: a non-empty but contentless array is still no data —
   // paxLists [null] counted as one passenger and hid the real root
   // list, itineraries [{segments: []}] yielded no flight numbers

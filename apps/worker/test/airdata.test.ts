@@ -1502,6 +1502,46 @@ describe("AirdataDevBookProvider (#162)", () => {
     }
   });
 
+  it("currency declared beside paymentAmount guards QR + fare total (#171)", () => {
+    // {currency:"USD", paymentAmount:80} is not an 80đ QR invite,
+    // and fareTotalVnd=80 would invent a price delta after payment.
+    for (const extra of [
+      { currency: "USD" }, { currencyCode: 840 },
+      { currency: "VND", curr: "USD" }, { currency_code: "USD" },
+    ]) {
+      const body = { ...QR_ORDER_RESPONSE, ...extra, paymentAmount: 80 };
+      expect(parsePaymentInstructions(body)).toBeNull();
+      // The USD 80 contributes nothing; the VND pricingInfo total
+      // in the fixture is the fare total, not 80.
+      expect(parseBookingResponse(body)?.fareTotalVnd).toBe(1940362);
+      expect(parseBookingResponse(body)?.paymentInstructions).toBeNull();
+    }
+    // totalAmountToBePaid / priceHold under a USD declaration are
+    // no đồng total either; a later VND source still counts.
+    expect(parseBookingResponse({
+      bookingCode: "DRAFT-TEST1", currency: "USD",
+      totalAmountToBePaid: 80, priceHold: 75,
+    })?.fareTotalVnd).toBeNull();
+    expect(parseBookingResponse({
+      bookingCode: "DRAFT-TEST1",
+      bookings: [{ currency: "USD", paymentAmount: 80 }],
+      paymentAmount: 1940362,
+    })?.fareTotalVnd).toBe(1940362);
+    // VND/blank/placeholder declarations and an unrelated bare
+    // `code` on the booking record block nothing.
+    for (const extra of [
+      { currency: "VND" }, { currency: "" }, { currency: "N/A" },
+      { currencyCode: 704 }, { code: "ECO" },
+    ]) {
+      const body = {
+        ...QR_ORDER_RESPONSE, ...extra, paymentAmount: 1940362,
+      };
+      expect(parsePaymentInstructions(body)?.paymentAmountVnd)
+        .toBe(1940362);
+      expect(parseBookingResponse(body)?.fareTotalVnd).toBe(1940362);
+    }
+  });
+
   it("thousands-grouped string amounts parse as VND, not decimals (#171)", () => {
     // Number("1.940.362") is 1.94: a 2đ fare total / QR amount.
     for (const paymentAmount of ["1.940.362", "1,940,362", "1 940 362"]) {
