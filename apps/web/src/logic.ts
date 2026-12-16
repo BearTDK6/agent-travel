@@ -1064,6 +1064,19 @@ export function lookupPnrRefundNote(order: {
     " — mã này chỉ để đối chiếu, vui lòng chưa dựa vào mã này " +
     "để làm thủ tục bay cho tới khi bộ phận hỗ trợ xác nhận.";
 }
+/** #475: the order/lookup facts tables printed a bare "Tổng
+ *  tiền" label next to the amount after a recorded refund —
+ *  readable as an amount still due, contradicting the do-not-pay
+ *  guard (mirrors the email total line #473). Reference-only once
+ *  a refund is recorded (partial or full, either rail — the stage
+ *  already encodes it); no refund keeps the prior label. */
+export function orderTotalLabel(order: {
+  confirmation?: { stage?: string } | null;
+}, base: string): string {
+  const stage = order.confirmation?.stage;
+  return stage === "refunded" || stage === "refund-processing"
+    ? `${base} (chỉ để đối chiếu)` : base;
+}
 /** #171: cancel/refund for provider-paid (Airdata QR) orders is a
  *  manual agency flow — the partner has no cancel/refund API and the
  *  money sits with the agency/airline, not the OTA gateway. The page

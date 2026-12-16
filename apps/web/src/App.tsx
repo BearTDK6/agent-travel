@@ -81,7 +81,7 @@ import {
   confirmationSupportVisible,
   isProviderPaid, isProviderPaidNotHeld, isRecordedPayment, lookupPaymentWording,
   lookupPnrRefundNote, lookupProviderPaid, lookupRefundFooterWording,
-  newBookingActionVisible,
+  newBookingActionVisible, orderTotalLabel,
   providerPaidCancelRefundVisible,
   recordedPaymentStage, recordedRefundBanner,
   recordedRefundLegsCodeNote, retrieveComparisonRefundNote,
@@ -2654,7 +2654,7 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
               ? RECORDED_PAYMENT_NOT_TICKETED_NOTICE
               : HELD_NOT_PAID_NOT_TICKETED_NOTICE}</strong></p>
             {typeof order.bookedTotalPriceVnd === "number" && order.bookedTotalPriceVnd !== order.totalPriceVnd && (
-              <p>Tổng tiền hãng xác nhận: <strong>{formatVnd(order.bookedTotalPriceVnd)}</strong>
+              <p>{orderTotalLabel(order, "Tổng tiền hãng xác nhận")}: <strong>{formatVnd(order.bookedTotalPriceVnd)}</strong>
                 {typeof order.priceDeltaVnd === "number" && order.priceDeltaVnd !== 0 && (
                   <> (chênh {order.priceDeltaVnd > 0 ? "+" : ""}{formatVnd(order.priceDeltaVnd)} so với lúc đặt)</>
                 )}
@@ -3015,7 +3015,7 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
         <div><dt>Mã đơn</dt><dd>{order.orderCode ?? order.orderId}</dd></div>
         <div><dt>Trạng thái</dt><dd>{order.status}</dd></div>
         {typeof order.totalPriceVnd === "number" && (
-          <div><dt>Tổng tiền</dt><dd>{formatVnd(order.totalPriceVnd)}</dd></div>
+          <div><dt>{orderTotalLabel(order, "Tổng tiền")}</dt><dd>{formatVnd(order.totalPriceVnd)}</dd></div>
         )}
         {serviceFeeNote(p.config.serviceFeeDisplay, order.serviceFeeVnd) && (
           <div><dt>{p.config.serviceFeeDisplay === "separate"
@@ -3239,7 +3239,7 @@ function LookupScreen(p: { config: SystemConfig; onNewBooking: () => void }) {
             {lookupPnrRefundNote(order) && (
               <><br /><span className="muted">{lookupPnrRefundNote(order)}</span></>
             )}</dd></div>)}
-          <div><dt>Tổng tiền</dt><dd>{formatVnd(order.totalPriceVnd)}</dd></div>
+          <div><dt>{orderTotalLabel(order, "Tổng tiền")}</dt><dd>{formatVnd(order.totalPriceVnd)}</dd></div>
           {serviceFeeNote(p.config.serviceFeeDisplay, order.serviceFeeVnd) && (
             <div><dt>{p.config.serviceFeeDisplay === "separate"
               ? "Trong đó phí dịch vụ" : "Phí dịch vụ đã gồm trong tổng"}</dt>
@@ -3247,7 +3247,7 @@ function LookupScreen(p: { config: SystemConfig; onNewBooking: () => void }) {
           )}
           {typeof order.bookedTotalPriceVnd === "number" &&
             order.bookedTotalPriceVnd !== order.totalPriceVnd && (
-            <div><dt>Tổng tiền hãng xác nhận</dt><dd>{formatVnd(order.bookedTotalPriceVnd)}</dd></div>
+            <div><dt>{orderTotalLabel(order, "Tổng tiền hãng xác nhận")}</dt><dd>{formatVnd(order.bookedTotalPriceVnd)}</dd></div>
           )}
           {lookupPaymentWording(order) ? (
             <div><dt>Thanh toán</dt>
