@@ -1513,6 +1513,28 @@ describe("AirdataDevBookProvider (#162)", () => {
     expect(parseBookingResponse({
       bookingCode: "DRAFT-TEST1", timeHold: "2027-01-01T19:60:00Z",
     })?.holdUntil).toBeNull();
+    // QA #305: hour-only/compact offsets declare a real instant
+    // (Date() rejects "+07" outright, dropping the deadline), and
+    // non-ISO spellings Date() reads in the server TZ are garbage
+    // that falls through instead of inventing a TZ-dependent hold.
+    for (const timeHold of [
+      "2027-01-01T19:00:00+07", "2027-01-01T19:00:00+0700",
+      "2027-01-01 19:00:00+07",
+    ]) {
+      expect(parseBookingResponse({
+        bookingCode: "DRAFT-TEST1", timeHold,
+      })?.holdUntil).toBe("2027-01-01T12:00:00.000Z");
+    }
+    expect(parseBookingResponse({
+      booking: { bookingCode: "DRAFT-TEST1", timeHold: "2027-01-01 7:00 PM" },
+      timeHold: "2027-01-02T19:00:00",
+    })?.holdUntil).toBe("2027-01-02T12:00:00.000Z");
+    expect(parseBookingResponse({
+      bookingCode: "DRAFT-TEST1", timeHold: "2027-01-01/19:00:00",
+    })?.holdUntil).toBeNull();
+    expect(parseBookingResponse({
+      bookingCode: "DRAFT-TEST1", timeHold: "2027-01-01T19:00:00+24",
+    })?.holdUntil).toBeNull();
   });
 
   it("body-level status/paymentStatus/PNR never hidden by wrapper (#171)", () => {

@@ -802,17 +802,26 @@ export function parseBookingResponse(body: unknown): ParsedBooking | null {
         calendar.getUTCDate() !== day) continue;
     const iso = /^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(\.\d+)?)?)?(Z|[+-]\d{2}:?\d{2}|[+-]\d{2})?$/i
       .exec(candidate);
-    let normalized = candidate;
-    if (iso) {
-      const [, date, hh, mm, ss, frac, offset] = iso;
-      if (hh !== undefined &&
-          (Number(hh) > 23 || Number(mm) > 59 ||
-            (ss !== undefined && Number(ss) > 59))) continue;
-      if (!offset) {
-        normalized = `${date}T${hh ?? "00"}:${mm ?? "00"}:` +
-          `${ss ?? "00"}${frac ?? ""}+07:00`;
-      }
-    }
+    // QA #305: a non-ISO suffix ("2027-01-01 7:00 PM",
+    // "2027-01-01/19:00:00") still reached Date() and parsed in
+    // the server TZ — the same TZ-dependent deadline, other
+    // spelling. Only the ISO shape counts; anything else is
+    // garbage and falls through. The offset is rebuilt in
+    // +HH:MM form because Date() rejects the hour-only "+07"
+    // the regex accepts, which dropped a declared deadline.
+    if (!iso) continue;
+    const [, date, hh, mm, ss, frac, offset] = iso;
+    if (hh !== undefined &&
+        (Number(hh) > 23 || Number(mm) > 59 ||
+          (ss !== undefined && Number(ss) > 59))) continue;
+    const zone = !offset ? "+07:00"
+      : /^[zZ]$/.test(offset) ? "Z"
+      : offset.length === 3 ? `${offset}:00`
+      : offset.length === 5
+        ? `${offset.slice(0, 3)}:${offset.slice(3)}`
+        : offset;
+    const normalized = `${date}T${hh ?? "00"}:${mm ?? "00"}:` +
+      `${ss ?? "00"}${frac ?? ""}${zone}`;
     const parsed = new Date(normalized);
     if (!Number.isNaN(parsed.getTime())) {
       holdUntil = parsed.toISOString();
