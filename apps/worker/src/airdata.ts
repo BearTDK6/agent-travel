@@ -343,8 +343,12 @@ export function parsePaymentInstructions(
   const candidates: unknown[] = [
     body, body.order, body.booking, ...bookingsRecs(body),
     ...bookingsRecs(body.order),
+    ...bookingsRecs(field(body.order, "booking")),
+    ...bookingsRecs(body.booking),
     data, data?.order, data?.booking, ...bookingsRecs(data),
     ...bookingsRecs(data?.order),
+    ...bookingsRecs(field(data?.order, "booking")),
+    ...bookingsRecs(data?.booking),
   ];
   for (const candidate of candidates) {
     if (!isRec(candidate)) continue;
@@ -363,8 +367,12 @@ function parseOrderPaymentStatus(body: unknown): string {
   const candidates: unknown[] = [
     body, body.order, body.booking, ...bookingsRecs(body),
     ...bookingsRecs(body.order),
+    ...bookingsRecs(field(body.order, "booking")),
+    ...bookingsRecs(body.booking),
     data, data?.order, data?.booking, ...bookingsRecs(data),
     ...bookingsRecs(data?.order),
+    ...bookingsRecs(field(data?.order, "booking")),
+    ...bookingsRecs(data?.booking),
   ];
   for (const candidate of candidates) {
     if (!isRec(candidate)) continue;
@@ -403,6 +411,10 @@ function firstRec(...values: unknown[]): Rec {
  *  paid/cancelled/QR evidence in a later entry — every entry is
  *  a candidate, in order, and the per-field placeholder/garbage
  *  filters fall through to the next one. */
+function field(v: unknown, key: string): unknown {
+  return isRec(v) ? v[key] : undefined;
+}
+
 function bookingsRecs(v: unknown): Rec[] {
   if (!isRec(v) || !Array.isArray(v.bookings)) return [];
   return v.bookings.filter(
@@ -512,10 +524,20 @@ export function parseBookingResponse(body: unknown): ParsedBooking | null {
   // record itself stays a fallback for its paymentStatus/QR-side
   // fields when the booking record is bookings[0].
   const orderRec = firstRec(root.order, body.order, dataRec?.order, root);
+  // QA #296: bookings[] may also sit under a singular `booking`
+  // wrapper (booking.bookings[], data.booking.bookings[],
+  // order.booking.bookings[]) — those entries are candidates too,
+  // or real code/PNR/paid/QR evidence there stays invisible.
   const bookingEntries: Rec[] = [
     ...bookingsRecs(root), ...bookingsRecs(root.order),
+    ...bookingsRecs(field(root.order, "booking")),
+    ...bookingsRecs(root.booking),
     ...bookingsRecs(body), ...bookingsRecs(body.order),
+    ...bookingsRecs(field(body.order, "booking")),
+    ...bookingsRecs(body.booking),
     ...bookingsRecs(dataRec), ...bookingsRecs(dataRec?.order),
+    ...bookingsRecs(field(dataRec?.order, "booking")),
+    ...bookingsRecs(dataRec?.booking),
   ];
   const booking = firstContentRec(
     root.booking, ...bookingEntries, root.order, root, body);

@@ -815,6 +815,38 @@ describe("AirdataDevBookProvider (#162)", () => {
       found: true, kind: "awaiting-payment", paymentStatus: "DONE",
       paymentInstructions: null,
     });
+    // QA #296: bookings[] dưới wrapper `booking` (booking./
+    // data.booking./order.booking.) cũng là ứng viên — trước đây
+    // mã/PNR/QR thật chỉ ở đó bị mất (parse/QR đều null).
+    const realEntry = {
+      ...QR_ORDER_RESPONSE,
+      bookingCode: "DRAFT-TEST1", pnr: "ABC123",
+      bookingStatus: "HELD", paymentStatus: "DONE",
+    };
+    for (const wrapped of [
+      { booking: { bookingCode: "N/A",
+        bookings: [{ bookingCode: "N/A" }, realEntry] } },
+      { data: { booking: { bookingCode: "N/A",
+        bookings: [{ bookingCode: "N/A" }, realEntry] } } },
+      { order: { booking: { bookings: [realEntry] } } },
+      { data: { order: { booking: { bookings: [realEntry] } } } },
+    ]) {
+      const parsedWrapped = parseBookingResponse(wrapped);
+      expect(parsedWrapped?.bookingCode).toBe("DRAFT-TEST1");
+      expect(parsedWrapped?.pnr).toBe("ABC123");
+      expect(parsedWrapped?.paymentStatus).toBe("DONE");
+      expect(parsedWrapped?.paymentInstructions).toEqual(QR_INSTRUCTIONS);
+    }
+    expect(await retrieveWith({
+      ...QR_ORDER_RESPONSE, paymentStatus: undefined,
+      data: { booking: { bookings: [
+        { bookingCode: "DRAFT-TEST1", paymentStatus: "N/A" },
+        { bookingCode: "DRAFT-TEST1", paymentStatus: "CANCELED" },
+      ] } },
+    })).toMatchObject({
+      found: true, kind: "rejected", paymentStatus: "CANCELED",
+      paymentInstructions: null, reason: "AIRDATA_BOOKING_CANCELLED",
+    });
   });
 
   it("parseBookingResponse tolerates nested booking shape", () => {
