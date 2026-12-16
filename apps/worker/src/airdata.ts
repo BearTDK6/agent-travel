@@ -307,6 +307,26 @@ const declaredCurrencyIsVnd = (rec: Rec): boolean =>
     (key) => !(key in rec) || isVndCurrency(rec[key]),
   );
 
+/** QA #313: the declaration may sit on an ancestor wrapper while
+ *  the amount/QR sits on a nested record with no currency of its
+ *  own — {currency:"USD", booking:{qrCodeUrl, paymentAmount:80}}
+ *  still invited an 80đ QR payment, and the nested paymentAmount
+ *  became fareTotalVnd=80. A record is currency-tainted when it or
+ *  any container record (by identity, bounded depth) that holds
+ *  it declares a non-VND currency. A sibling/peer declaration
+ *  does not taint: bookings[{currency:"USD",paymentAmount:80}]
+ *  beside a root VND paymentAmount still lets the root win. */
+const containsRec = (outer: Rec, inner: Rec, depth: number): boolean =>
+  depth < 4 && Object.values(outer).some((v) =>
+    v === inner ||
+    (Array.isArray(v) && v.some((e) =>
+      e === inner || (isRec(e) && containsRec(e, inner, depth + 1)))) ||
+    (isRec(v) && containsRec(v, inner, depth + 1)));
+
+const currencyTainted = (rec: Rec, containers: Rec[]): boolean =>
+  containers.some((c) =>
+    !declaredCurrencyIsVnd(c) && (c === rec || containsRec(c, rec, 0)));
+
 const recCurrencyIsVnd = (rec: Rec): boolean =>
   declaredCurrencyIsVnd(rec) &&
   (!("code" in rec) ||
@@ -450,7 +470,9 @@ function pricingTotal(rec: Rec): number {
 
 /** #171: QR instructions from one record, or null unless the QR URL
  *  is a valid https URL (no credentials) and the amount is positive. */
-function instructionsFrom(rec: Rec): ProviderPaymentInstructions | null {
+function instructionsFrom(
+  rec: Rec, containers: Rec[],
+): ProviderPaymentInstructions | null {
   const qrCodeUrl = str(rec.qrCodeUrl).trim();
   let url: URL;
   try {
@@ -462,10 +484,11 @@ function instructionsFrom(rec: Rec): ProviderPaymentInstructions | null {
       url.username || url.password || qrCodeUrl.length > 2048) {
     return null;
   }
-  // #171: a non-VND currency declared beside paymentAmount means
-  // the amount is not đồng — no QR invite at that figure; the
-  // next candidate may still carry a real VND instruction.
-  if (!declaredCurrencyIsVnd(rec)) return null;
+  // #171: a non-VND currency declared beside paymentAmount (or on
+  // an ancestor wrapper, QA #313) means the amount is not đồng —
+  // no QR invite at that figure; the next candidate may still
+  // carry a real VND instruction.
+  if (currencyTainted(rec, containers)) return null;
   const paymentAmountVnd = amount(rec.paymentAmount);
   if (!paymentAmountVnd) return null;
   return {
@@ -524,9 +547,9 @@ export function parsePaymentInstructions(
     ...bookingsRecs(field(data?.order, "booking")),
     ...bookingsRecs(data?.booking),
   ];
-  for (const candidate of candidates) {
-    if (!isRec(candidate)) continue;
-    const parsed = instructionsFrom(candidate);
+  const containers = candidates.filter(isRec);
+  for (const candidate of containers) {
+    const parsed = instructionsFrom(candidate, containers);
     if (parsed) return parsed;
   }
   return null;
@@ -901,7 +924,8 @@ export function parseBookingResponse(body: unknown): ParsedBooking | null {
   // priceHold contributes no đồng total; later sources still count.
   const sourceAmount = (key: string): number =>
     sources.reduce(
-      (acc, s) => acc || (declaredCurrencyIsVnd(s) ? amount(s[key]) : 0),
+      (acc, s) => acc ||
+        (currencyTainted(s, sources) ? 0 : amount(s[key])),
       0);
   const fareTotal =
     sourceAmount("paymentAmount") ||
@@ -911,6 +935,10 @@ export function parseBookingResponse(body: unknown): ParsedBooking | null {
     // đồng; a USD total falls through to the pax sum / priceHold
     // instead of inventing an 80đ fare (per-passenger pricingInfo
     // already had this guard).
+    // QA #313 note: pricingInfo carries its OWN currency field
+    // (spec §3.3); absent = VND. An ancestor/record currency
+    // beside paymentAmount does not taint it — slice 9d56cbd
+    // pins the VND pricingInfo total winning over a USD 80.
     pricingRecs.reduce(
       (acc, s) => acc || (recCurrencyIsVnd(s)
         ? pricingTotal(s) : 0), 0) ||

@@ -1542,6 +1542,50 @@ describe("AirdataDevBookProvider (#162)", () => {
     }
   });
 
+  it("ancestor-wrapper currency taints nested QR/amounts (QA #313)", () => {
+    // currency:"USD" on the wrapper, QR + paymentAmount on a
+    // nested record with no currency of its own: still not đồng.
+    const qr = {
+      qrCodeUrl: "https://example.invalid/qr.png", paymentAmount: 80,
+    };
+    expect(parsePaymentInstructions({ currency: "USD", booking: qr }))
+      .toBeNull();
+    expect(parsePaymentInstructions(
+      { data: { currency: "USD", booking: qr } })).toBeNull();
+    expect(parsePaymentInstructions(
+      { currency: "USD", bookings: [qr] })).toBeNull();
+    expect(parseBookingResponse({
+      bookingCode: "DRAFT-TEST1", currency: "USD",
+      booking: { paymentAmount: 80, qrCodeUrl: qr.qrCodeUrl },
+    })?.fareTotalVnd).toBeNull();
+    expect(parseBookingResponse({
+      bookingCode: "DRAFT-TEST1", currency: "USD",
+      booking: { paymentAmount: 80, qrCodeUrl: qr.qrCodeUrl },
+    })?.paymentInstructions).toBeNull();
+    // pricingInfo carries its own currency field (absent = VND),
+    // so its total still counts under a USD payment wrapper —
+    // the semantics slice 9d56cbd pinned.
+    expect(parseBookingResponse({
+      bookingCode: "DRAFT-TEST1", currency: "USD",
+      booking: { pricingInfo: { total: 1940362 } },
+    })?.fareTotalVnd).toBe(1940362);
+    // A peer/sibling USD declaration does not taint an independent
+    // VND source, and a VND wrapper blocks nothing.
+    expect(parseBookingResponse({
+      bookingCode: "DRAFT-TEST1",
+      bookings: [{ currency: "USD", paymentAmount: 80 }],
+      paymentAmount: 1940362,
+    })?.fareTotalVnd).toBe(1940362);
+    expect(parsePaymentInstructions({
+      currency: "VND",
+      booking: { ...qr, paymentAmount: 1940362 },
+    })?.paymentAmountVnd).toBe(1940362);
+    expect(parseBookingResponse({
+      bookingCode: "DRAFT-TEST1", currency: "VND",
+      booking: { paymentAmount: 1940362 },
+    })?.fareTotalVnd).toBe(1940362);
+  });
+
   it("thousands-grouped string amounts parse as VND, not decimals (#171)", () => {
     // Number("1.940.362") is 1.94: a 2đ fare total / QR amount.
     for (const paymentAmount of ["1.940.362", "1,940,362", "1 940 362"]) {
