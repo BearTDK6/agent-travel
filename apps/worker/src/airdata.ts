@@ -341,8 +341,10 @@ export function parsePaymentInstructions(
   if (!isRec(body)) return null;
   const data = isRec(body.data) ? body.data : null;
   const candidates: unknown[] = [
-    body, body.order, body.booking,
-    data, data?.order, data?.booking,
+    body, body.order, body.booking, bookingsRec(body),
+    bookingsRec(body.order),
+    data, data?.order, data?.booking, bookingsRec(data),
+    bookingsRec(data?.order),
   ];
   for (const candidate of candidates) {
     if (!isRec(candidate)) continue;
@@ -359,19 +361,54 @@ function parseOrderPaymentStatus(body: unknown): string {
   if (!isRec(body)) return "";
   const data = isRec(body.data) ? body.data : null;
   const candidates: unknown[] = [
-    body, body.order, body.booking,
-    data, data?.order, data?.booking,
+    body, body.order, body.booking, bookingsRec(body),
+    bookingsRec(body.order),
+    data, data?.order, data?.booking, bookingsRec(data),
+    bookingsRec(data?.order),
   ];
   for (const candidate of candidates) {
     if (!isRec(candidate)) continue;
     const status = firstNonBlank(candidate.paymentStatus);
     if (status) return status;
   }
+  // #171: no declared paymentStatus anywhere, but a bookings[0]
+  // (or wrapper) isPaidFull:true is the same paid evidence as in
+  // parseBookingResponse — returning "" handed back a scannable
+  // QR for an already-paid order. Only a definite true counts;
+  // a false/garbage invents nothing.
+  for (const candidate of candidates) {
+    if (!isRec(candidate)) continue;
+    if (boolOrUndefined(candidate.isPaidFull) === true) return "DONE";
+  }
   return "";
 }
 
 function firstRec(...values: unknown[]): Rec {
   for (const v of values) if (isRec(v)) return v;
+  return {};
+}
+
+/** #171: first contentful record in a `bookings[]` array, or
+ *  undefined. The spec's Order object carries `bookings[]`
+ *  (docs/airdata-adapter.md §3) and the book response IS that
+ *  Order, but the parse only read data/booking/order/root
+ *  wrappers: a bookingCode/PNR/bookingStatus/isPaidFull sitting
+ *  only in bookings[0] was dropped — book went UNKNOWN (never
+ *  re-sent, support-only) despite a visible QR, or the paid/held
+ *  evidence vanished and a second QR payment was invited. A
+ *  contentless entry (null/{}) is no data and must not block a
+ *  later entry or the root/body fallback. */
+function bookingsRec(v: unknown): Rec | undefined {
+  if (!isRec(v) || !Array.isArray(v.bookings)) return undefined;
+  return v.bookings.find(
+    (b): b is Rec => isRec(b) && Object.keys(b).length > 0);
+}
+
+/** First record with actual content; an empty wrapper is no data. */
+function firstContentRec(...values: unknown[]): Rec {
+  for (const v of values) {
+    if (isRec(v) && Object.keys(v).length > 0) return v;
+  }
   return {};
 }
 
@@ -464,9 +501,19 @@ export function parseBookingResponse(body: unknown): ParsedBooking | null {
   // inconclusive, losing the QR the instructions had found. `order`
   // is a wrapper peer of `booking`; body stays the last fallback.
   const root = firstRec(body.data, body.booking, body.order, body);
-  const booking = firstRec(root.booking, root.order, root);
+  const dataRec = isRec(body.data) ? body.data : undefined;
+  // #171: bookings[0] is a booking candidate peer of the singular
+  // `booking` wrapper (Order.bookings[] in the spec); the Order
+  // record itself stays a fallback for its paymentStatus/QR-side
+  // fields when the booking record is bookings[0].
+  const orderRec = firstRec(root.order, body.order, dataRec?.order, root);
+  const booking = firstContentRec(
+    root.booking, bookingsRec(root), bookingsRec(root.order),
+    bookingsRec(body), bookingsRec(body.order), bookingsRec(dataRec),
+    bookingsRec(dataRec?.order), root.order, root, body);
   const bookingCode = firstCode(
-    128, booking.bookingCode, root.bookingCode, body.bookingCode);
+    128, booking.bookingCode, root.bookingCode, orderRec.bookingCode,
+    body.bookingCode);
   if (!bookingCode) return null;
   // #171 QA #280/#281: a whitespace-only PNR candidate is no PNR —
   // trim every candidate from BOTH booking and root and fall through
@@ -488,6 +535,8 @@ export function parseBookingResponse(body: unknown): ParsedBooking | null {
     ...supplierPnrs(booking.supplierPNRs),
     root.pnr, root.recordLocatorBookingCode,
     ...supplierPnrs(root.supplierPNRs),
+    orderRec.pnr, orderRec.recordLocatorBookingCode,
+    ...supplierPnrs(orderRec.supplierPNRs),
     body.pnr, body.recordLocatorBookingCode,
     ...supplierPnrs(body.supplierPNRs),
   ];
@@ -503,7 +552,7 @@ export function parseBookingResponse(body: unknown): ParsedBooking | null {
   // a real calendar date (checked in UTC, independent of any offset
   // suffix) before the candidate counts.
   let holdUntil: string | null = null;
-  for (const raw of [booking.timeHold, root.timeHold, body.timeHold]) {
+  for (const raw of [booking.timeHold, root.timeHold, orderRec.timeHold, body.timeHold]) {
     const candidate = str(raw).trim();
     const datePart = /^(\d{4})-(\d{2})-(\d{2})/.exec(candidate);
     if (!datePart) continue;
@@ -531,15 +580,17 @@ export function parseBookingResponse(body: unknown): ParsedBooking | null {
   // itinerary fields sitting at body level behind a data/booking
   // wrapper were dropped, losing price-mismatch and schedule-change
   // detection after payment.
+  const orderPricing = isRec(orderRec.pricingInfo) ? orderRec.pricingInfo : {};
   const fareTotal =
     amount(booking.paymentAmount) || amount(root.paymentAmount) ||
-    amount(body.paymentAmount) ||
+    amount(orderRec.paymentAmount) || amount(body.paymentAmount) ||
     amount(booking.totalAmountToBePaid) || amount(root.totalAmountToBePaid) ||
+    amount(orderRec.totalAmountToBePaid) ||
     amount(body.totalAmountToBePaid) ||
     amount(bookingPricing.total) || amount(rootPricing.total) ||
-    amount(bodyPricing.total) ||
+    amount(orderPricing.total) || amount(bodyPricing.total) ||
     amount(booking.priceHold) || amount(root.priceHold) ||
-    amount(body.priceHold) || 0;
+    amount(orderRec.priceHold) || amount(body.priceHold) || 0;
   // #171: a non-empty but contentless array is still no data —
   // paxLists [null] counted as one passenger and hid the real root
   // list, itineraries [{segments: []}] yielded no flight numbers
@@ -548,13 +599,13 @@ export function parseBookingResponse(body: unknown): ParsedBooking | null {
   // passengers; take flight numbers from the first source that
   // actually yields some.
   let passengerCount: number | null = null;
-  for (const raw of [booking.paxLists, root.paxLists, body.paxLists]) {
+  for (const raw of [booking.paxLists, root.paxLists, orderRec.paxLists, body.paxLists]) {
     if (!Array.isArray(raw)) continue;
     const count = raw.filter(isRec).length;
     if (count) { passengerCount = count; break; }
   }
   let flightNumbers: string[] = [];
-  for (const raw of [booking.itineraries, root.itineraries, body.itineraries]) {
+  for (const raw of [booking.itineraries, root.itineraries, orderRec.itineraries, body.itineraries]) {
     if (!Array.isArray(raw)) continue;
     const found: string[] = [];
     for (const it of raw.filter(isRec)) {
@@ -582,7 +633,7 @@ export function parseBookingResponse(body: unknown): ParsedBooking | null {
   // string counts only as plain digits, canonicalized without
   // leading zeros; signed/decimal/exponent forms are no id.
   let orderId: string | null = null;
-  for (const raw of [booking.orderId, root.orderId, body.orderId]) {
+  for (const raw of [booking.orderId, root.orderId, orderRec.orderId, body.orderId]) {
     if (typeof raw === "number") {
       orderId = Number.isSafeInteger(raw) && raw > 0 ? String(raw) : null;
     } else {
@@ -608,10 +659,12 @@ export function parseBookingResponse(body: unknown): ParsedBooking | null {
     status: firstNonBlank(
       booking.status, booking.bookingStatus, booking.statusCode,
       root.status, root.bookingStatus, root.statusCode,
+      orderRec.status, orderRec.bookingStatus, orderRec.statusCode,
       body.status, body.bookingStatus, body.statusCode),
     paymentStatus: (() => {
       const declared = firstNonBlank(
-        booking.paymentStatus, root.paymentStatus, body.paymentStatus);
+        booking.paymentStatus, root.paymentStatus,
+        orderRec.paymentStatus, body.paymentStatus);
       if (declared) return declared;
       // #171: paymentStatus is an Order field; a booking retrieve
       // carries BookingInfo.isPaidFull instead (spec §3.3), which
@@ -623,7 +676,7 @@ export function parseBookingResponse(body: unknown): ParsedBooking | null {
       // CANCELED/PENDING_PAYMENT is never overwritten and a false
       // (possibly partial) invents nothing.
       for (const raw of [booking.isPaidFull, root.isPaidFull,
-        body.isPaidFull]) {
+        orderRec.isPaidFull, body.isPaidFull]) {
         const paidFull = boolOrUndefined(raw);
         if (paidFull !== undefined) return paidFull ? "DONE" : "";
       }

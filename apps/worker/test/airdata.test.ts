@@ -671,6 +671,87 @@ describe("AirdataDevBookProvider (#162)", () => {
     });
   });
 
+  it("Order bookings[] never hides bookingCode/PNR/paid evidence (#171)", async () => {
+    // Book response IS the Airdata Order: QR/paymentStatus at the
+    // root, the booking itself only inside bookings[] (spec §3).
+    const orderBook = parseBookingResponse({
+      ...QR_ORDER_RESPONSE, bookingCode: undefined,
+      bookings: [{ bookingCode: "DRAFT-TEST1", bookingStatus: "DRAFT" }],
+    });
+    expect(orderBook?.bookingCode).toBe("DRAFT-TEST1");
+    expect(orderBook?.status).toBe("DRAFT");
+    expect(orderBook?.paymentStatus).toBe("PENDING_PAYMENT");
+    expect(orderBook?.paymentInstructions).toEqual(QR_INSTRUCTIONS);
+    // Contentless entries are no data; PNR/timeHold/isPaidFull in
+    // the first real entry are the held/paid evidence.
+    const held = parseBookingResponse({
+      paymentStatus: "PENDING_PAYMENT",
+      bookings: [null, {}, {
+        bookingCode: "DRAFT-TEST1", pnr: "ABC123",
+        timeHold: "2026-12-22T10:00:00.000Z", isPaidFull: true,
+      }],
+    });
+    expect(held?.pnr).toBe("ABC123");
+    expect(held?.holdUntil).toBe("2026-12-22T10:00:00.000Z");
+    // A declared Order paymentStatus still wins over isPaidFull.
+    expect(held?.paymentStatus).toBe("PENDING_PAYMENT");
+    expect(parseBookingResponse({
+      bookings: [{ bookingCode: "DRAFT-TEST1", isPaidFull: true }],
+    })?.paymentStatus).toBe("DONE");
+    // Nested data.order: Order DONE stays visible behind bookings[0].
+    expect(parseBookingResponse({
+      data: { order: {
+        paymentStatus: "DONE",
+        bookings: [{ bookingCode: "DRAFT-TEST1" }],
+      } },
+    })?.paymentStatus).toBe("DONE");
+    // Placeholder/contentless bookings never hide the root fallback.
+    expect(parseBookingResponse({
+      bookingCode: "DRAFT-TEST1", bookings: [{}],
+    })?.bookingCode).toBe("DRAFT-TEST1");
+    expect(parseBookingResponse({
+      bookingCode: "DRAFT-TEST1", bookings: [{ bookingCode: "N/A" }],
+    })?.bookingCode).toBe("DRAFT-TEST1");
+    expect(parseBookingResponse({ bookings: [null, {}] })).toBeNull();
+
+    // Retrieve Order lookup: paid/cancelled evidence only inside
+    // bookings[0] must still stop the QR invite.
+    const retrieveWith = async (order: unknown) => {
+      const provider = new AirdataDevBookProvider(CONFIG,
+        (async (url: string) => ({
+          ok: true, status: 200,
+          json: async () => (url.includes("/order/")
+            ? order : { ...DRAFT_RESPONSE, orderId: 424242 }),
+        })) as unknown as typeof fetch);
+      return provider.retrieve("DRAFT-TEST1", {
+        orderTotalVnd: INPUT.orderTotalVnd,
+        serviceFeeVnd: INPUT.serviceFeeVnd,
+      });
+    };
+    expect(await retrieveWith({
+      ...QR_ORDER_RESPONSE, paymentStatus: undefined,
+      bookings: [{ bookingCode: "DRAFT-TEST1", isPaidFull: true }],
+    })).toMatchObject({
+      found: true, kind: "awaiting-payment", paymentStatus: "DONE",
+      paymentInstructions: null,
+    });
+    expect(await retrieveWith({
+      ...QR_ORDER_RESPONSE, paymentStatus: undefined,
+      bookings: [{ bookingCode: "DRAFT-TEST1", paymentStatus: "CANCELED" }],
+    })).toMatchObject({
+      found: true, kind: "rejected", paymentStatus: "CANCELED",
+      paymentInstructions: null, reason: "AIRDATA_BOOKING_CANCELLED",
+    });
+    // A false isPaidFull in bookings[0] invents nothing: QR stays.
+    expect(await retrieveWith({
+      ...QR_ORDER_RESPONSE, paymentStatus: undefined,
+      bookings: [{ bookingCode: "DRAFT-TEST1", isPaidFull: false }],
+    })).toMatchObject({
+      found: true, kind: "awaiting-payment",
+      paymentInstructions: QR_INSTRUCTIONS,
+    });
+  });
+
   it("parseBookingResponse tolerates nested booking shape", () => {
     const parsed = parseBookingResponse({ booking: DRAFT_RESPONSE });
     expect(parsed?.bookingCode).toBe("DRAFT-TEST1");
