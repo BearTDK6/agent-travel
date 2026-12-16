@@ -584,12 +584,20 @@ function confirmationSummary(
   } else if (ticketingStatus === "processing" || ticketingStatus === "unknown") {
     stage = "ticketing";
   } else if (payment?.status === "PAID" ||
-      // #171: Airdata QR — provider took the money and gave a PNR
-      // (HELD) with no gateway transaction of ours. Recorded
-      // provider paymentStatus is the fact; never read as unpaid.
-      providerPaid(o)) {
+      // #171 QA #318: Airdata QR — recorded provider paymentStatus
+      // is the fact, never read as unpaid. While the order is still
+      // AWAITING_PAYMENT / HELD (PNR or not) that is payment
+      // received awaiting hold/ticketing confirmation, with no
+      // gateway transaction of ours.
+      (providerPaymentRecorded(o) &&
+        (o.status === "AWAITING_PAYMENT" || o.status === "HELD"))) {
     stage = "payment-received";
-  } else if (payment?.status === "LATE_PAID") {
+  } else if (payment?.status === "LATE_PAID" ||
+      // #171 QA #318: recorded provider payment on any other
+      // non-ticketed status (UNKNOWN/EXPIRED/REJECTED/…) is money
+      // support must reconcile before ticketing or a manual agency
+      // refund — never "awaiting-payment" / "chưa ghi nhận".
+      providerPaymentRecorded(o)) {
     stage = "late-payment-support";
   } else {
     stage = "awaiting-payment";

@@ -227,6 +227,23 @@ describe("OTA-059 confirmation summary (#60)", () => {
     expect(view.nextStep).toContain("không thanh toán lại");
     expect(view.nextStep).not.toContain("chưa thu tiền");
     expectNoLeaks(view.confirmation);
+    // QA #318: recorded provider payment without a confirmed hold
+    // must not fall back to awaiting-payment ("chưa ghi nhận").
+    qr.record.pnr = null;
+    expect((await qr.getOrder()).confirmation.stage)
+      .toBe("payment-received");
+    qr.record.status = "AWAITING_PAYMENT";
+    const awaiting = await qr.getOrder();
+    expect(awaiting.confirmation.stage).toBe("payment-received");
+    expect(awaiting.nextStep).toContain("KHÔNG thanh toán lại");
+    for (const status of ["UNKNOWN", "EXPIRED"] as const) {
+      qr.record.status = status;
+      const view2 = await qr.getOrder();
+      expect(view2.confirmation.stage, status)
+        .toBe("late-payment-support");
+      expect(view2.nextStep, status).toContain("KHÔNG thanh toán lại");
+      expectNoLeaks(view2.confirmation);
+    }
   });
 
   it("ticketing in progress (UNKNOWN) is not ticketed, no documents", async () => {
