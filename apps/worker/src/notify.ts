@@ -523,11 +523,12 @@ export function renderNotification(
   switch (kind) {
     case "ORDER_HELD":
       // #399: queued before a recorded refund — never urge payment
-      // for a hold whose money is already being refunded.
+      // for a hold whose money is already being refunded. #457:
+      // the opening names the recorded refund too (mirrors #455).
       return {
         subject: refundSubject ?? `[${brand.brandName}] Đã giữ chỗ đơn ${payload.maskedOrderCode}`,
         body: refundLine ? [
-          `Đơn ${payload.maskedOrderCode}${route}${depart} không còn cần thanh toán để giữ chỗ.`,
+          `Đơn ${payload.maskedOrderCode}${route}${depart} không còn cần thanh toán để giữ chỗ, và đơn đã có khoản hoàn được ghi nhận.`,
           refundLine,
           ...(refundHoldWarning ? [refundHoldWarning] : []),
           ...(manualLine ? [manualLine] : []),
@@ -551,7 +552,7 @@ export function renderNotification(
       if (refundLine) return {
         subject: refundSubject as string,
         body: [
-          `Đơn ${payload.maskedOrderCode}${route}${depart} không còn chờ thanh toán QR.`,
+          `Đơn ${payload.maskedOrderCode}${route}${depart} không còn chờ thanh toán QR, và đơn đã có khoản hoàn được ghi nhận.`,
           refundLine,
           // #447: a QR order paid then refunded may already carry
           // an airline booking code — warn not to fly on it, same
@@ -623,7 +624,7 @@ export function renderNotification(
       return {
         subject: refundSubject ?? `[${brand.brandName}] Sắp hết hạn giữ chỗ đơn ${payload.maskedOrderCode}`,
         body: refundLine ? [
-          `Đơn ${payload.maskedOrderCode}${route}${depart} không cần thanh toán để giữ chỗ nữa.`,
+          `Đơn ${payload.maskedOrderCode}${route}${depart} không cần thanh toán để giữ chỗ nữa, và đơn đã có khoản hoàn được ghi nhận.`,
           refundLine,
           // #407: the reminded order does hold a seat/code — a
           // recorded refund must warn not to fly on it, same as
