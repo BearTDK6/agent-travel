@@ -647,7 +647,11 @@ export function renderNotification(
       return {
         subject: refundSubject ?? `[${brand.brandName}] Chưa giữ được chỗ đơn ${payload.maskedOrderCode}`,
         body: [
-          `Rất tiếc, hãng chưa giữ được chỗ cho đơn ${payload.maskedOrderCode}${route}${depart}.`,
+          // #455: with a recorded refund the opening must name it
+          // up front, not only in the refund line below (#449).
+          refundLine
+            ? `Rất tiếc, hãng chưa giữ được chỗ cho đơn ${payload.maskedOrderCode}${route}${depart}, và đơn đã có khoản hoàn được ghi nhận.`
+            : `Rất tiếc, hãng chưa giữ được chỗ cho đơn ${payload.maskedOrderCode}${route}${depart}.`,
           anyPaid
             ? receiptLine
             : "Bạn chưa bị thu tiền cho đơn này. Vui lòng chọn chuyến khác.",
@@ -745,7 +749,11 @@ export function renderNotification(
       return {
         subject: refundSubject ?? `[${brand.brandName}] Đơn ${payload.maskedOrderCode} đã hết hạn giữ chỗ`,
         body: [
-          `Đơn ${payload.maskedOrderCode}${route}${depart} đã hết hạn giữ chỗ và chỗ đã được nhả.`,
+          // #455: an expired hold is not a sum to settle once a
+          // refund is recorded — name it in the opening.
+          refundLine
+            ? `Đơn ${payload.maskedOrderCode}${route}${depart} đã hết hạn giữ chỗ và chỗ đã được nhả, và đơn đã có khoản hoàn được ghi nhận.`
+            : `Đơn ${payload.maskedOrderCode}${route}${depart} đã hết hạn giữ chỗ và chỗ đã được nhả.`,
           anyPaid
             ? receiptLine
             : "Nếu vẫn cần đi, vui lòng đặt lại chuyến mới.",
