@@ -393,6 +393,15 @@ describe("OTA-057 itinerary delivery (#58, TC-38)", () => {
       .toContain(partialVnd.toLocaleString("vi-VN"));
     expect(partialGot.body.agencyRefundNotice)
       .toContain("phần còn lại");
+    // #411: partial recorded refund must warn not to rely on this
+    // itinerary for travel until support confirms (mirrors #405/
+    // #409), and must not invite booking a new trip yet.
+    expect(partialGot.body.agencyRefundNotice)
+      .toContain("chưa dựa vào hành trình này để làm thủ tục bay");
+    expect(partialGot.body.agencyRefundNotice)
+      .toContain("tới khi bộ phận hỗ trợ xác nhận");
+    expect(partialGot.body.agencyRefundNotice)
+      .not.toContain("đặt chuyến mới");
     expect(JSON.stringify(partialGot.body)).not.toContain("AG-351");
     await store.supportAddNote(
       qr.order.orderId, "agent1", "support",
@@ -411,6 +420,12 @@ describe("OTA-057 itinerary delivery (#58, TC-38)", () => {
       .toContain(heldVnd.toLocaleString("vi-VN"));
     expect(refundedGot.body.agencyRefundNotice)
       .toContain("không dựa vào hành trình này để làm thủ tục bay");
+    // #411: full recorded refund says a new trip may be booked
+    // (mirrors #395/#397), without inviting cancel/refund again.
+    expect(refundedGot.body.agencyRefundNotice)
+      .toContain("đặt chuyến mới");
+    expect(refundedGot.body.agencyRefundNotice)
+      .not.toContain("hủy/hoàn");
     expect(JSON.stringify(refundedGot.body)).not.toContain("AG-351");
     // Gateway-recorded money alone: never claim the agency holds it.
     const gw = await paidOrder(store, ctx);

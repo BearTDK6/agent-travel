@@ -779,19 +779,27 @@ function itineraryView(
     // fact at all. Partial keeps the remainder manual; full warns
     // not to rely on this itinerary for travel. evidenceRef (staff
     // evidence) never enters this payload.
+    // #411: partial must also warn not to rely on this itinerary
+    // for travel until support confirms (mirrors the TICKET_ISSUED
+    // email #405 and API nextStep #409), and full says a new trip
+    // may be booked (mirrors #395/#397) instead of leaving the old
+    // link reading as a dead end.
     agencyRefundedTotalVnd,
     agencyRefundNotice: agencyRefundedTotalVnd > 0
       ? agencyRefundFullyRecorded
         ? "Agency đã ghi nhận hoàn thủ công đủ " +
           `${agencyRefundedTotalVnd.toLocaleString("vi-VN")} VND ` +
           "cho đơn này. Vui lòng không dựa vào hành trình này để " +
-          "làm thủ tục bay; nếu cần hỗ trợ thêm, liên hệ " +
+          "làm thủ tục bay; nếu vẫn cần đi, bạn có thể đặt chuyến " +
+          "mới. Nếu cần hỗ trợ thêm, liên hệ " +
           `${brand.supportChannelLabel} kèm mã đơn.`
         : "Agency đã ghi nhận hoàn thủ công " +
           `${agencyRefundedTotalVnd.toLocaleString("vi-VN")} VND ` +
           "cho đơn này; phần còn lại (nếu có) vẫn xử lý thủ công " +
           "qua agency theo điều kiện gói cước, không cam kết trước " +
-          "số tiền/thời gian hoàn. Vui lòng liên hệ " +
+          "số tiền/thời gian hoàn. Vui lòng chưa dựa vào hành trình " +
+          "này để làm thủ tục bay tới khi bộ phận hỗ trợ xác nhận; " +
+          "liên hệ " +
           `${brand.supportChannelLabel} kèm mã đơn.`
       : null,
     passengers: o.passengers.map((p) => ({
