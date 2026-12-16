@@ -37,7 +37,10 @@ describe("#329 recorded payment guidance", () => {
       const g = orderStatusGuidance({
         ...held, confirmation: { stage },
       });
-      expect(g.label, stage).toContain("chờ hỗ trợ đối soát");
+      // #437: gateway partial refund names the partial refund;
+      // late-payment-support keeps the reconciliation label.
+      expect(g.label, stage).toContain(
+        stage === "refund-processing" ? "hoàn một phần" : "chờ hỗ trợ đối soát");
       expect(g.nextStep, stage).toContain("KHÔNG thanh toán lại");
       expect(g.mayPay, stage).toBe(false);
     }

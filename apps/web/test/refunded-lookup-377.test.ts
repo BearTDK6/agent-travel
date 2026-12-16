@@ -39,7 +39,7 @@ describe("#377 lookup payment wording follows recorded refund", () => {
     const partial = lookupPaymentWording({
       confirmation: { stage: "refund-processing" },
     });
-    expect(partial).toContain("chờ hỗ trợ đối soát");
+    expect(partial).toContain("hoàn một phần");
     expect(partial).not.toContain("Agency");
   });
 

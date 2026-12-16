@@ -820,18 +820,30 @@ export function recordedRefundBanner(order: {
     ? " Vé đã xuất cho đơn này — vui lòng chưa dựa vào vé/đơn này " +
       "để làm thủ tục bay cho tới khi bộ phận hỗ trợ xác nhận."
     : null;
+  // #437: unticketed partial — the banner prints the hold/PNR
+  // codes right above this notice, so both rails must warn not
+  // to fly on them yet (mirrors #413/#415/#417/#435), and the
+  // gateway branch must say a partial refund was recorded
+  // instead of reading as plain payment reconciliation.
+  const unticketedTail =
+    " Vui lòng chưa dựa vào mã/đơn này để làm thủ tục bay cho " +
+    "tới khi bộ phận hỗ trợ xác nhận.";
   return {
     label: agency
       ? "Agency đã ghi nhận hoàn thủ công một phần"
-      : "Đã ghi nhận thanh toán — đang chờ hỗ trợ đối soát",
+      : "Đã ghi nhận hoàn một phần — đang chờ hỗ trợ xử lý phần còn lại",
     notice: agency
-      ? AGENCY_REFUND_PROCESSING_NOTICE + (ticketedTail ?? "")
+      ? AGENCY_REFUND_PROCESSING_NOTICE + (ticketedTail ?? unticketedTail)
       : ticketedTail
         ? "Khoản thanh toán của đơn này đã được ghi nhận và đang chờ " +
           "bộ phận hỗ trợ đối soát/xử lý hoàn. Vui lòng KHÔNG thanh " +
           "toán lại và không đặt lại — bộ phận hỗ trợ sẽ liên hệ với " +
           "bạn." + ticketedTail
-        : RECORDED_PAYMENT_SUPPORT_NOTICE,
+        : "Một phần tiền của đơn này đã được ghi nhận hoàn; phần " +
+          "còn lại bộ phận hỗ trợ đang xử lý, không cam kết trước " +
+          "số tiền/thời gian hoàn. Vui lòng KHÔNG thanh toán lại " +
+          "và không đặt lại — bộ phận hỗ trợ sẽ liên hệ với bạn. " +
+          "Đơn này chưa có vé." + unticketedTail,
   };
 }
 /** #377: lookup (OTP) payment wording — the facts row and the

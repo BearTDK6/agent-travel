@@ -37,7 +37,8 @@ describe("#363 recorded refund banner", () => {
     const partial = recordedRefundBanner({
       confirmation: { stage: "refund-processing" },
     });
-    expect(partial?.label).toContain("chờ hỗ trợ đối soát");
+    // #437: gateway partial label now names the partial refund.
+    expect(partial?.label).toContain("hoàn một phần");
     expect(partial?.notice).not.toContain("Agency");
   });
 

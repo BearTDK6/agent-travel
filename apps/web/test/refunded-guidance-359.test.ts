@@ -57,7 +57,7 @@ describe("#359 refunded guidance", () => {
       ...heldPaid, providerPaymentStatus: null,
       confirmation: { stage: "refund-processing", agencyRefundedTotalVnd: 0 },
     });
-    expect(g.label).toContain("chờ hỗ trợ đối soát");
+    expect(g.label).toContain("hoàn một phần");
     expect(g.nextStep).not.toContain("Agency");
   });
 
