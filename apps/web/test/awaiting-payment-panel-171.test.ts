@@ -395,6 +395,51 @@ describe("awaitingPaymentPanelView (#171)", () => {
     expect(at("2026-12-16T00:12:00+07:00", draft)).toBeNull();
   });
 
+  it("#335: gateway-recorded money suppresses QR/bank like provider-paid", () => {
+    for (const stage of [
+      "payment-received", "ticketing", "refund-processing",
+      "refunded", "late-payment-support",
+    ]) {
+      const v = awaitingPaymentPanelView({
+        ...draft, providerPaymentInstructions: instructions,
+        providerPaymentStatus: "PENDING_PAYMENT",
+        confirmation: { stage },
+      }, now);
+      expect(v.providerPaid, stage).toBe(false);
+      expect(v.recordedPayment, stage).toBe(true);
+      expect(v.qrCodeUrl, stage).toBeNull();
+      expect(v.bankAccountNo, stage).toBeNull();
+      expect(v.paymentCode, stage).toBeNull();
+      expect(v.qrAmountVnd, stage).toBeNull();
+      expect(awaitingPaymentQrCopyFields(v), stage).toEqual([]);
+    }
+    // Unpaid / ticketed stages keep the ordinary panel behaviour.
+    for (const stage of ["awaiting-payment", "ticketed"]) {
+      const v = awaitingPaymentPanelView({
+        ...draft, providerPaymentInstructions: instructions,
+        confirmation: { stage },
+      }, now);
+      expect(v.recordedPayment, stage).toBe(false);
+      expect(v.qrCodeUrl, stage).toBe(instructions.qrCodeUrl);
+    }
+    // Provider-paid still records through its own channel flag.
+    const provider = awaitingPaymentPanelView({
+      ...draft, providerPaymentInstructions: instructions,
+      providerPaymentStatus: "PAID",
+    }, now);
+    expect(provider.providerPaid).toBe(true);
+    expect(provider.recordedPayment).toBe(true);
+    expect(provider.qrCodeUrl).toBeNull();
+  });
+
+  it("#335: App panel gates on recordedPayment, notice by channel", () => {
+    const app = readFileSync(
+      new URL("../src/App.tsx", import.meta.url), "utf8");
+    expect(app).toContain("awaitingPanel.recordedPayment");
+    expect(app).not.toContain("!awaitingPanel.providerPaid");
+    expect(app).toContain("RECORDED_PAYMENT_NOT_TICKETED_NOTICE");
+  });
+
   it("App shows the urgent notice as an alert with support channel", () => {
     const app = readFileSync(
       new URL("../src/App.tsx", import.meta.url), "utf8");

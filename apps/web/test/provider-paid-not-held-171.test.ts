@@ -166,9 +166,9 @@ describe("App awaiting banner provider-paid (#171)", () => {
   it("renders paid heading/notice and hides deadline row when paid", () => {
     const app = readFileSync(
       new URL("../src/App.tsx", import.meta.url), "utf8");
-    expect(app).toContain("awaitingPanel.providerPaid");
+    expect(app).toContain("awaitingPanel.recordedPayment");
     expect(app).toContain("PROVIDER_PAID_NOT_HELD_NOTICE");
-    expect(app).toContain("!awaitingPanel.providerPaid && (");
+    expect(app).toContain("!awaitingPanel.recordedPayment && (");
   });
 
   it("never renders the raw API nextStep under the paid notice", () => {
@@ -178,7 +178,7 @@ describe("App awaiting banner provider-paid (#171)", () => {
     // payment" even when the provider recorded the money; the
     // awaiting banner must suppress it when providerPaid.
     expect(app).toContain(
-      "!awaitingPanel.providerPaid && order.nextStep");
+      "!awaitingPanel.recordedPayment && order.nextStep");
   });
 });
 
@@ -199,7 +199,7 @@ describe("App status banners provider-paid-not-held (#171)", () => {
     ];
     for (const [start, end] of blocks) {
       const block = app.slice(app.indexOf(start), app.indexOf(end));
-      expect(block, start).toContain("isProviderPaidNotHeld(order)");
+      expect(block, start).toContain("paidNotHeld");
       expect(block, start).toContain("không thanh toán lại");
     }
     // The unpaid claims survive only as the unpaid branch.
@@ -212,10 +212,9 @@ describe("App status banners provider-paid-not-held (#171)", () => {
       new URL("../src/App.tsx", import.meta.url), "utf8");
     const start = app.indexOf('tracking.category === "unknown"');
     const block = app.slice(start, app.indexOf("</div>", start));
-    expect(block).toContain("isProviderPaidNotHeld(order)");
+    expect(block).toContain("paidNotHeld");
     expect(block).toContain("không thanh toán lại");
-    expect(block).toContain(
-      "!isProviderPaidNotHeld(order) && order.nextStep");
+    expect(block).toContain("!paidNotHeld && order.nextStep");
   });
 });
 
@@ -234,7 +233,7 @@ describe("lookup view provider-paid (#171)", () => {
       new URL("../src/App.tsx", import.meta.url), "utf8");
     // Deadline row: paid branch first, so a paid HELD order with the
     // payBy masked by the API never reads "chưa thanh toán".
-    const rowStart = app.indexOf("lookupProviderPaid(order) ? (");
+    const rowStart = app.indexOf("lookupProviderPaid(order) || isRecordedPayment(order) ? (");
     expect(rowStart).toBeGreaterThan(-1);
     const row = app.slice(rowStart, app.indexOf("Liên hệ</dt>", rowStart));
     expect(row).toContain("không thanh toán lại");

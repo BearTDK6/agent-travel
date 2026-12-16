@@ -2748,11 +2748,15 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
         )}
         {tracking.category === "awaiting-payment" && (
           <div className="status-banner info">
-            <h2>{awaitingPanel.providerPaid
+            <h2>{awaitingPanel.recordedPayment
               ? "Đã ghi nhận thanh toán — đang chờ hãng xác nhận giữ chỗ"
               : "Đang chờ thanh toán — chưa có mã đặt chỗ"}</h2>
-            {awaitingPanel.providerPaid ? (
-              <p><strong>{PROVIDER_PAID_NOT_HELD_NOTICE}</strong>{" "}
+            {awaitingPanel.recordedPayment ? (
+              <p><strong>{awaitingPanel.providerPaid
+                ? PROVIDER_PAID_NOT_HELD_NOTICE
+                : recordedSupportOwned
+                  ? RECORDED_PAYMENT_SUPPORT_NOTICE
+                  : RECORDED_PAYMENT_NOT_TICKETED_NOTICE}</strong>{" "}
                 Cần hỗ trợ, liên hệ {p.config.supportChannelLabel}
                 {p.config.supportPhone ? ` · ${p.config.supportPhone}` : ""}
                 {p.config.supportEmail ? ` · ${p.config.supportEmail}` : ""}
@@ -2764,7 +2768,7 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
             )}
             <dl className="order-facts">
               {awaitingPanel.amountVnd !== null && (
-                <div><dt>{awaitingPanel.providerPaid || awaitingPanel.qrCodeUrl
+                <div><dt>{awaitingPanel.recordedPayment || awaitingPanel.qrCodeUrl
                   ? "Tổng tiền đơn hàng" : "Số tiền cần thanh toán"}</dt>
                   <dd>{formatVnd(awaitingPanel.amountVnd)}</dd></div>
               )}
@@ -2775,7 +2779,7 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
                 <div><dt>Mã đơn phía hãng</dt>
                   <dd className="hold-code">{awaitingPanel.providerBookingCode}</dd></div>
               )}
-              {!awaitingPanel.providerPaid && (
+              {!awaitingPanel.recordedPayment && (
               <div><dt>Hạn thanh toán</dt><dd>
                 {awaitingPanel.deadlineState === "none"
                   ? "Hãng chưa cấp hạn — trang không tự đặt hạn"
@@ -2877,7 +2881,7 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
                 )}
               </div>
             )}
-            {awaitingPanel.providerPaid ? null
+            {awaitingPanel.recordedPayment ? null
             : awaitingPanel.deadlineState === "passed" ? (
               <p role="alert"><strong>Hạn thanh toán đã qua — vui lòng không
                 thanh toán nữa.</strong> Liên hệ {p.config.supportChannelLabel}
@@ -2899,7 +2903,7 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
             {/* #171: when the provider already recorded the payment,
                 the raw API nextStep still says "awaiting payment" —
                 never render it under the paid notice. */}
-            {!awaitingPanel.providerPaid && order.nextStep &&
+            {!awaitingPanel.recordedPayment && order.nextStep &&
               <p>{order.nextStep}</p>}
             <p>
               <button type="button" className="btn primary" disabled={retrieveBusy}

@@ -280,6 +280,34 @@ describe("#171 provider payment instructions exposure", () => {
       .toEqual(INSTRUCTIONS);
   });
 
+  it("#335: gateway-recorded money hides QR + deadline while awaiting", async () => {
+    const { order, record, getOrder } = await awaitingOrder();
+    record.payBy = "2027-01-01T00:00:00.000Z";
+    record.legs[0].payBy = "2027-01-01T00:00:00.000Z";
+    const unpaid = await getOrder();
+    expect(unpaid.providerPaymentInstructions).toEqual(INSTRUCTIONS);
+    expect(unpaid.payBy).toBe("2027-01-01T00:00:00.000Z");
+
+    // Gateway PAID recorded while HELD, order later back to
+    // AWAITING_PAYMENT: the provider QR must not invite a second
+    // payment, and no customer deadline may print (order or leg).
+    (store as any).paymentTransactions.push({
+      paymentTransactionId: "paytx-fake-335", orderId: order.orderId,
+      amountVnd: 1_940_362, currency: "VND", status: "PAID",
+      gateway: "fake", redirectUrl: "https://example.invalid/pay",
+      expiresAt: "2027-01-01T00:00:00.000Z",
+      createdAt: "2026-12-16T00:00:00.000Z",
+      gatewayTransactionId: "fake-gw-335",
+      resultAt: "2026-12-16T00:01:00.000Z",
+    });
+    const paid = await getOrder();
+    expect(paid.confirmation.stage).toBe("payment-received");
+    expect(paid.providerPaymentInstructions).toBeNull();
+    expect(paid.payBy).toBeNull();
+    expect(paid.legs[0].payBy).toBeNull();
+    expect(paid.nextStep).toContain("không thanh toán lại");
+  });
+
   it("stored JSONB is re-validated on read; migration adds the column", () => {
     expect(parseProviderPaymentInstructions(INSTRUCTIONS)).toEqual(INSTRUCTIONS);
     for (const bad of [

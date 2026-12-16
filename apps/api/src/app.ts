@@ -354,19 +354,41 @@ function providerPaymentRecorded(o: OrderRecord): boolean {
  *  expire/reject paths leave stored pay_by behind) mask it, so
  *  neither the order nor a leg prints "hạn thanh toán" for an
  *  order that must not be paid (again). */
-function payByDeadlineVisible(o: OrderRecord, support = false): boolean {
+/** #335: money already recorded (gateway confirmation stage past
+ *  awaiting-payment, not ticketed) — paying again is never the
+ *  next step, whatever channel collected it. */
+function confirmationPaymentRecorded(
+  confirmation?: OrderConfirmationSummary,
+): boolean {
+  const stage = confirmation?.stage;
+  return Boolean(stage && stage !== "awaiting-payment" &&
+    stage !== "ticketed");
+}
+
+function payByDeadlineVisible(
+  o: OrderRecord, support = false,
+  confirmation?: OrderConfirmationSummary,
+): boolean {
   if (support) {
     return o.status === "AWAITING_PAYMENT" || !orderPaymentBlocked(o);
   }
   if (providerPaymentRecorded(o)) return false;
+  // #335: gateway-recorded money masks the deadline too — an
+  // AWAITING_PAYMENT order paid through our gateway must not keep
+  // printing "hạn thanh toán" (order or leg).
+  if (confirmationPaymentRecorded(confirmation)) return false;
   if (o.status === "AWAITING_PAYMENT") {
     return !(orderPriceMismatch(o) || orderScheduleChanged(o));
   }
   return o.status === "HELD" && !orderPaymentBlocked(o);
 }
 
-function payByView(o: OrderRecord, support = false): string | null {
-  return payByDeadlineVisible(o, support) ? (o.payBy ?? o.holdUntil) : null;
+function payByView(
+  o: OrderRecord, support = false,
+  confirmation?: OrderConfirmationSummary,
+): string | null {
+  return payByDeadlineVisible(o, support, confirmation)
+    ? (o.payBy ?? o.holdUntil) : null;
 }
 
 /** OTA-RT-01: legs with the RT fields guaranteed (legacy records
@@ -376,8 +398,10 @@ function payByView(o: OrderRecord, support = false): string | null {
  *  the order turns TICKETED / price-mismatch / PARTIAL (the worker
  *  only clears orders.pay_by), and showing "hạn thanh toán" per leg
  *  then invites paying an order that must not be paid again. */
-function orderLegsView(o: OrderRecord): OrderLeg[] {
-  const deadlineVisible = payByDeadlineVisible(o);
+function orderLegsView(
+  o: OrderRecord, confirmation?: OrderConfirmationSummary,
+): OrderLeg[] {
+  const deadlineVisible = payByDeadlineVisible(o, false, confirmation);
   return o.legs.map((l) => ({
     ...l,
     holdCode: l.holdCode ?? null,
@@ -393,9 +417,11 @@ function orderLegsView(o: OrderRecord): OrderLeg[] {
  * This is a product-side comparison snapshot, NOT a live provider
  * read — real round-trip Retrieve UAT stays open in #98.
  */
-function retrieveComparisonView(o: OrderRecord): RetrieveComparison | null {
+function retrieveComparisonView(
+  o: OrderRecord, confirmation?: OrderConfirmationSummary,
+): RetrieveComparison | null {
   if (!o.lastRetrievedAt) return null;
-  const legs = orderLegsView(o);
+  const legs = orderLegsView(o, confirmation);
   const offerLegs = offerLegsOf(o.offer);
   return {
     orderCode: o.orderCode,
@@ -446,10 +472,13 @@ function retrieveComparisonView(o: OrderRecord): RetrieveComparison | null {
  *  QR for a dead hold). Same gate for the owning-session view and
  *  the read-only lookup view; mirrors payByDeadlineVisible. */
 function providerPaymentInstructionsView(
-  o: OrderRecord,
+  o: OrderRecord, confirmation?: OrderConfirmationSummary,
 ): ProviderPaymentInstructions | null {
   if (o.status !== "AWAITING_PAYMENT") return null;
   if (providerPaymentRecorded(o)) return null;
+  // #335: gateway already recorded the money — handing out the
+  // provider QR/bank details would invite a second payment.
+  if (confirmationPaymentRecorded(confirmation)) return null;
   if (orderPriceMismatch(o) || orderScheduleChanged(o)) return null;
   const deadline = o.payBy ?? o.holdUntil;
   if (deadline) {
@@ -474,12 +503,12 @@ function orderView(o: OrderRecord, confirmation: OrderConfirmationSummary): Orde
     holdUntil: o.holdUntil,
     // OTA-043/#171: payByView owns the deadline rule (blocked =
     // null, except the provider QR deadline while awaiting).
-    payBy: payByView(o),
+    payBy: payByView(o, false, confirmation),
     // OTA-030: provider confirmation (null until the worker books).
     pnr: o.pnr,
     providerBookingCode: o.providerBookingCode ?? null,
     providerPaymentStatus: o.providerPaymentStatus ?? null,
-    providerPaymentInstructions: providerPaymentInstructionsView(o),
+    providerPaymentInstructions: providerPaymentInstructionsView(o, confirmation),
     bookedTotalPriceVnd: o.bookedTotalPriceVnd,
     priceDeltaVnd: o.priceDeltaVnd,
     // OTA-031: versioned sync state — 0 / null means never synced from
@@ -490,13 +519,13 @@ function orderView(o: OrderRecord, confirmation: OrderConfirmationSummary): Orde
     paymentLockExpiresAt: o.paymentLockExpiresAt,
     supportEscalatedAt: o.supportEscalatedAt,
     // OTA-043: per-direction state + payment block.
-    legs: orderLegsView(o),
+    legs: orderLegsView(o, confirmation),
     paymentBlocked,
     scheduleChanged,
     priceMismatch,
     confirmation,
     // OTA-RT-01: null until a retrieve has been applied.
-    retrieveComparison: retrieveComparisonView(o),
+    retrieveComparison: retrieveComparisonView(o, confirmation),
     passengers: o.passengers,
     contact: o.contact,
     offer: withOfferLegs(o.offer),
@@ -632,10 +661,10 @@ function lookupOrderView(
     serviceFeeVnd: o.serviceFeeVnd,
     bookedTotalPriceVnd: o.bookedTotalPriceVnd,
     holdUntil: o.holdUntil,
-    payBy: payByView(o),
+    payBy: payByView(o, false, confirmation),
     pnr: o.pnr,
     providerPaymentStatus: o.providerPaymentStatus ?? null,
-    providerPaymentInstructions: providerPaymentInstructionsView(o),
+    providerPaymentInstructions: providerPaymentInstructionsView(o, confirmation),
     passengers: o.passengers.map((p) => ({
       type: p.type, firstName: p.firstName, lastName: p.lastName,
     })),

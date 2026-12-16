@@ -784,6 +784,11 @@ export interface AwaitingPaymentPanelView {
    * the order is still AWAITING_PAYMENT — every QR/bank field above
    * is forced null so the page cannot invite a second payment. */
   providerPaid: boolean;
+  /** #335: money already recorded through ANY channel (provider QR
+   *  or our gateway confirmation stage) — same QR/bank suppression
+   *  and no "đang chờ thanh toán"/deadline wording. providerPaid
+   *  stays channel-specific for the agency-held-money notice. */
+  recordedPayment: boolean;
 }
 export function awaitingPaymentPanelView(order: {
   orderCode?: string | null; orderId?: string | null;
@@ -792,8 +797,10 @@ export function awaitingPaymentPanelView(order: {
   providerPaymentStatus?: string | null;
   bookedTotalPriceVnd?: number | null; totalPriceVnd?: number | null;
   payBy?: string | null; holdUntil?: string | null;
+  confirmation?: { stage?: string } | null;
 }, now: Date = new Date()): AwaitingPaymentPanelView {
   const providerPaid = isProviderPaidStatus(order.providerPaymentStatus);
+  const recordedPayment = providerPaid || isRecordedPayment(order);
   const amount = typeof order.bookedTotalPriceVnd === "number"
     ? order.bookedTotalPriceVnd
     : typeof order.totalPriceVnd === "number" ? order.totalPriceVnd : null;
@@ -810,7 +817,7 @@ export function awaitingPaymentPanelView(order: {
   // #171: a sub-đồng amount that rounds to 0 (0.4) is no amount —
   // never render a QR labelled 0đ; past MAX_SAFE_INTEGER the
   // figure cannot be matched exactly either.
-  if (!providerPaid && instructions && typeof instructions.qrCodeUrl === "string" &&
+  if (!recordedPayment && instructions && typeof instructions.qrCodeUrl === "string" &&
       typeof instructions.paymentAmountVnd === "number" &&
       Number.isFinite(instructions.paymentAmountVnd) &&
       Math.round(instructions.paymentAmountVnd) >= 1 &&
@@ -848,6 +855,7 @@ export function awaitingPaymentPanelView(order: {
       ? amount - qrAmountVnd
       : null,
     providerPaid,
+    recordedPayment,
   };
 }
 /** #171: label for the AWAITING_PAYMENT re-check (retrieve) button.
