@@ -320,6 +320,7 @@ class FakeDb implements Db {
           schedule_changed_at: order.schedule_changed_at,
           price_delta_vnd: order.price_delta_vnd,
           price_mismatch_at: order.price_mismatch_at,
+          provider_payment_status: order.provider_payment_status,
         }],
         rowCount: 1,
       };

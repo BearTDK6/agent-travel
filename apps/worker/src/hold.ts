@@ -1393,6 +1393,19 @@ async function applyAwaitingPayment(
     client, input.orderId, input.providerPaymentStatus);
   await recordProviderPaymentInstructions(
     client, input.orderId, input.providerPaymentInstructions);
+  // #171: read back the recorded paymentStatus — a stored PAID-like
+  // value survives a later unpaid response (recordProviderPaymentStatus
+  // guard), and the reconciliation note must never claim the draft is
+  // still waiting for payment once the provider took the QR money.
+  const { rows: paymentRows } = await client.query<{
+    provider_payment_status: string | null;
+  }>(
+    `SELECT provider_payment_status, pnr, price_mismatch_at,
+            schedule_changed_at FROM orders WHERE id = $1`,
+    [input.orderId],
+  );
+  const providerPaid = isProviderPaidStatus(
+    paymentRows[0]?.provider_payment_status ?? input.providerPaymentStatus);
   await client.query(
     "UPDATE hold_commands SET status = 'DONE', updated_at = $1::timestamptz WHERE id = $2",
     [input.now, input.commandId],
@@ -1409,7 +1422,9 @@ async function applyAwaitingPayment(
     "AWAITING_PAYMENT",
     referenceHash(input.providerBookingCode ?? input.commandId),
     input.priceDeltaVnd,
-    "Airdata dev đã tạo đơn nháp chờ thanh toán — chưa có PNR/hạn giữ chỗ.",
+    providerPaid
+      ? "Airdata dev đã ghi nhận thanh toán qua QR — chưa xác nhận giữ chỗ/PNR, không thu lại."
+      : "Airdata dev đã tạo đơn nháp chờ thanh toán — chưa có PNR/hạn giữ chỗ.",
   ]);
   if (isPriceMismatch(input.priceDeltaVnd)) {
     await applyPriceMismatch(client, {
@@ -1708,6 +1723,7 @@ const SELECT_RETRIEVE_ORDER_SQL = `
          o.offer->>'departureAt' AS departure_at,
          o.offer, o.hold_until, o.pay_by,
          o.provider_booking_code, o.provider_snapshot, o.contact,
+         o.provider_payment_status,
          h.id AS command_id, h.client_ref,
          h.status AS command_status, h.updated_at AS command_updated_at
   FROM orders o
@@ -1846,6 +1862,9 @@ interface RetrieveOrderRow {
   pay_by?: Date | string | null;
   provider_booking_code?: string | null;
   provider_snapshot?: unknown;
+  /** #171: stored provider paymentStatus — a PAID-like value survives
+   *  a later unpaid retrieve response, so notes must gate on it too. */
+  provider_payment_status?: string | null;
   contact?: { name: string; email: string; phone: string };
 }
 
@@ -2211,6 +2230,12 @@ async function processRetrieve(client: DbClient, now: Date, provider: HoldProvid
         status: "AWAITING_PAYMENT",
       }),
     ]);
+    // #171: the QR money may already be recorded (this response or
+    // an earlier sync whose PAID-like status the guard preserved) —
+    // the notes must not claim the draft still waits for payment.
+    const providerPaid = isProviderPaidStatus(
+      providerState.providerPaymentStatus) ||
+      isProviderPaidStatus(order.provider_payment_status);
     if (statusChanged) {
       await client.query(INSERT_RECONCILIATION_SQL, [
         order.id,
@@ -2218,7 +2243,9 @@ async function processRetrieve(client: DbClient, now: Date, provider: HoldProvid
         "AWAITING_PAYMENT",
         referenceHash(providerState.providerBookingCode ?? order.client_ref),
         providerState.priceDeltaVnd,
-        "Đọc lại từ Airdata dev: đơn nháp đang chờ thanh toán, chưa có PNR/hạn giữ.",
+        providerPaid
+          ? "Đọc lại từ Airdata dev: đã ghi nhận thanh toán qua QR, chưa xác nhận giữ chỗ/PNR — không thu lại."
+          : "Đọc lại từ Airdata dev: đơn nháp đang chờ thanh toán, chưa có PNR/hạn giữ.",
       ]);
     }
     if (isPriceMismatch(providerState.priceDeltaVnd)) {
@@ -2240,7 +2267,9 @@ async function processRetrieve(client: DbClient, now: Date, provider: HoldProvid
       "APPLIED",
       sourceVersion,
       statusChanged
-        ? "Đọc lại từ Airdata dev: đơn đang chờ thanh toán."
+        ? providerPaid
+          ? "Đọc lại từ Airdata dev: đã ghi nhận thanh toán qua QR, chưa xác nhận giữ chỗ."
+          : "Đọc lại từ Airdata dev: đơn đang chờ thanh toán."
         : "Đã đồng bộ, trạng thái không đổi.",
     );
     return { action: "retrieved", retrieveId: req.id, orderId: req.order_id, scenario: order.scenario };

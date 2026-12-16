@@ -2220,6 +2220,42 @@ describe("processOnce with Airdata provider (#162)", () => {
     expect(preserved?.params[6]).toBeNull(); // COALESCE keeps book-time pay_by
   });
 
+  it("awaiting notes never claim unpaid once QR payment recorded (#171)", async () => {
+    // Dispatch: book response already PAID-like (DONE) but still a
+    // draft — the reconciliation note must not read "chờ thanh toán".
+    const paid = new FakeDb();
+    await processOnce(paid, new Date(), provider({
+      ...QR_ORDER_RESPONSE, paymentStatus: "DONE",
+    }));
+    const paidNote = paid.queries.find((q) =>
+      q.sql.includes("INSERT INTO reconciliation_log"))?.params[5];
+    expect(paidNote).toContain("đã ghi nhận thanh toán qua QR");
+    expect(paidNote).not.toContain("chờ thanh toán");
+    // Unpaid draft keeps the original note.
+    const unpaid = new FakeDb();
+    await processOnce(unpaid, new Date(), provider());
+    const unpaidNote = unpaid.queries.find((q) =>
+      q.sql.includes("INSERT INTO reconciliation_log"))?.params[5];
+    expect(unpaidNote).toContain("đơn nháp chờ thanh toán");
+    // Retrieve into AWAITING_PAYMENT with payment recorded: both the
+    // reconciliation note and the retrieve-request note say paid.
+    const retrieved = new FakeDb();
+    retrieved.orderStatus = "UNKNOWN";
+    retrieved.retrievePending = true;
+    const outcome = await processOnce(retrieved, new Date(), provider({
+      ...QR_ORDER_RESPONSE, paymentStatus: "DONE",
+    }));
+    expect(outcome).toMatchObject({ action: "retrieved", orderId: "order-1" });
+    const retrievedNote = retrieved.queries.find((q) =>
+      q.sql.includes("INSERT INTO reconciliation_log"))?.params[5];
+    expect(retrievedNote).toContain("đã ghi nhận thanh toán qua QR");
+    expect(retrievedNote).not.toContain("chờ thanh toán");
+    const doneNote = retrieved.queries.find((q) =>
+      q.sql.includes("UPDATE retrieve_requests"))?.params[3];
+    expect(doneNote).toContain("đã ghi nhận thanh toán qua QR");
+    expect(doneNote).not.toContain("chờ thanh toán");
+  });
+
   it("retrieve applies the draft comparison (versioned)", async () => {
     const db = new FakeDb();
     db.orderStatus = "AWAITING_PAYMENT";
