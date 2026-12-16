@@ -478,4 +478,43 @@ describe("#171 provider QR already collected: no gateway session on top", () => 
     expect(again.body.code).toBe("PAYMENT_ALREADY_COLLECTED");
     expect(store.paymentTransactionsFor(order.orderId)).toHaveLength(1);
   });
+
+  it("provider-paid outranks blocked/not-held: never a 422 claiming unpaid", async () => {
+    const { client, order, record } = await createOrder(store, ctx.newClient);
+    makeHeld(record, 60 * MIN);
+    record.providerPaymentStatus = "PAID";
+    // Paid + price mismatch / schedule change: blocked wording would
+    // claim "chưa thanh toán" — the 409 must win.
+    record.priceMismatchAt = new Date().toISOString();
+    let res = await client.call("POST", payPath(order.orderId), {});
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe("PAYMENT_ALREADY_COLLECTED");
+    record.priceMismatchAt = null;
+    record.scheduleChangedAt = new Date().toISOString();
+    res = await client.call("POST", payPath(order.orderId), {});
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe("PAYMENT_ALREADY_COLLECTED");
+    record.scheduleChangedAt = null;
+    // Paid but not (yet) HELD: PARTIAL / AWAITING_PAYMENT alike.
+    for (const status of ["PARTIAL", "AWAITING_PAYMENT"] as const) {
+      record.status = status;
+      res = await client.call("POST", payPath(order.orderId), {});
+      expect(res.status, status).toBe(409);
+      expect(res.body.code, status).toBe("PAYMENT_ALREADY_COLLECTED");
+    }
+    expect(store.paymentTransactionsFor(order.orderId)).toEqual([]);
+    // Unpaid controls keep the old 422s.
+    record.providerPaymentStatus = "PENDING_PAYMENT";
+    record.status = "HELD";
+    record.priceMismatchAt = new Date().toISOString();
+    res = await client.call("POST", payPath(order.orderId), {});
+    expect(res.status).toBe(422);
+    expect(res.body.code).toBe("PAYMENT_BLOCKED");
+    record.priceMismatchAt = null;
+    record.status = "AWAITING_PAYMENT";
+    res = await client.call("POST", payPath(order.orderId), {});
+    expect(res.status).toBe(422);
+    expect(res.body.code).toBe("PAYMENT_ORDER_NOT_HELD");
+    expect(store.paymentTransactionsFor(order.orderId)).toEqual([]);
+  });
 });

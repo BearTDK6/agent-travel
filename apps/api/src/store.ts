@@ -1404,14 +1404,18 @@ function paymentTransactionExpiresAt(input: {
   holdUntil: string | null;
   nowMs: number;
 }): string {
+  // #171: provider QR already took the money — checked FIRST, before
+  // blocked/not-held/deadline/reuse: a paid order that is also
+  // PARTIAL / schedule-changed / price-mismatched / not yet HELD must
+  // answer 409 already-collected, never a 422 claiming "chưa thanh
+  // toán" that invites paying again. The 409 writes nothing and a
+  // still-live OPEN session is never handed back for a second
+  // payment once the provider recorded its own.
+  if (input.providerPaymentRecorded) throw errPaymentAlreadyCollected();
   if (input.status === "PARTIAL" || input.scheduleChanged || input.priceMismatch) {
     throw errPaymentBlocked();
   }
   if (input.status !== "HELD") throw errPaymentOrderNotHeld();
-  // #171: checked before the deadline/reuse paths — the 409 writes
-  // nothing and a still-live OPEN session is never handed back for
-  // a second payment once the provider recorded its own.
-  if (input.providerPaymentRecorded) throw errPaymentAlreadyCollected();
   const deadlineIso = input.payBy ?? input.holdUntil;
   const deadlineMs = deadlineIso ? new Date(deadlineIso).getTime() : Number.NaN;
   if (Number.isNaN(deadlineMs)) throw errPaymentDeadlineMissing();
