@@ -497,9 +497,18 @@ export function renderNotification(
     : paidManual;
   switch (kind) {
     case "ORDER_HELD":
+      // #399: queued before a recorded refund — never urge payment
+      // for a hold whose money is already being refunded.
       return {
-        subject: `[${brand.brandName}] Đã giữ chỗ đơn ${payload.maskedOrderCode}`,
-        body: [
+        subject: refundSubject ?? `[${brand.brandName}] Đã giữ chỗ đơn ${payload.maskedOrderCode}`,
+        body: refundLine ? [
+          `Đơn ${payload.maskedOrderCode}${route}${depart} đã được giữ chỗ.`,
+          refundLine,
+          ...(manualLine ? [manualLine] : []),
+          total,
+          support,
+          sign,
+        ].join("\n") : [
           `Đơn ${payload.maskedOrderCode}${route}${depart} đã được giữ chỗ.`,
           payload.holdUntil
             ? `Vui lòng thanh toán trước ${formatWhen(payload.holdUntil)} để không mất chỗ.`
@@ -511,6 +520,19 @@ export function renderNotification(
         ].join("\n"),
       };
     case "AWAITING_PAYMENT_QR":
+      // #399: a recorded refund outranks the QR scan instructions —
+      // never tell a refunded traveller to scan/pay again.
+      if (refundLine) return {
+        subject: refundSubject as string,
+        body: [
+          `Đơn ${payload.maskedOrderCode}${route}${depart} không còn chờ thanh toán QR.`,
+          refundLine,
+          ...(manualLine ? [manualLine] : []),
+          total,
+          support,
+          sign,
+        ].join("\n"),
+      };
       return {
         subject: `[${brand.brandName}] Đơn ${payload.maskedOrderCode} đang chờ thanh toán QR`,
         body: [
@@ -554,9 +576,17 @@ export function renderNotification(
         ].join("\n"),
       };
     case "HOLD_EXPIRY_REMINDER":
+      // #399: no "pay now" reminder once a refund is recorded.
       return {
-        subject: `[${brand.brandName}] Sắp hết hạn giữ chỗ đơn ${payload.maskedOrderCode}`,
-        body: [
+        subject: refundSubject ?? `[${brand.brandName}] Sắp hết hạn giữ chỗ đơn ${payload.maskedOrderCode}`,
+        body: refundLine ? [
+          `Đơn ${payload.maskedOrderCode}${route}${depart} không cần thanh toán để giữ chỗ nữa.`,
+          refundLine,
+          ...(manualLine ? [manualLine] : []),
+          total,
+          support,
+          sign,
+        ].join("\n") : [
           `Đơn ${payload.maskedOrderCode}${route}${depart} sắp hết hạn giữ chỗ` +
             (payload.holdUntil ? ` (${formatWhen(payload.holdUntil)})` : "") +
             ".",
