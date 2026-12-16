@@ -9,7 +9,8 @@ import {
   SupportIdempotencyKeeper, allowedSupportActions, buildSupportQuery,
   parseSupportRefundAmount, sortSupportCasesByDeadline, supportDeadline,
   supportDeadlineState, supportDiscrepancyReasonLabel, supportErrorMessage,
-  supportAgencyMoneyView, supportAgencyRefundSummary, supportLastCheckedAt,
+  supportAgencyMoneyView, supportAgencyRefundSummary, supportFullyRefunded,
+  supportLastCheckedAt,
   supportPaymentStateLabel,
   paymentBlockedException, supportPayByLabel,
   supportProviderPaidAmountVnd,
@@ -464,10 +465,13 @@ export default function SupportScreen(p: { onExit: () => void }) {
                       ? ` (chênh ${detail.priceDeltaVnd > 0 ? "+" : ""}${formatVnd(detail.priceDeltaVnd)})`
                       : ""}</dd></div>
                 )}
-                <div><dt>Hạn giữ chỗ</dt><dd>{detail.holdUntil
+                {/* #371: fully refunded — no hold/pay deadline fact. */}
+                <div><dt>Hạn giữ chỗ</dt><dd>{detail.holdUntil &&
+                  !supportFullyRefunded(detail.operations.payment)
                   ? formatDateTimeVi(detail.holdUntil) : "—"}</dd></div>
                 <div><dt>{supportPayByLabel(detail.operations.payment)}</dt>
-                  <dd>{detail.payBy
+                  <dd>{detail.payBy &&
+                  !supportFullyRefunded(detail.operations.payment)
                   ? formatDateTimeVi(detail.payBy) : "—"}</dd></div>
                 <div><dt>Lần kiểm tra cuối</dt><dd>{supportLastCheckedAt(detail)
                   ? formatDateTimeVi(supportLastCheckedAt(detail) as string)

@@ -1422,11 +1422,25 @@ function validTimeMs(iso: string | null | undefined): number | null {
   const ms = new Date(iso).getTime();
   return Number.isNaN(ms) ? null : ms;
 }
+/** #371: fully recorded refund (either channel — the server
+ *  derivation reads payment.state "refunded", #355). The hold/pay
+ *  deadlines are then history, not work: no queue urgency, no
+ *  overdue badge, no deadline facts/timeline events. A partial
+ *  refund keeps them — the remainder is still held. */
+export function supportFullyRefunded(payment: {
+  state?: string;
+} | undefined): boolean {
+  return payment?.state === "refunded";
+}
 /** The deadline that drives the queue: the earlier of payBy / holdUntil
- *  (whichever the API sent), or null when the case has no deadline. */
+ *  (whichever the API sent), or null when the case has no deadline
+ *  (#371: or the recorded refund already covers everything). */
 export function supportDeadline(
-  order: Pick<SupportOrder, "payBy" | "holdUntil">,
+  order: Pick<SupportOrder, "payBy" | "holdUntil"> & {
+    operations?: { payment?: { state?: string } };
+  },
 ): { at: string; kind: "payBy" | "holdUntil" } | null {
+  if (supportFullyRefunded(order.operations?.payment)) return null;
   const payByMs = validTimeMs(order.payBy);
   const holdMs = validTimeMs(order.holdUntil);
   if (payByMs === null && holdMs === null) return null;
@@ -1438,7 +1452,9 @@ export function supportDeadline(
  *  without a deadline last; ties break by oldest created, then code.
  *  Returns a new array — the API order is left untouched. */
 export function sortSupportCasesByDeadline<T extends
-  Pick<SupportOrder, "payBy" | "holdUntil" | "createdAt" | "orderCode">>(orders: T[]): T[] {
+  Pick<SupportOrder, "payBy" | "holdUntil" | "createdAt" | "orderCode"> & {
+    operations?: { payment?: { state?: string } };
+  }>(orders: T[]): T[] {
   return [...orders].sort((a, b) => {
     const da = supportDeadline(a);
     const db = supportDeadline(b);
@@ -1455,7 +1471,9 @@ export type SupportDeadlineState = "overdue" | "soon" | "ok" | "none";
 /** Urgency badge for a deadline: overdue, due within 2 hours, later,
  *  or no deadline at all. `nowMs` is injectable for tests. */
 export function supportDeadlineState(
-  order: Pick<SupportOrder, "payBy" | "holdUntil">, nowMs: number = Date.now(),
+  order: Pick<SupportOrder, "payBy" | "holdUntil"> & {
+    operations?: { payment?: { state?: string } };
+  }, nowMs: number = Date.now(),
 ): SupportDeadlineState {
   const deadline = supportDeadline(order);
   if (!deadline) return "none";
@@ -1486,10 +1504,13 @@ export function supportTimeline(detail: SupportOrderDetail): SupportTimelineEven
   push(detail.operations?.payment.resultAt ?? null, "Đã ghi nhận thu tiền");
   push(detail.supportEscalatedAt, "Chuyển bộ phận hỗ trợ");
   push(supportLastCheckedAt(detail), "Kiểm tra cuối với hãng");
-  push(detail.holdUntil, "Hạn giữ chỗ");
-  if (detail.payBy && detail.payBy !== detail.holdUntil)
-    push(detail.payBy,
-      supportPayByLabel(detail.operations?.payment));
+  // #371: fully refunded — deadlines are not timeline events.
+  if (!supportFullyRefunded(detail.operations?.payment)) {
+    push(detail.holdUntil, "Hạn giữ chỗ");
+    if (detail.payBy && detail.payBy !== detail.holdUntil)
+      push(detail.payBy,
+        supportPayByLabel(detail.operations?.payment));
+  }
   for (const note of detail.notes)
     push(note.createdAt, `Ghi chú của ${note.author}`, note.body);
   return events.sort((a, b) => a.at.localeCompare(b.at));

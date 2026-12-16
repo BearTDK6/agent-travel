@@ -158,6 +158,11 @@ describe("#171 manual agency refund recording", () => {
     expect(after.body.operations.payment.refundedTotalVnd).toBe(1_900_000);
     expect(after.body.operations.payment.state).toBe("partially-refunded");
     expect(after.body.operations.payment.refundableVnd).toBe(40_362);
+    // #371: partial refund keeps the support hold deadline — the
+    // remainder is still held and still needs handling (payBy was
+    // already masked for a provider-paid HELD order).
+    expect(after.body.holdUntil).toBe(record.holdUntil);
+    expect(after.body.payBy).toBeNull();
     const audit = store.supportAuditLog()
       .filter((e) => e.action === "AGENCY_REFUND");
     expect(audit).toHaveLength(1);
@@ -246,6 +251,16 @@ describe("#171 manual agency refund recording", () => {
       .not.toContain("AG-13");
     // Fully recorded: the action disappears from the detail view.
     expect(detail.body.actions).not.toContain("record-agency-refund");
+    // #371: fully refunded support view carries no hold/pay
+    // deadline (detail and list alike) — no stale urgency.
+    expect(detail.body.operations.payment.state).toBe("refunded");
+    expect(detail.body.holdUntil).toBeNull();
+    expect(detail.body.payBy).toBeNull();
+    const list = await support(
+      "GET", "/api/v1/support/orders?status=HELD", AGENT1_TOKEN);
+    const row = list.body.orders.find((o: any) => o.orderId === orderId);
+    expect(row.holdUntil).toBeNull();
+    expect(row.payBy).toBeNull();
   });
 
   it("only the assignee or a lead may record", async () => {

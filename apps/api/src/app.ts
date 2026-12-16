@@ -956,11 +956,18 @@ function supportOrderView(
     departureDate: o.offer.departureAt ? o.offer.departureAt.slice(0, 10) : null,
     totalPriceVnd: o.totalPriceVnd,
     bookedTotalPriceVnd: o.bookedTotalPriceVnd,
-    holdUntil: o.holdUntil,
+    // #371: a fully recorded refund (either channel, #355
+    // derivation) ends the hold/pay story for support too — the
+    // stale deadline must not sort the case first, badge it
+    // overdue, or print in detail/timeline as if staff still had
+    // to hold/collect. Partial refunds keep the deadline: the
+    // remainder is still held and still needs handling.
+    holdUntil: derived.paymentState === "refunded" ? null : o.holdUntil,
     // OTA-047: the console sorts cases by deadline and shows the last
     // provider check, so the masked view carries both (#171: the
     // awaiting provider deadline included, see payByView).
-    payBy: payByView(o, true),
+    payBy: derived.paymentState === "refunded"
+      ? null : payByView(o, true),
     lastRetrievedAt: o.lastRetrievedAt,
     pnrMasked: maskPnr(o.pnr),
     contactMasked: maskContact(o.contact),
