@@ -992,6 +992,18 @@ export function lookupRefundFooterWording(order: {
     "làm thủ tục bay và chưa đặt lại cho tới khi bộ phận hỗ trợ " +
     "xác nhận.";
 }
+/** #433: the new-booking button at the foot of the order screen
+ *  and the OTP lookup order step. A partial recorded refund
+ *  (agency or gateway) keeps the do-not-rebook guard in every
+ *  wording surface (#409/#413/#419) while support owns the
+ *  remainder, so the button inviting a new trip must not sit
+ *  under that wording. A fully recorded refund may book a new
+ *  trip (#395/#397) and no refund keeps the prior button. */
+export function newBookingActionVisible(order: {
+  confirmation?: { stage?: string } | null;
+}): boolean {
+  return order.confirmation?.stage !== "refund-processing";
+}
 /** #171: cancel/refund for provider-paid (Airdata QR) orders is a
  *  manual agency flow — the partner has no cancel/refund API and the
  *  money sits with the agency/airline, not the OTA gateway. The page

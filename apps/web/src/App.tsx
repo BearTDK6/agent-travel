@@ -80,7 +80,7 @@ import {
   RECORDED_PAYMENT_SUPPORT_NOTICE,
   confirmationSupportVisible,
   isProviderPaid, isProviderPaidNotHeld, isRecordedPayment, lookupPaymentWording,
-  lookupProviderPaid, lookupRefundFooterWording,
+  lookupProviderPaid, lookupRefundFooterWording, newBookingActionVisible,
   providerPaidCancelRefundVisible,
   recordedPaymentStage, recordedRefundBanner,
   recordedRefundLegsCodeNote, retrieveComparisonRefundNote,
@@ -3058,7 +3058,11 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
         <button type="button" className="btn primary" onClick={() => setPollRound((r) => r + 1)}>
           Tải lại trạng thái
         </button>
-        <button type="button" className="btn ghost" onClick={p.onNewBooking}>Đặt chuyến khác</button>
+        {/* #433: no new-trip invitation while a partial recorded
+            refund is still being settled. */}
+        {newBookingActionVisible(order) && (
+          <button type="button" className="btn ghost" onClick={p.onNewBooking}>Đặt chuyến khác</button>
+        )}
       </div>
       <p className="muted">Bạn có thể tải lại trang này — đơn vẫn hiển thị đúng nhờ mã đơn trên đường dẫn, và việc tải lại không gửi thêm yêu cầu giữ chỗ nào.</p>
     </section>
@@ -3303,7 +3307,10 @@ function LookupScreen(p: { config: SystemConfig; onNewBooking: () => void }) {
             {busy ? "Đang tải…" : "Tải lại trạng thái"}
           </button>
           <button type="button" className="btn ghost" onClick={startOver}>Tra cứu đơn khác</button>
-          <button type="button" className="btn ghost" onClick={p.onNewBooking}>Đặt chuyến mới</button>
+          {/* #433: same partial-refund guard as the order screen. */}
+          {newBookingActionVisible(order) && (
+            <button type="button" className="btn ghost" onClick={p.onNewBooking}>Đặt chuyến mới</button>
+          )}
         </div>
         <p className="muted">{lookupRefundFooterWording(order) ??
           (lookupProviderPaid(order) || isRecordedPayment(order)
