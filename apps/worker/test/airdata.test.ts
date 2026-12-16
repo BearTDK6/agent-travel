@@ -1010,6 +1010,29 @@ describe("AirdataDevBookProvider (#162)", () => {
       roundtripBooking: { bookingCode: "N/A" },
       multiCityBookings: [{ bookingCode: "UNKNOWN" }],
     })).toBeNull();
+    // QA #299: swapped cardinality counts too — a lone record
+    // for bookings/multiCityBookings, an array for the singular
+    // roundtripBooking (scalar supplierPNRs class, QA #292).
+    for (const wrapped of [
+      { bookings: leg },
+      { multiCityBookings: leg },
+      { roundtripBooking: [null, {}, leg] },
+      { data: { booking: { multiCityBookings: leg } } },
+    ]) {
+      const parsed = parseBookingResponse(wrapped);
+      expect(parsed?.bookingCode).toBe("DRAFT-TEST1");
+      expect(parsed?.pnr).toBe("ABC123");
+      expect(parsed?.paymentStatus).toBe("DONE");
+      expect(parsed?.paymentInstructions).toEqual(QR_INSTRUCTIONS);
+    }
+    expect(parsePaymentInstructions({ multiCityBookings: leg }))
+      .toEqual(QR_INSTRUCTIONS);
+    expect(parsePaymentInstructions({ roundtripBooking: [leg] }))
+      .toEqual(QR_INSTRUCTIONS);
+    expect(parseBookingResponse({
+      multiCityBookings: { bookingCode: "N/A" },
+      roundtripBooking: [{ bookingCode: "UNKNOWN" }],
+    })).toBeNull();
     // Retrieve Order lookup sees the leg too: DONE there means
     // no scannable QR handed back.
     const provider = new AirdataDevBookProvider(CONFIG,

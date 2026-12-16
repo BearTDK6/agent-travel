@@ -456,16 +456,20 @@ function bookingsRecs(v: unknown, depth = 0): Rec[] {
   // entries so the primary record still wins per-field; nested
   // legs inside an entry are candidates too (depth-capped).
   const out: Rec[] = [];
-  for (const key of ["bookings", "multiCityBookings"] as const) {
-    if (!Array.isArray(v[key])) continue;
-    for (const entry of v[key]) {
+  // QA #299: swapped cardinality (a lone record where the spec
+  // says `bookings[]`/`multiCityBookings[]`, or an array where it
+  // says singular `roundtripBooking`) was dropped entirely —
+  // same class as scalar `supplierPNRs` (QA #292). Normalize
+  // every key to a candidate list; empty/placeholder entries
+  // still fall through per-field and invent nothing.
+  for (const key of ["bookings", "multiCityBookings",
+    "roundtripBooking"] as const) {
+    const raw = v[key];
+    const entries = Array.isArray(raw) ? raw : [raw];
+    for (const entry of entries) {
       if (!isRec(entry) || Object.keys(entry).length === 0) continue;
       out.push(entry, ...bookingsRecs(entry, depth + 1));
     }
-  }
-  const roundtrip = v.roundtripBooking;
-  if (isRec(roundtrip) && Object.keys(roundtrip).length > 0) {
-    out.push(roundtrip, ...bookingsRecs(roundtrip, depth + 1));
   }
   return out;
 }
