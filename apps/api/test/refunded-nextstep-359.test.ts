@@ -17,7 +17,8 @@ describe("#359 refunded nextStep", () => {
     expect(nextStep).toContain("KHÔNG thanh toán lại");
     expect(nextStep).toContain("không dựa vào đơn này để làm thủ tục bay");
     expect(nextStep).not.toContain("Vé đang được xử lý xuất");
-    expect(actions).toEqual(["CONTACT_SUPPORT"]);
+    // #395: fully refunded may book a new trip.
+    expect(actions).toEqual(["SEARCH_AGAIN", "CONTACT_SUPPORT"]);
   });
 
   it("unheld provider-paid fully agency-refunded drops the invite", () => {

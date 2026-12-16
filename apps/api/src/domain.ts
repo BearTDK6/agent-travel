@@ -437,11 +437,16 @@ export function orderPresentation(
       opts.confirmationStage === "refund-processing") {
     const agency = (opts.agencyRefundedTotalVnd ?? 0) > 0;
     if (opts.confirmationStage === "refunded") {
+      // #395: fully recorded refund — the traveller may book a new
+      // trip, exactly as the web banner/footer (#363/#387) and the
+      // worker email (#361/#383) already say. Only paying this order
+      // again / flying on it stay forbidden; a partial refund below
+      // keeps the do-not-rebook guard while support owns the rest.
       return {
         nextStep: agency
-          ? "Agency đã ghi nhận hoàn thủ công đủ cho đơn này — vui lòng KHÔNG thanh toán lại, không đặt lại và không dựa vào đơn này để làm thủ tục bay. Nếu cần hỗ trợ thêm, vui lòng liên hệ kênh hỗ trợ kèm mã đơn."
-          : "Khoản hoàn của đơn này đã được ghi nhận đầy đủ — vui lòng KHÔNG thanh toán lại, không đặt lại và không dựa vào đơn này để làm thủ tục bay. Nếu cần hỗ trợ thêm, vui lòng liên hệ kênh hỗ trợ kèm mã đơn.",
-        actions: ["CONTACT_SUPPORT"],
+          ? "Agency đã ghi nhận hoàn thủ công đủ cho đơn này — vui lòng KHÔNG thanh toán lại cho đơn này và không dựa vào đơn này để làm thủ tục bay. Nếu vẫn cần đi, bạn có thể đặt chuyến mới. Nếu cần hỗ trợ thêm, vui lòng liên hệ kênh hỗ trợ kèm mã đơn."
+          : "Khoản hoàn của đơn này đã được ghi nhận đầy đủ — vui lòng KHÔNG thanh toán lại cho đơn này và không dựa vào đơn này để làm thủ tục bay. Nếu vẫn cần đi, bạn có thể đặt chuyến mới. Nếu cần hỗ trợ thêm, vui lòng liên hệ kênh hỗ trợ kèm mã đơn.",
+        actions: ["SEARCH_AGAIN", "CONTACT_SUPPORT"],
       };
     }
     return {

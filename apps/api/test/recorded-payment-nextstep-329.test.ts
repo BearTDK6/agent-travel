@@ -31,7 +31,9 @@ describe("#329 gateway-recorded payment nextStep", () => {
       expect(nextStep, stage).toContain("đã được ghi nhận");
       expect(nextStep, stage).toContain("KHÔNG thanh toán lại");
       expect(nextStep, stage).not.toContain("chưa thu tiền");
-      expect(actions, stage).toEqual(["CONTACT_SUPPORT"]);
+      // #395: fully refunded may also search/book anew.
+      expect(actions, stage).toEqual(stage === "refunded"
+        ? ["SEARCH_AGAIN", "CONTACT_SUPPORT"] : ["CONTACT_SUPPORT"]);
     }
   });
 
