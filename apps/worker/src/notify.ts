@@ -655,6 +655,9 @@ export function renderNotification(
           // recorded refund must warn not to fly on it, same as
           // ORDER_HELD (#401); #399 only dropped the pay-urging.
           ...(refundHoldWarning ? [refundHoldWarning] : []),
+          // #463: partial refund keeps the OTP lookup reference-only
+          // for the refund status (mirrors #459/#461).
+          ...(refundLookupLine ? [refundLookupLine] : []),
           ...(manualLine ? [manualLine] : []),
           total,
           support,
@@ -685,6 +688,9 @@ export function renderNotification(
           // airline-side code — a recorded refund must warn not to
           // fly on it, same as ORDER_HELD (#401) / QR (#447).
           ...(refundHoldWarning ? [refundHoldWarning] : []),
+          // #463: partial refund keeps the OTP lookup reference-only
+          // for the refund status (mirrors #459/#461).
+          ...(refundLookupLine ? [refundLookupLine] : []),
           // #393: fully recorded refund — no paid amount left for
           // support to contact about; the refund line above already
           // says to book a new trip. Partial keeps the follow-up.
@@ -711,6 +717,9 @@ export function renderNotification(
           // new-time / confirmed-price opening above — warn not
           // to fly on this order (mirrors #401).
           ...(refundHoldWarning ? [refundHoldWarning] : []),
+          // #463: partial refund keeps the OTP lookup reference-only
+          // for the refund status (mirrors #459/#461).
+          ...(refundLookupLine ? [refundLookupLine] : []),
           // #393: fully recorded refund — nothing left to process
           // on this order; partial keeps the follow-up.
           ...(anyPaid && !refundFully
@@ -736,6 +745,9 @@ export function renderNotification(
           // new-time / confirmed-price opening above — warn not
           // to fly on this order (mirrors #401).
           ...(refundHoldWarning ? [refundHoldWarning] : []),
+          // #463: partial refund keeps the OTP lookup reference-only
+          // for the refund status (mirrors #459/#461).
+          ...(refundLookupLine ? [refundLookupLine] : []),
           // #391: fully recorded refund — no new departure time
           // left to confirm; the refund line above already says
           // to book a new trip. Partial keeps the follow-up.
@@ -762,6 +774,9 @@ export function renderNotification(
           // new-time / confirmed-price opening above — warn not
           // to fly on this order (mirrors #401).
           ...(refundHoldWarning ? [refundHoldWarning] : []),
+          // #463: partial refund keeps the OTP lookup reference-only
+          // for the refund status (mirrors #459/#461).
+          ...(refundLookupLine ? [refundLookupLine] : []),
           // #391: fully recorded refund — no fare difference left
           // to check or collect; partial keeps the follow-up.
           ...(anyPaid && !refundFully
@@ -787,6 +802,9 @@ export function renderNotification(
           // from an earlier email — a recorded refund must warn
           // not to fly on it, same as HOLD_EXPIRY_REMINDER (#407).
           ...(refundHoldWarning ? [refundHoldWarning] : []),
+          // #463: partial refund keeps the OTP lookup reference-only
+          // for the refund status (mirrors #459/#461).
+          ...(refundLookupLine ? [refundLookupLine] : []),
           // #393: fully recorded refund — no paid amount left for
           // support to contact about; partial keeps the follow-up.
           ...(anyPaid && !refundFully
