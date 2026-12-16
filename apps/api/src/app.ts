@@ -789,7 +789,10 @@ function itineraryView(
     // for travel until support confirms (mirrors the TICKET_ISSUED
     // email #405 and API nextStep #409), and full says a new trip
     // may be booked (mirrors #395/#397) instead of leaving the old
-    // link reading as a dead end.
+    // link reading as a dead end. #427: partial also keeps the
+    // do-not-rebook guard the gateway branch below (#425), the web
+    // banner (#363) and the confirmation panel (#421) already
+    // carry — the remainder is still being handled manually.
     agencyRefundedTotalVnd,
     agencyRefundNotice: agencyRefundedTotalVnd > 0
       ? agencyRefundFullyRecorded
@@ -804,8 +807,8 @@ function itineraryView(
           "cho đơn này; phần còn lại (nếu có) vẫn xử lý thủ công " +
           "qua agency theo điều kiện gói cước, không cam kết trước " +
           "số tiền/thời gian hoàn. Vui lòng chưa dựa vào hành trình " +
-          "này để làm thủ tục bay tới khi bộ phận hỗ trợ xác nhận; " +
-          "liên hệ " +
+          "này để làm thủ tục bay và chưa đặt lại tới khi bộ phận " +
+          "hỗ trợ xác nhận; liên hệ " +
           `${brand.supportChannelLabel} kèm mã đơn.`
       : null,
     // #425: the same recorded-refund fact on the gateway rail

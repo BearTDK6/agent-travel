@@ -400,6 +400,10 @@ describe("OTA-057 itinerary delivery (#58, TC-38)", () => {
       .toContain("chưa dựa vào hành trình này để làm thủ tục bay");
     expect(partialGot.body.agencyRefundNotice)
       .toContain("tới khi bộ phận hỗ trợ xác nhận");
+    // #427: partial keeps the do-not-rebook guard (mirrors the
+    // gateway branch #425 / banner #363 / panel #421).
+    expect(partialGot.body.agencyRefundNotice)
+      .toContain("chưa đặt lại");
     expect(partialGot.body.agencyRefundNotice)
       .not.toContain("đặt chuyến mới");
     expect(JSON.stringify(partialGot.body)).not.toContain("AG-351");
