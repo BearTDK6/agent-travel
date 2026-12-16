@@ -76,10 +76,11 @@ describe("#171 provider-paid support notice", () => {
   it("console labels agency-held money instead of recordable refund", () => {
     const screen = readFileSync(
       new URL("../src/SupportScreen.tsx", import.meta.url), "utf8");
-    expect(screen).toContain("Agency đang giữ (hoàn thủ công)");
-    expect(screen).toContain("agency giữ tiền (hoàn thủ công)");
-    expect(screen).toContain("SUPPORT_PROVIDER_PAID_NOTICE");
-    // Gateway orders keep the original recordable-refund label.
-    expect(screen).toContain("Còn có thể ghi hoàn");
+    // #367: wording moved into supportAgencyMoneyView so a recorded
+    // agency refund changes it; the screen renders through the helper.
+    expect(screen).toContain("supportAgencyMoneyView(");
+    expect(screen).toContain(".heldLabel");
+    expect(screen).toContain(".listSuffix");
+    expect(screen).toContain(".notice");
   });
 });

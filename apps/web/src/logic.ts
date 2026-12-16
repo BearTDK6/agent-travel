@@ -1583,6 +1583,80 @@ export const SUPPORT_PROVIDER_PAID_NOTICE =
   "Tiền do agency/provider giữ (khách đã trả qua QR phía hãng), không nằm ở cổng thanh toán của OTA. " +
   "Không có API hủy/hoàn: cần hủy/hoàn thì xử lý thủ công qua agency, không ghi hoàn gateway " +
   "và không hứa khách hoàn tự động; ghi lại mã đối chiếu đã làm sạch vào ghi chú ca.";
+/** #367: support-console wording for agency-held money once a manual
+ *  agency refund was recorded (#349/#355 derivation). A fully
+ *  refunded case must not keep reading "agency đang giữ tiền" or
+ *  inviting another manual cancel/refund; a partial refund still
+ *  leaves a remainder with the agency. Gateway money (no provider
+ *  amount) and provider-paid-not-held (no amount asserted) keep
+ *  their prior wording. Null list suffix / notice = render nothing
+ *  agency-specific. */
+export interface SupportAgencyMoneyView {
+  fullyRefunded: boolean;
+  partiallyRefunded: boolean;
+  /** Suffix for the case-list money line, or null for gateway money. */
+  listSuffix: string | null;
+  /** Detail fact label for the still-held / recordable amount. */
+  heldLabel: string;
+  /** Alert notice, or null when no agency money is involved. */
+  notice: string | null;
+}
+export function supportAgencyMoneyView(payment: {
+  state?: string;
+  providerPaidAmountVnd?: number;
+  refundedTotalVnd?: number;
+  refundableVnd?: number;
+} | undefined): SupportAgencyMoneyView {
+  const providerPaid = supportProviderPaidAmountVnd(payment);
+  const refunded = typeof payment?.refundedTotalVnd === "number" &&
+    Number.isFinite(payment.refundedTotalVnd)
+    ? Math.max(0, payment.refundedTotalVnd) : 0;
+  const refundable = typeof payment?.refundableVnd === "number" &&
+    Number.isFinite(payment.refundableVnd)
+    ? Math.max(0, payment.refundableVnd) : null;
+  const fullyRefunded = providerPaid > 0 && refunded >= providerPaid &&
+    refundable === 0;
+  const partiallyRefunded = providerPaid > 0 && refunded > 0 &&
+    !fullyRefunded;
+  if (fullyRefunded) {
+    return {
+      fullyRefunded, partiallyRefunded,
+      listSuffix: " · agency đã hoàn thủ công đủ",
+      heldLabel: "Agency còn giữ (đã hoàn đủ)",
+      notice: "Agency đã ghi nhận hoàn thủ công đủ cho ca này — agency " +
+        "không còn giữ tiền của đơn và không xử lý hủy/hoàn lại. " +
+        "Không ghi hoàn gateway, không thu lại tiền và không hướng " +
+        "dẫn khách dựa vào đơn/vé này để làm thủ tục bay.",
+    };
+  }
+  if (partiallyRefunded) {
+    return {
+      fullyRefunded, partiallyRefunded,
+      listSuffix: " · agency còn giữ phần còn lại (hoàn thủ công)",
+      heldLabel: "Agency còn giữ phần còn lại (hoàn thủ công)",
+      notice: "Agency đã ghi nhận hoàn thủ công một phần; phần còn lại " +
+        "vẫn do agency/provider giữ, không nằm ở cổng thanh toán của OTA. " +
+        "Không có API hủy/hoàn: phần còn lại xử lý thủ công qua agency, " +
+        "không ghi hoàn gateway và không hứa khách hoàn tự động; ghi lại " +
+        "mã đối chiếu đã làm sạch vào ghi chú ca.",
+    };
+  }
+  if (providerPaid > 0 || supportProviderPaidNotHeld(payment)) {
+    return {
+      fullyRefunded, partiallyRefunded,
+      listSuffix: providerPaid > 0
+        ? " · agency giữ tiền (hoàn thủ công)" : null,
+      heldLabel: "Agency đang giữ (hoàn thủ công)",
+      notice: SUPPORT_PROVIDER_PAID_NOTICE,
+    };
+  }
+  return {
+    fullyRefunded, partiallyRefunded,
+    listSuffix: null,
+    heldLabel: "Còn có thể ghi hoàn",
+    notice: null,
+  };
+}
 const SUPPORT_TICKETING_STATE_LABELS: Record<string, string> = {
   "not-started": "Chưa xuất vé",
   issuing: "Đang xuất vé",

@@ -4,12 +4,13 @@ import { PASSENGER_LABEL, formatDateTimeVi, formatDateVi, formatVnd } from "./fo
 import {
   AGENCY_REFUND_OUTCOMES, DEFAULT_SUPPORT_FILTERS, EMPTY_AGENCY_REFUND_FORM,
   EMPTY_SUPPORT_REFUND_FORM, SUPPORT_NOTE_MAX_CHARS,
-  SUPPORT_PROVIDER_PAID_NOTICE, SUPPORT_QUEUES, SUPPORT_REFUND_REASONS,
+  SUPPORT_QUEUES, SUPPORT_REFUND_REASONS,
   SUPPORT_STATUSES,
   SupportIdempotencyKeeper, allowedSupportActions, buildSupportQuery,
   parseSupportRefundAmount, sortSupportCasesByDeadline, supportDeadline,
   supportDeadlineState, supportDiscrepancyReasonLabel, supportErrorMessage,
-  supportAgencyRefundSummary, supportLastCheckedAt, supportPaymentStateLabel,
+  supportAgencyMoneyView, supportAgencyRefundSummary, supportLastCheckedAt,
+  supportPaymentStateLabel,
   paymentBlockedException, supportPayByLabel,
   supportProviderPaidAmountVnd,
   supportProviderPaidNotHeld,
@@ -410,9 +411,8 @@ export default function SupportScreen(p: { onExit: () => void }) {
                       {c.operations.payment.refundedTotalVnd > 0
                         ? ` · đã ghi hoàn ${formatVnd(c.operations.payment.refundedTotalVnd)}`
                         : ""}
-                      {supportProviderPaidAmountVnd(c.operations.payment) > 0
-                        ? " · agency giữ tiền (hoàn thủ công)"
-                        : ""}
+                      {supportAgencyMoneyView(c.operations.payment)
+                        .listSuffix ?? ""}
                       {" · Vé: "}
                       {supportTicketingStateLabel(c.operations.ticketing.state)}
                       {c.operations.ticketing.documents.length > 0
@@ -489,10 +489,8 @@ export default function SupportScreen(p: { onExit: () => void }) {
                   ? "Chưa xác nhận số tiền agency giữ"
                   : formatVnd(detail.operations.payment.paidAmountVnd)}</dd></div>
                 <div><dt>Đã ghi hoàn</dt><dd>{formatVnd(detail.operations.payment.refundedTotalVnd)}</dd></div>
-                <div><dt>{supportProviderPaidAmountVnd(detail.operations.payment) > 0 ||
-                    supportProviderPaidNotHeld(detail.operations.payment)
-                  ? "Agency đang giữ (hoàn thủ công)"
-                  : "Còn có thể ghi hoàn"}</dt>
+                <div><dt>{supportAgencyMoneyView(
+                  detail.operations.payment).heldLabel}</dt>
                   <dd>{supportProviderPaidNotHeld(detail.operations.payment)
                     ? "Chưa xác nhận số tiền"
                     : formatVnd(detail.operations.payment.refundableVnd)}</dd></div>
@@ -512,10 +510,10 @@ export default function SupportScreen(p: { onExit: () => void }) {
                   </dd></div>
                 )}
               </dl>
-              {(supportProviderPaidAmountVnd(detail.operations.payment) > 0 ||
-                supportProviderPaidNotHeld(detail.operations.payment)) && (
+              {supportAgencyMoneyView(detail.operations.payment)
+                .notice && (
                 <p className="alert warn" role="alert">
-                  {SUPPORT_PROVIDER_PAID_NOTICE}
+                  {supportAgencyMoneyView(detail.operations.payment).notice}
                 </p>
               )}
               {detail.operations.discrepancyReasons.length > 0 && (
