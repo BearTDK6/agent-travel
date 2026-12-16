@@ -43,6 +43,26 @@ describe("orderTrackingView (OTA-035)", () => {
     });
   });
 
+  it("#171 QA #319 HELD provider-paid without PNR + paymentBlocked still polls", () => {
+    // paymentBlocked=true now also fires for paid-not-held; the page
+    // must keep polling for the PNR and list it as missing instead
+    // of reading "check again before paying" with polling stopped.
+    const v = orderTrackingView({
+      ...full, pnr: null, paymentBlocked: true,
+      providerPaymentStatus: "DONE",
+    });
+    expect(v).toMatchObject({
+      category: "partial", showPayment: false, shouldPoll: true,
+      doNotRebook: true,
+    });
+    expect(v.missingConfirmation).toContain("mã đặt chỗ (PNR)");
+    // A genuine schedule/price block still owns the order, no poll.
+    expect(orderTrackingView({
+      ...full, pnr: null, paymentBlocked: true, scheduleChanged: true,
+      providerPaymentStatus: "DONE",
+    })).toMatchObject({ category: "partial", shouldPoll: false });
+  });
+
   it("UNKNOWN hides payment, keeps polling, forbids re-booking", () => {
     const v = orderTrackingView({ status: "UNKNOWN" });
     expect(v).toMatchObject({ category: "unknown", showPayment: false, shouldPoll: true, doNotRebook: true });

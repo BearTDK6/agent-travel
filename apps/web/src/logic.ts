@@ -1009,6 +1009,18 @@ export function orderTrackingView(order: {
       if (isProviderPaid(order)) {
         return { ...base, category: "held", shouldPoll: true, doNotRebook: true };
       }
+      // #171 QA #319: provider recorded payment but no PNR yet —
+      // paymentBlocked is true for that reason alone, so keep the
+      // pre-block partial+poll reading (missing PNR listed) instead
+      // of stopping the poll that surfaces the PNR/ticketing.
+      if (isProviderPaidNotHeld(order) &&
+        !order.scheduleChanged && !order.priceMismatch) {
+        const missing: string[] = [];
+        if (!order.holdCode) missing.push("mã giữ chỗ");
+        if (!order.pnr?.trim()) missing.push("mã đặt chỗ (PNR)");
+        if (typeof order.bookedTotalPriceVnd !== "number") missing.push("tổng tiền hãng xác nhận");
+        return { ...base, category: "partial", shouldPoll: true, doNotRebook: true, missingConfirmation: missing };
+      }
       if (order.paymentBlocked || order.scheduleChanged || order.priceMismatch) {
         // OTA-043/044: departure moved / price mismatch — hide payment.
         return { ...base, category: "partial", doNotRebook: true };
