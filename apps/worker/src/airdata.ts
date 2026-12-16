@@ -1007,9 +1007,10 @@ export function parseBookingResponse(body: unknown): ParsedBooking | null {
  *  with a scannable QR (or held, behind a stale HELD wrapper).
  *  QA #306: live near-spellings are not dead — EXPIRING_SOON is
  *  still payable, VOIDABLE/REFUNDABLE/NON_REFUNDABLE describe a
- *  live ticket's terms, not its death. */
+ *  live ticket's terms, not its death. Same for CANCELLABLE /
+ *  CANCELABLE / NON_CANCELLABLE; CANCELLED/CANCELLATION stay dead. */
 const CANCELLED_RE =
-  /cancel|reject|fail|expir(?!ing)|void(?!able)|(?<!non[-_ ]?)refund(?!able)/i;
+  /cancel(?!l?able)|reject|fail|expir(?!ing)|void(?!able)|(?<!non[-_ ]?)refund(?!able)/i;
 
 /** #171: normalize provider paymentStatus for storage/display. */
 export function normalizePaymentStatus(v: string): string | null {

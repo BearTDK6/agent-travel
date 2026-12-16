@@ -509,9 +509,11 @@ describe("AirdataDevBookProvider (#162)", () => {
     })).toMatchObject({ status: "HELD", paymentStatus: "PENDING_PAYMENT" });
     // QA #306: live near-spellings are not dead — EXPIRING_SOON is
     // still payable, VOIDABLE/REFUNDABLE/NON_REFUNDABLE describe a
-    // live ticket's terms. Book keeps inviting payment as usual.
+    // live ticket's terms. Same for CANCELLABLE/CANCELABLE/
+    // NON_CANCELLABLE. Book keeps inviting payment as usual.
     for (const live of ["EXPIRING_SOON", "VOIDABLE", "REFUNDABLE",
-      "NON_REFUNDABLE"]) {
+      "NON_REFUNDABLE", "CANCELLABLE", "CANCELABLE",
+      "NON_CANCELLABLE"]) {
       const provider = new AirdataDevBookProvider(CONFIG, (async () => ({
         ok: true, status: 200,
         json: async () => ({ ...QR_ORDER_RESPONSE, bookingStatus: live }),
