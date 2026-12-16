@@ -457,11 +457,11 @@ export default function SupportScreen(p: { onExit: () => void }) {
             <>
               <h3>Ca {detail.orderCode} — {supportStatusLabel(detail.status)}</h3>
               <dl className="order-facts">
-                <div><dt>Tuyến</dt><dd>{detail.route.origin} → {detail.route.destination}</dd></div>
-                <div><dt>Ngày bay</dt><dd>{detail.departureDate
+                <div><dt>{supportTotalLabel(detail.operations.payment, "Tuyến")}</dt><dd>{detail.route.origin} → {detail.route.destination}</dd></div>
+                <div><dt>{supportTotalLabel(detail.operations.payment, "Ngày bay")}</dt><dd>{detail.departureDate
                   ? formatDateVi(`${detail.departureDate}T00:00:00`) : "—"}</dd></div>
                 <div><dt>{supportTotalLabel(detail.operations.payment, "PNR (đã che)")}</dt><dd>{detail.pnrMasked ?? "Chưa có"}</dd></div>
-                <div><dt>Liên hệ (đã che)</dt><dd>{detail.contactMasked}</dd></div>
+                <div><dt>{supportTotalLabel(detail.operations.payment, "Liên hệ (đã che)")}</dt><dd>{detail.contactMasked}</dd></div>
                 <div><dt>{supportTotalLabel(detail.operations.payment, "Tổng tiền")}</dt><dd>{formatVnd(detail.totalPriceVnd)}</dd></div>
                 {typeof detail.bookedTotalPriceVnd === "number" && (
                   <div><dt>{supportTotalLabel(detail.operations.payment, "Tổng hãng xác nhận")}</dt><dd>{formatVnd(detail.bookedTotalPriceVnd)}
@@ -480,15 +480,15 @@ export default function SupportScreen(p: { onExit: () => void }) {
                   <dd>{detail.payBy &&
                   !supportFullyRefunded(detail.operations.payment)
                   ? formatDateTimeVi(detail.payBy) : "—"}</dd></div>
-                <div><dt>Lần kiểm tra cuối</dt><dd>{supportLastCheckedAt(detail)
+                <div><dt>{supportTotalLabel(detail.operations.payment, "Lần kiểm tra cuối")}</dt><dd>{supportLastCheckedAt(detail)
                   ? formatDateTimeVi(supportLastCheckedAt(detail) as string)
                   : "Chưa kiểm tra với hãng"}</dd></div>
-                <div><dt>Người phụ trách</dt><dd>{detail.assignee ?? "Chưa ai nhận"}</dd></div>
+                <div><dt>{supportTotalLabel(detail.operations.payment, "Người phụ trách")}</dt><dd>{detail.assignee ?? "Chưa ai nhận"}</dd></div>
               </dl>
               {/* #503: section heading reference-only after refund. */}
               <h4>{supportTotalLabel(detail.operations.payment, "Vận hành tiền / vé")}</h4>
               <dl className="order-facts">
-                <div><dt>Tiền</dt><dd>
+                <div><dt>{supportTotalLabel(detail.operations.payment, "Tiền")}</dt><dd>
                   {supportPaymentStateLabel(detail.operations.payment.state)}
                   {detail.operations.payment.resultAt
                     ? ` · ghi nhận ${formatDateTimeVi(detail.operations.payment.resultAt)}`
@@ -506,7 +506,7 @@ export default function SupportScreen(p: { onExit: () => void }) {
                   <dd>{supportProviderPaidNotHeld(detail.operations.payment)
                     ? "Chưa xác nhận số tiền"
                     : formatVnd(detail.operations.payment.refundableVnd)}</dd></div>
-                <div><dt>Vé</dt><dd>{supportTicketingStateLabel(detail.operations.ticketing.state)}</dd></div>
+                <div><dt>{supportTotalLabel(detail.operations.payment, "Vé")}</dt><dd>{supportTicketingStateLabel(detail.operations.ticketing.state)}</dd></div>
                 {/* #497: doc label reference-only after refund. */}
                 {detail.operations.ticketing.documents.length > 0 && (
                   <div><dt>{supportTotalLabel(detail.operations.payment, "Chứng từ (đã che)")}</dt><dd>
@@ -516,7 +516,7 @@ export default function SupportScreen(p: { onExit: () => void }) {
                   </dd></div>
                 )}
                 {detail.operations.queues.length > 0 && (
-                  <div><dt>Hàng chờ</dt><dd>
+                  <div><dt>{supportTotalLabel(detail.operations.payment, "Hàng chờ")}</dt><dd>
                     {detail.operations.queues
                       .map((q) => SUPPORT_QUEUES.find((x) => x.id === q)?.label ?? q)
                       .join(" · ")}
