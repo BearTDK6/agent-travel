@@ -665,6 +665,38 @@ export function parseBookingResponse(body: unknown): ParsedBooking | null {
   // not block the real root fallback (same class as blank strings).
   const pricingRecs = sources.map(
     (s) => (isRec(s.pricingInfo) ? s.pricingInfo : {}));
+  const recList = (v: unknown): Rec[] =>
+    (Array.isArray(v) ? v : [v]).filter(isRec);
+  // #171: spec §3.3 puts pricingInfo {currency, netFare, tax,
+  // total} on each paxLists[] passenger, not (only) on the
+  // booking — a retrieve carrying per-passenger pricing but no
+  // paymentAmount/totalAmountToBePaid parsed fareTotalVnd=null,
+  // losing price-mismatch detection after QR payment. Sum one
+  // source's passengers only when EVERY passenger carries a
+  // positive VND total: a partial sum understates the fare and
+  // would invent a price delta, so an incomplete/garbage source
+  // falls through to the next candidate / priceHold.
+  let paxFareTotal = 0;
+  for (const raw of sources.map((s) => s.paxLists)) {
+    const pax = recList(raw);
+    if (!pax.length) continue;
+    let sum = 0;
+    let complete = true;
+    for (const p of pax) {
+      const pricing = isRec(p.pricingInfo) ? p.pricingInfo : null;
+      const currency = pricing ? str(pricing.currency).trim() : "";
+      const total = pricing ? amount(pricing.total) : 0;
+      if (!total || (currency && currency.toUpperCase() !== "VND")) {
+        complete = false;
+        break;
+      }
+      sum += total;
+    }
+    if (complete && sum > 0 && sum <= Number.MAX_SAFE_INTEGER) {
+      paxFareTotal = sum;
+      break;
+    }
+  }
   // #171: amounts may arrive as numeric strings (as the QR amount
   // can); a string/negative/sub-đồng paymentAmount must not hide
   // the fare total — bookedTotal/priceDelta drive price-mismatch
@@ -677,6 +709,7 @@ export function parseBookingResponse(body: unknown): ParsedBooking | null {
     sources.reduce((acc, s) => acc || amount(s.paymentAmount), 0) ||
     sources.reduce((acc, s) => acc || amount(s.totalAmountToBePaid), 0) ||
     pricingRecs.reduce((acc, s) => acc || amount(s.total), 0) ||
+    paxFareTotal ||
     sources.reduce((acc, s) => acc || amount(s.priceHold), 0);
   // #171: a non-empty but contentless array is still no data —
   // paxLists [null] counted as one passenger and hid the real root
@@ -692,8 +725,6 @@ export function parseBookingResponse(body: unknown): ParsedBooking | null {
   // silently skipped the passenger/flight mismatch checks after
   // QR payment. Normalize to a candidate list; contentless
   // records still fall through to the next source.
-  const recList = (v: unknown): Rec[] =>
-    (Array.isArray(v) ? v : [v]).filter(isRec);
   let passengerCount: number | null = null;
   for (const raw of sources.map((s) => s.paxLists)) {
     const count = recList(raw).length;

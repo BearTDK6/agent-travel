@@ -1133,6 +1133,42 @@ describe("AirdataDevBookProvider (#162)", () => {
     })).toBeNull();
   });
 
+  it("per-passenger pricingInfo totals sum to the fare total (#171)", () => {
+    // Spec §3.3: pricingInfo sits on each paxLists[] passenger.
+    // A retrieve with only that (no paymentAmount) must still
+    // yield the fare total for price-mismatch detection.
+    expect(parseBookingResponse({
+      bookingCode: "DRAFT-TEST1",
+      paxLists: [
+        { pricingInfo: { currency: "VND", total: 1000000 } },
+        { pricingInfo: { total: "940362" } },
+      ],
+    })?.fareTotalVnd).toBe(1940362);
+    // Lone-record paxLists (QA #300 cardinality) sums too.
+    expect(parseBookingResponse({
+      bookingCode: "DRAFT-TEST1",
+      paxLists: { pricingInfo: { currency: "vnd", total: 970181 } },
+    })?.fareTotalVnd).toBe(970181);
+    // Incomplete/garbage/non-VND passenger pricing is no total:
+    // a partial sum would invent a price delta, so priceHold wins.
+    for (const paxLists of [
+      [{ pricingInfo: { total: 1000000 } }, {}],
+      [{ pricingInfo: { total: 1000000 } },
+        { pricingInfo: { total: -5 } }],
+      [{ pricingInfo: { currency: "USD", total: 80 } }],
+      [{ pricingInfo: { total: "garbage" } }],
+    ]) {
+      expect(parseBookingResponse({
+        bookingCode: "DRAFT-TEST1", paxLists, priceHold: 1200000,
+      })?.fareTotalVnd).toBe(1200000);
+    }
+    // An explicit paymentAmount still wins over the pax sum.
+    expect(parseBookingResponse({
+      bookingCode: "DRAFT-TEST1", paymentAmount: 1500000,
+      paxLists: [{ pricingInfo: { total: 1000000 } }],
+    })?.fareTotalVnd).toBe(1500000);
+  });
+
   it("thousands-grouped string amounts parse as VND, not decimals (#171)", () => {
     // Number("1.940.362") is 1.94: a 2đ fare total / QR amount.
     for (const paymentAmount of ["1.940.362", "1,940,362", "1 940 362"]) {
