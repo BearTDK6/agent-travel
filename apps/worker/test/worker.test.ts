@@ -571,7 +571,17 @@ class FakeDb implements Db {
     // notification wording depends on it — enqueueHeldNotifications).
     if (sql.startsWith("UPDATE orders SET provider_payment_status")) {
       const [orderId, status] = params as [string, string | null];
-      this.mustOrder(orderId).provider_payment_status = status;
+      const order = this.mustOrder(orderId);
+      // QA #290: mirror the SQL CASE guard — only when the real SQL
+      // carries it, a stored PAID-like status survives a later
+      // non-PAID-like (FAILED/UNPAID/null) write.
+      const paidLike = (s: string | null) =>
+        ["PAID", "SUCCESS", "COMPLETED"].includes(
+          (s ?? "").trim().toUpperCase());
+      if (!(sql.includes("CASE") && paidLike(order.provider_payment_status) &&
+            !paidLike(status))) {
+        order.provider_payment_status = status;
+      }
       return { rows: [], rowCount: 1 };
     }
     if (sql.startsWith("SELECT provider_payment_status, pnr, price_mismatch_at")) {
@@ -1049,6 +1059,48 @@ describe("processOnce", () => {
     ]);
     // A rejected order is terminal for the worker: no reprocessing.
     expect(await processOnce(db, at(60_000))).toEqual({ action: "idle" });
+  });
+
+  it("PAID-then-cancelled: FAILED never downgrades stored PAID (QA #290)", async () => {
+    // #171: the QR was paid (PAID stored), then the provider reports
+    // the booking cancelled with paymentStatus FAILED. The PAID
+    // evidence must survive for support / rejection-email wording;
+    // the booking code is still recorded and the notice queued.
+    const db = new FakeDb();
+    const { order } = seed(db, {}, { provider_payment_status: "PAID" });
+    const provider: HoldProvider = {
+      needsBookingInput: false,
+      async book() {
+        return {
+          outcome: "rejected", pnr: null, confirmedTotalVnd: null,
+          priceDeltaVnd: null, reason: "AIRDATA_BOOK_CANCELLED",
+          providerBookingCode: "DRAFT-290",
+          providerPaymentStatus: "FAILED",
+          legs: [{
+            direction: "outbound", status: "REJECTED", pnr: null,
+            holdCode: null, totalPriceVnd: 1_450_000,
+            departureAt: null, reason: "AIRDATA_BOOK_CANCELLED",
+            scheduleChanged: false,
+          }],
+        };
+      },
+      async lookup() { throw new Error("not called"); },
+      async retrieve() { throw new Error("not called"); },
+    };
+
+    expect(await processOnce(db, T0, provider))
+      .toMatchObject({ action: "rejected" });
+    expect(order.status).toBe("REJECTED");
+    expect(order.provider_payment_status).toBe("PAID");
+    expect(order.provider_booking_code).toBe("DRAFT-290");
+    expect(db.notifications.map((n) => n.kind)).toEqual(["ORDER_REJECTED"]);
+
+    // A not-yet-paid status still updates normally (PENDING -> FAILED).
+    const db2 = new FakeDb();
+    const seeded2 = seed(db2, {}, { provider_payment_status: "PENDING_PAYMENT" });
+    expect(await processOnce(db2, T0, provider))
+      .toMatchObject({ action: "rejected" });
+    expect(seeded2.order.provider_payment_status).toBe("FAILED");
   });
 
   it("sold-out reaching the worker is also REJECTED (defensive)", async () => {

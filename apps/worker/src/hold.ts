@@ -1298,14 +1298,27 @@ async function loadBookingInput(
 
 /** #171: record the provider paymentStatus in the same transaction
  * as the state it came with. Undefined (fake) writes nothing; a
- * known status overwrites (PENDING_PAYMENT -> PAID after QR). */
+ * known status overwrites (PENDING_PAYMENT -> PAID after QR).
+ * QA #290: a stored PAID-like status is never downgraded — a later
+ * FAILED/UNPAID/null read (PAID-then-cancelled) must not erase the
+ * payment evidence support and the rejection email rely on, nor
+ * re-invite a QR payment. PAID-like set mirrors isProviderPaidStatus
+ * in notify.ts (keep the two in step). */
 async function recordProviderPaymentStatus(
   client: DbClient, orderId: string,
   status: string | null | undefined,
 ): Promise<void> {
   if (status === undefined) return;
   await client.query(
-    "UPDATE orders SET provider_payment_status = $2 WHERE id = $1",
+    `UPDATE orders SET provider_payment_status = CASE
+       WHEN upper(trim(COALESCE(provider_payment_status, '')))
+              IN ('PAID', 'SUCCESS', 'COMPLETED')
+            AND upper(trim(COALESCE($2, '')))
+              NOT IN ('PAID', 'SUCCESS', 'COMPLETED')
+         THEN provider_payment_status
+       ELSE $2
+     END
+     WHERE id = $1`,
     [orderId, status],
   );
 }
