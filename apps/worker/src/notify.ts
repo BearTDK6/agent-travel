@@ -553,6 +553,10 @@ export function renderNotification(
         body: [
           `Đơn ${payload.maskedOrderCode}${route}${depart} không còn chờ thanh toán QR.`,
           refundLine,
+          // #447: a QR order paid then refunded may already carry
+          // an airline booking code — warn not to fly on it, same
+          // as ORDER_HELD (#401) / HOLD_EXPIRY_REMINDER (#407).
+          ...(refundHoldWarning ? [refundHoldWarning] : []),
           ...(manualLine ? [manualLine] : []),
           total,
           support,
