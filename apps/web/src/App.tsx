@@ -3087,7 +3087,7 @@ function LookupScreen(p: { config: SystemConfig; onNewBooking: () => void }) {
             tự đóng và cần nhập lại mã OTP. Mã đơn <strong>{order.orderCode}</strong> vẫn
             dùng để tra cứu lại hoặc cung cấp cho hỗ trợ.</p>
           <p><strong>Bước tiếp theo:</strong> {orderStatusGuidance({ ...order, confirmationComplete: Boolean(order.pnr?.trim() && order.bookedTotalPriceVnd !== null) }).nextStep}</p>
-          {order.status === "HELD" && (
+          {order.status === "HELD" && !isProviderPaidNotHeld(order) && (
             <p><strong>{isProviderPaid(order)
               ? PROVIDER_PAID_NOT_TICKETED_NOTICE
               : HELD_NOT_PAID_NOT_TICKETED_NOTICE}</strong></p>
@@ -3100,7 +3100,7 @@ function LookupScreen(p: { config: SystemConfig; onNewBooking: () => void }) {
           )}
         </div>
         {(order.paymentBlocked || order.scheduleChanged || order.priceMismatch) &&
-          !isProviderPaid(order) && !isProviderPaidNotHeld(order) && (
+          !lookupProviderPaid(order) && (
           <p className="alert warn" role="alert">
             Đơn đang cần bộ phận hỗ trợ kiểm tra
             {order.scheduleChanged ? " (giờ bay đã thay đổi)" : ""}
@@ -3189,8 +3189,10 @@ function LookupScreen(p: { config: SystemConfig; onNewBooking: () => void }) {
           <button type="button" className="btn ghost" onClick={startOver}>Tra cứu đơn khác</button>
           <button type="button" className="btn ghost" onClick={p.onNewBooking}>Đặt chuyến mới</button>
         </div>
-        <p className="muted">Tra cứu chỉ để xem đơn — thanh toán/giữ chỗ vẫn thực hiện trên
-          thiết bị đã đặt vé hoặc qua {p.config.supportChannelLabel}.</p>
+        <p className="muted">{lookupProviderPaid(order)
+          ? "Tra cứu chỉ để xem đơn — thanh toán đã được hãng/agency ghi nhận, vui lòng không thanh toán lại."
+          : <>Tra cứu chỉ để xem đơn — thanh toán/giữ chỗ vẫn thực hiện trên
+            thiết bị đã đặt vé hoặc qua {p.config.supportChannelLabel}.</>}</p>
       </section>
     );
   }

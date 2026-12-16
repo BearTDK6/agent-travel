@@ -248,4 +248,26 @@ describe("lookup view provider-paid (#171)", () => {
     expect(box).toContain('order.paymentStatus.status !== "PAID"');
     expect(box).toContain("không thanh toán lại");
   });
+
+  it("QA #322: HELD notice, blocked alert and footer never claim unpaid once paid", () => {
+    const app = readFileSync(
+      new URL("../src/App.tsx", import.meta.url), "utf8");
+    const lookup = app.slice(app.indexOf("function LookupScreen"));
+    // HELD paid without PNR: guidance already says paid-not-held, so
+    // the "chưa được thu tiền" notice must not render alongside it.
+    expect(lookup).toContain(
+      'order.status === "HELD" && !isProviderPaidNotHeld(order)');
+    // Blocked alert: TICKETED+paid is neither isProviderPaid nor
+    // paid-not-held, so the gate is lookupProviderPaid (any state).
+    const alertStart = lookup.indexOf("order.paymentBlocked ||");
+    const alert = lookup.slice(alertStart, lookup.indexOf("</p>", alertStart));
+    expect(alert).toContain("!lookupProviderPaid(order)");
+    expect(alert).toContain("vui lòng chưa thanh toán");
+    // Footer must not point a paid traveller at paying on the
+    // booking device.
+    const footer = lookup.slice(lookup.indexOf("Tra cứu chỉ để xem đơn"));
+    expect(footer).toContain("không thanh toán lại");
+    expect(footer.indexOf("không thanh toán lại"))
+      .toBeLessThan(footer.indexOf("thiết bị đã đặt vé"));
+  });
 });
