@@ -593,6 +593,84 @@ describe("AirdataDevBookProvider (#162)", () => {
     }
   });
 
+  it("paid evidence is not dropped: isPaidFull + Order paymentStatus (#171)", async () => {
+    // BookingInfo.isPaidFull (spec) with no Order paymentStatus:
+    // a paid QR order must not look unpaid.
+    for (const isPaidFull of [true, " true ", 1]) {
+      expect(parseBookingResponse({
+        bookingCode: "DRAFT-TEST1", isPaidFull,
+      })?.paymentStatus).toBe("DONE");
+    }
+    // Root/body fallback; garbage falls through, definite false wins.
+    expect(parseBookingResponse({
+      data: { booking: { bookingCode: "DRAFT-TEST1", isPaidFull: "yes" },
+        isPaidFull: true },
+    })?.paymentStatus).toBe("DONE");
+    expect(parseBookingResponse({
+      data: { booking: { bookingCode: "DRAFT-TEST1", isPaidFull: false },
+        isPaidFull: true },
+    })?.paymentStatus).toBe("");
+    // False/garbage invents nothing; a declared status is never
+    // overwritten (CANCELED stays visible, PENDING stays declared).
+    for (const isPaidFull of [false, "false", 0, "yes", null]) {
+      expect(parseBookingResponse({
+        bookingCode: "DRAFT-TEST1", isPaidFull,
+      })?.paymentStatus).toBe("");
+    }
+    expect(parseBookingResponse({
+      bookingCode: "DRAFT-TEST1", paymentStatus: "CANCELED",
+      isPaidFull: true,
+    })?.paymentStatus).toBe("CANCELED");
+    expect(parseBookingResponse({
+      bookingCode: "DRAFT-TEST1", paymentStatus: "PENDING_PAYMENT",
+      isPaidFull: true,
+    })?.paymentStatus).toBe("PENDING_PAYMENT");
+    // Placeholder paymentStatus is blank, so isPaidFull still counts.
+    expect(parseBookingResponse({
+      bookingCode: "DRAFT-TEST1", paymentStatus: "N/A", isPaidFull: true,
+    })?.paymentStatus).toBe("DONE");
+
+    // Retrieve: Order DONE (QR scanned, no PNR yet) wins over the
+    // booking's PENDING_PAYMENT and no QR is handed back.
+    const retrieveWith = async (booking: unknown, order: unknown) => {
+      const provider = new AirdataDevBookProvider(CONFIG,
+        (async (url: string) => ({
+          ok: true, status: 200,
+          json: async () => (url.includes("/order/") ? order : booking),
+        })) as unknown as typeof fetch);
+      return provider.retrieve("DRAFT-TEST1", {
+        orderTotalVnd: INPUT.orderTotalVnd,
+        serviceFeeVnd: INPUT.serviceFeeVnd,
+      });
+    };
+    const booking = { ...DRAFT_RESPONSE, orderId: 424242 };
+    expect(await retrieveWith(booking, {
+      ...QR_ORDER_RESPONSE, paymentStatus: "DONE",
+    })).toMatchObject({
+      found: true, kind: "awaiting-payment", paymentStatus: "DONE",
+      paymentInstructions: null,
+    });
+    // Order CANCELED is a dead draft, not a QR invite.
+    expect(await retrieveWith(booking, {
+      ...QR_ORDER_RESPONSE, paymentStatus: "CANCELED",
+    })).toMatchObject({
+      found: true, kind: "rejected", paymentStatus: "CANCELED",
+      paymentInstructions: null, reason: "AIRDATA_BOOKING_CANCELLED",
+    });
+    // An ordinary Order status never downgrades a paid booking,
+    // and only fills a blank booking status.
+    expect(await retrieveWith(
+      { ...booking, paymentStatus: undefined, isPaidFull: true },
+      { ...QR_ORDER_RESPONSE, paymentStatus: "PENDING_PAYMENT" },
+    )).toMatchObject({ paymentStatus: "DONE", paymentInstructions: null });
+    expect(await retrieveWith(
+      { ...booking, paymentStatus: undefined },
+      { ...QR_ORDER_RESPONSE, paymentStatus: "CONFIRMING" },
+    )).toMatchObject({
+      paymentStatus: "CONFIRMING", paymentInstructions: QR_INSTRUCTIONS,
+    });
+  });
+
   it("parseBookingResponse tolerates nested booking shape", () => {
     const parsed = parseBookingResponse({ booking: DRAFT_RESPONSE });
     expect(parsed?.bookingCode).toBe("DRAFT-TEST1");

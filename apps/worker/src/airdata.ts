@@ -352,6 +352,24 @@ export function parsePaymentInstructions(
   return null;
 }
 
+/** #171: paymentStatus from a GET /order/{id} body, or "". The
+ *  Order object sits at the root (dev-verified); nested wrappers
+ *  are tolerated like parsePaymentInstructions. */
+function parseOrderPaymentStatus(body: unknown): string {
+  if (!isRec(body)) return "";
+  const data = isRec(body.data) ? body.data : null;
+  const candidates: unknown[] = [
+    body, body.order, body.booking,
+    data, data?.order, data?.booking,
+  ];
+  for (const candidate of candidates) {
+    if (!isRec(candidate)) continue;
+    const status = firstNonBlank(candidate.paymentStatus);
+    if (status) return status;
+  }
+  return "";
+}
+
 function firstRec(...values: unknown[]): Rec {
   for (const v of values) if (isRec(v)) return v;
   return {};
@@ -385,6 +403,27 @@ function firstCode(max: number, ...values: unknown[]): string | null {
     if (s) return s;
   }
   return null;
+}
+
+/** #171: provider paymentStatus values that mean the money was
+ *  already taken (mirror of notify.isProviderPaidStatus; DONE is
+ *  the Airdata Order enum's paid state). */
+const PAID_STATUS_RE = /^(PAID|SUCCESS|COMPLETED|DONE)$/;
+const isPaidStatus = (s: string): boolean =>
+  PAID_STATUS_RE.test(s.trim().toUpperCase());
+
+/** #171: a definite boolean, or undefined for garbage. The spec's
+ *  BookingInfo.isPaidFull may arrive as boolean/"true"/1; a string
+ *  "false"/0 is a definite false, anything else is no data and the
+ *  next candidate counts. */
+function boolOrUndefined(v: unknown): boolean | undefined {
+  if (typeof v === "boolean") return v;
+  if (v === 1) return true;
+  if (v === 0) return false;
+  const s = str(v).trim().toLowerCase();
+  if (s === "true") return true;
+  if (s === "false") return false;
+  return undefined;
 }
 
 /** #171: canonical flight-number digits, or "" when the value is
@@ -570,8 +609,26 @@ export function parseBookingResponse(body: unknown): ParsedBooking | null {
       booking.status, booking.bookingStatus, booking.statusCode,
       root.status, root.bookingStatus, root.statusCode,
       body.status, body.bookingStatus, body.statusCode),
-    paymentStatus: firstNonBlank(
-      booking.paymentStatus, root.paymentStatus, body.paymentStatus),
+    paymentStatus: (() => {
+      const declared = firstNonBlank(
+        booking.paymentStatus, root.paymentStatus, body.paymentStatus);
+      if (declared) return declared;
+      // #171: paymentStatus is an Order field; a booking retrieve
+      // carries BookingInfo.isPaidFull instead (spec §3.3), which
+      // nothing read — isPaidFull:true with no paymentStatus left
+      // a paid QR order looking unpaid (second QR invite, no
+      // provider-paid notice/support state). The first definite
+      // boolean wins (booking -> root -> body); only a true with
+      // NO declared status synthesizes DONE, so a declared
+      // CANCELED/PENDING_PAYMENT is never overwritten and a false
+      // (possibly partial) invents nothing.
+      for (const raw of [booking.isPaidFull, root.isPaidFull,
+        body.isPaidFull]) {
+        const paidFull = boolOrUndefined(raw);
+        if (paidFull !== undefined) return paidFull ? "DONE" : "";
+      }
+      return "";
+    })(),
     paymentInstructions: parsePaymentInstructions(body),
     orderId,
     pnr,
@@ -688,7 +745,9 @@ export class AirdataDevBookProvider {
       kind: held ? "held" : "awaiting-payment",
       bookingCode: parsed.bookingCode,
       paymentStatus: normalizePaymentStatus(parsed.paymentStatus),
-      paymentInstructions: parsed.paymentInstructions,
+      // #171: already paid (e.g. isPaidFull) — no scannable QR.
+      paymentInstructions: isPaidStatus(parsed.paymentStatus)
+        ? null : parsed.paymentInstructions,
       pnr: parsed.pnr,
       holdUntil: parsed.holdUntil,
       ...this.totals(parsed, input),
@@ -763,7 +822,9 @@ export class AirdataDevBookProvider {
     // (verified dev 2026-12-16). A failed order read must NOT fail
     // the retrieve — instructions just stay null and the stored QR
     // (from book) is kept by the caller.
-    let paymentInstructions = parsed.paymentInstructions;
+    let paymentInstructions = isPaidStatus(parsed.paymentStatus)
+      ? null : parsed.paymentInstructions;
+    let paymentStatus = parsed.paymentStatus;
     if (!held && parsed.orderId) {
       paymentInstructions = null;
       try {
@@ -772,6 +833,36 @@ export class AirdataDevBookProvider {
         );
         if (order.status === 200) {
           paymentInstructions = parsePaymentInstructions(order.body);
+          // #171: the Order lookup is the payment authority, but
+          // only its QR fields were read — paymentStatus DONE
+          // (QR scanned, PNR not back yet) was dropped, so the
+          // order stayed awaiting-payment WITH a fresh QR inviting
+          // a second payment, and Order CANCELED was dropped too.
+          // A paid/cancelled Order status wins over the booking's;
+          // an ordinary one (PENDING_PAYMENT/CONFIRMING) only fills
+          // a blank, and a paid booking status is never downgraded.
+          const orderStatus = parseOrderPaymentStatus(order.body);
+          if (orderStatus && (isPaidStatus(orderStatus) ||
+              CANCELLED_RE.test(orderStatus) || !paymentStatus)) {
+            if (!(isPaidStatus(paymentStatus) &&
+                !isPaidStatus(orderStatus) &&
+                !CANCELLED_RE.test(orderStatus))) {
+              paymentStatus = orderStatus;
+            }
+          }
+          if (CANCELLED_RE.test(paymentStatus)) {
+            return {
+              found: true, kind: "rejected",
+              bookingCode: parsed.bookingCode,
+              paymentStatus: normalizePaymentStatus(paymentStatus),
+              paymentInstructions: null,
+              pnr: null, holdUntil: null, bookedTotalVnd: null,
+              priceDeltaVnd: null, reason: "AIRDATA_BOOKING_CANCELLED",
+              sourceVersion,
+            };
+          }
+          // Already paid: never hand back a scannable QR.
+          if (isPaidStatus(paymentStatus)) paymentInstructions = null;
         }
       } catch {
         paymentInstructions = null;
@@ -781,7 +872,7 @@ export class AirdataDevBookProvider {
       found: true,
       kind: held ? "held" : "awaiting-payment",
       bookingCode: parsed.bookingCode,
-      paymentStatus: normalizePaymentStatus(parsed.paymentStatus),
+      paymentStatus: normalizePaymentStatus(paymentStatus),
       paymentInstructions,
       pnr: parsed.pnr,
       holdUntil: parsed.holdUntil,
