@@ -21,7 +21,7 @@ describe("#359 refunded guidance", () => {
     expect(g.nextStep).toContain("không dựa vào đơn này để làm thủ tục bay");
     expect(g.nextStep).not.toContain("Vé chưa được xuất");
     expect(g.mayPay).toBe(false);
-    expect(g.doNotRebook).toBe(true);
+    expect(g.doNotRebook).toBe(false); // #397 full refund may rebook
   });
 
   it("TICKETED refunded never reads as ticketed success", () => {

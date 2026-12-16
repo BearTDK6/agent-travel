@@ -762,16 +762,22 @@ export const PROVIDER_PAID_NOT_TICKETED_NOTICE =
 /** #359: recorded-refund guidance, channel-true like the API
  *  nextStep — the manual-agency claim only when an agency refund
  *  was recorded (#349), never for gateway money. */
+/** #397: a fully recorded refund must not forbid rebooking — the
+ *  API nextStep (#395), email (#361/#383) and lookup footer (#387)
+ *  already allow a new trip; only paying again for THIS order and
+ *  flying on it stay forbidden. Recorded is not banked. */
 export const AGENCY_REFUNDED_NOTICE =
   "Agency đã ghi nhận hoàn thủ công đủ cho đơn này — vui lòng " +
-  "KHÔNG thanh toán lại, không đặt lại và không dựa vào đơn này " +
-  "để làm thủ tục bay. Nếu cần hỗ trợ thêm, vui lòng liên hệ " +
-  "kênh hỗ trợ kèm mã đơn.";
+  "KHÔNG thanh toán lại cho đơn này và không dựa vào đơn này " +
+  "để làm thủ tục bay. Nếu vẫn cần đi, bạn có thể đặt chuyến " +
+  "mới. Nếu cần hỗ trợ thêm, vui lòng liên hệ kênh hỗ trợ kèm " +
+  "mã đơn.";
 export const REFUNDED_NOTICE =
   "Khoản hoàn của đơn này đã được ghi nhận đầy đủ — vui lòng " +
-  "KHÔNG thanh toán lại, không đặt lại và không dựa vào đơn này " +
-  "để làm thủ tục bay. Nếu cần hỗ trợ thêm, vui lòng liên hệ " +
-  "kênh hỗ trợ kèm mã đơn.";
+  "KHÔNG thanh toán lại cho đơn này và không dựa vào đơn này " +
+  "để làm thủ tục bay. Nếu vẫn cần đi, bạn có thể đặt chuyến " +
+  "mới. Nếu cần hỗ trợ thêm, vui lòng liên hệ kênh hỗ trợ kèm " +
+  "mã đơn.";
 export const AGENCY_REFUND_PROCESSING_NOTICE =
   "Agency đã ghi nhận hoàn thủ công một phần cho đơn này; phần " +
   "còn lại (nếu có) vẫn xử lý thủ công qua agency theo điều kiện " +
@@ -2135,7 +2141,9 @@ export function orderStatusGuidance(order: {
     return {
       label: refundBanner.label,
       nextStep: refundBanner.notice,
-      doNotRebook: true,
+      // #397: full refund may book a new trip (mirrors API #395);
+      // a partial refund keeps the guard while support owns rest.
+      doNotRebook: order.confirmation?.stage !== "refunded",
       mayPay: false,
     };
   }
