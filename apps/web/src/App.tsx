@@ -2318,7 +2318,8 @@ function ConfirmationPanel(p: {
       {c.refundedTotalVnd > 0 && (
         <p>Số tiền đã ghi nhận hoàn: <strong>{formatVnd(c.refundedTotalVnd)}</strong>
           {c.payment && c.refundedTotalVnd < c.payment.amountVnd && (
-            <> trên tổng đã thanh toán <strong>{formatVnd(c.payment.amountVnd)}</strong></>
+            <> trên {orderTotalLabel({ confirmation: c }, "tổng đã thanh toán")}{" "}
+              <strong>{formatVnd(c.payment.amountVnd)}</strong></>
           )}.</p>
       )}
       {c.ticketingStatus === "failed" && view.stage === "payment-received" && (

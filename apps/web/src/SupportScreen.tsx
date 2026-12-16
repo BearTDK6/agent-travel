@@ -408,7 +408,8 @@ export default function SupportScreen(p: { onExit: () => void }) {
                     <small>
                       Tiền: {supportPaymentStateLabel(c.operations.payment.state)}
                       {c.operations.payment.paidAmountVnd > 0
-                        ? ` · đã thu ${formatVnd(c.operations.payment.paidAmountVnd)}`
+                        ? ` · ${supportTotalLabel(c.operations.payment,
+                            `đã thu ${formatVnd(c.operations.payment.paidAmountVnd)}`)}`
                         : ""}
                       {c.operations.payment.refundedTotalVnd > 0
                         ? ` · đã ghi hoàn ${formatVnd(c.operations.payment.refundedTotalVnd)}`
@@ -491,7 +492,7 @@ export default function SupportScreen(p: { onExit: () => void }) {
                 </dd></div>
                 {/* #171: provider-paid-not-held asserts no amount —
                     0 here must never read as "đã thu 0đ". */}
-                <div><dt>Đã thu</dt><dd>{supportProviderPaidNotHeld(
+                <div><dt>{supportTotalLabel(detail.operations.payment, "Đã thu")}</dt><dd>{supportProviderPaidNotHeld(
                   detail.operations.payment)
                   ? "Chưa xác nhận số tiền agency giữ"
                   : formatVnd(detail.operations.payment.paidAmountVnd)}</dd></div>
