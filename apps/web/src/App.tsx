@@ -2295,7 +2295,7 @@ function ConfirmationPanel(p: {
   );
   return (
     <div className="payment-box confirmation-box">
-      <h3>Xác nhận thanh toán &amp; vé</h3>
+      <h3>{orderTotalLabel({ confirmation: c }, "Xác nhận thanh toán & vé")}</h3>
       <p className="visually-hidden" role="status">Trạng thái xác nhận: {view.label}.</p>
       <ol className="confirmation-steps" aria-label="Tiến trình đơn">
         {view.steps.map((step) => (
@@ -2440,7 +2440,7 @@ function RetrieveComparisonPanel(p: { order: Order }) {
   const refundNote = retrieveComparisonRefundNote(p.order);
   return (
     <div className="payment-box retrieve-comparison">
-      <h3>Đối chiếu với hãng (Retrieve)</h3>
+      <h3>{orderTotalLabel(p.order, "Đối chiếu với hãng (Retrieve)")}</h3>
       <p className={view.matched ? "alert" : "alert warn"} role="status">
         <strong>{view.label}</strong> · mã đơn {view.orderCode} · trạng thái {view.status}
         {" · "}kiểm tra lúc {formatDateTimeVi(view.checkedAt)} (lần {view.retrieveVersion})
@@ -3280,7 +3280,7 @@ function LookupScreen(p: { config: SystemConfig; onNewBooking: () => void }) {
         </dl>
         {order.paymentStatus && (
           <div className="payment-box">
-            <h3>Thanh toán (chỉ xem)</h3>
+            <h3>{orderTotalLabel(order, "Thanh toán (chỉ xem)")}</h3>
             {lookupPaymentWording(order) &&
               (recordedRefundBanner(order) ||
                 order.paymentStatus.status !== "PAID") ? (
