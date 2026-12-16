@@ -433,16 +433,27 @@ function retrieveComparisonView(o: OrderRecord): RetrieveComparison | null {
   };
 }
 
-/** #171: QR payment instructions are exposed ONLY while the order is
- *  AWAITING_PAYMENT — once paid/held/expired the QR must never be
- *  shown again (a second scan would double-pay). Same gate for the
- *  owning-session view and the read-only lookup view. */
+/** #171: QR payment instructions are exposed ONLY while paying the
+ *  provider QR is actually the next step: AWAITING_PAYMENT, no
+ *  PAID-like provider payment recorded yet (still awaiting hold
+ *  confirmation — a second scan would double-pay), no
+ *  price-mismatch/schedule-change (the QR amount is stale), and
+ *  the known pay-by deadline not yet passed (the web panel already
+ *  hides the QR then; the API must not keep handing out a scannable
+ *  QR for a dead hold). Same gate for the owning-session view and
+ *  the read-only lookup view; mirrors payByDeadlineVisible. */
 function providerPaymentInstructionsView(
   o: OrderRecord,
 ): ProviderPaymentInstructions | null {
-  return o.status === "AWAITING_PAYMENT"
-    ? (o.providerPaymentInstructions ?? null)
-    : null;
+  if (o.status !== "AWAITING_PAYMENT") return null;
+  if (providerPaymentRecorded(o)) return null;
+  if (orderPriceMismatch(o) || orderScheduleChanged(o)) return null;
+  const deadline = o.payBy ?? o.holdUntil;
+  if (deadline) {
+    const deadlineMs = Date.parse(deadline);
+    if (!Number.isNaN(deadlineMs) && deadlineMs <= Date.now()) return null;
+  }
+  return o.providerPaymentInstructions ?? null;
 }
 
 function orderView(o: OrderRecord, confirmation: OrderConfirmationSummary): Order {

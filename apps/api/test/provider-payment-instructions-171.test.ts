@@ -253,6 +253,33 @@ describe("#171 provider payment instructions exposure", () => {
     expect((await expired.getOrder()).providerPaymentInstructions).toBeNull();
   });
 
+  it("#171: no QR while awaiting but paid/mismatched/changed/past deadline", async () => {
+    const { record, getOrder } = await awaitingOrder();
+    expect((await getOrder()).providerPaymentInstructions)
+      .toEqual(INSTRUCTIONS);
+
+    // Provider recorded the QR payment, hold not confirmed yet:
+    // payBy is masked (QA #316) and the QR itself must go too.
+    record.providerPaymentStatus = "PAID";
+    expect((await getOrder()).providerPaymentInstructions).toBeNull();
+    record.providerPaymentStatus = "PENDING_PAYMENT";
+
+    // Stale amount / changed schedule: scanning pays the old fare.
+    record.priceMismatchAt = "2026-12-16T00:00:00.000Z";
+    expect((await getOrder()).providerPaymentInstructions).toBeNull();
+    record.priceMismatchAt = null;
+    record.scheduleChangedAt = "2026-12-16T00:00:00.000Z";
+    expect((await getOrder()).providerPaymentInstructions).toBeNull();
+    record.scheduleChangedAt = null;
+
+    // Known deadline passed but status not swept to EXPIRED yet.
+    record.payBy = "2020-01-01T00:00:00.000Z";
+    expect((await getOrder()).providerPaymentInstructions).toBeNull();
+    record.payBy = "2027-01-01T00:00:00.000Z";
+    expect((await getOrder()).providerPaymentInstructions)
+      .toEqual(INSTRUCTIONS);
+  });
+
   it("stored JSONB is re-validated on read; migration adds the column", () => {
     expect(parseProviderPaymentInstructions(INSTRUCTIONS)).toEqual(INSTRUCTIONS);
     for (const bad of [
