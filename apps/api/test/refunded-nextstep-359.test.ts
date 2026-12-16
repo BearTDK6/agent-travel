@@ -57,11 +57,13 @@ describe("#359 refunded nextStep", () => {
     expect(actions).toEqual(["CONTACT_SUPPORT"]);
   });
 
-  it("gateway refund-processing keeps support wording, no agency claim", () => {
+  it("gateway refund-processing names the partial refund, no agency claim", () => {
     const { nextStep } = orderPresentation("HELD", {
       confirmationStage: "refund-processing", agencyRefundedTotalVnd: 0,
     });
-    expect(nextStep).toContain("đang chờ bộ phận hỗ trợ đối soát/xử lý hoàn");
+    // #441: names the recorded partial refund like the web banner.
+    expect(nextStep).toContain("Một phần tiền của đơn này đã được ghi nhận hoàn");
+    expect(nextStep).not.toContain("đối soát/xử lý hoàn");
     expect(nextStep).not.toContain("Agency");
   });
 

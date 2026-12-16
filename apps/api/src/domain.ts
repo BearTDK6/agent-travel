@@ -459,12 +459,24 @@ export function orderPresentation(
       ? " Vé đã xuất cho đơn này — vui lòng chưa dựa vào vé/đơn này " +
         "để làm thủ tục bay cho tới khi bộ phận hỗ trợ xác nhận."
       : null;
+    // #441: the web banner names a partial gateway refund (#437
+    // unticketed / #439 ticketed); this nextStep still read as
+    // plain payment reconciliation, and the unticketed branch on
+    // both rails never warned not to fly on the printed hold/PNR
+    // codes yet. Mirror the banner wording; the #329 support-owned
+    // non-refund branch below keeps its reconciliation wording.
+    const unticketedTail =
+      " Vui lòng chưa dựa vào mã/đơn này để làm thủ tục bay cho " +
+      "tới khi bộ phận hỗ trợ xác nhận.";
     return {
       nextStep: agency
         ? "Agency đã ghi nhận hoàn thủ công một phần cho đơn này; phần còn lại (nếu có) vẫn xử lý thủ công qua agency theo điều kiện gói cước, không cam kết trước số tiền/thời gian hoàn. Vui lòng KHÔNG thanh toán lại và không đặt lại — bộ phận hỗ trợ sẽ liên hệ với bạn." +
-          (ticketedTail ?? "")
-        : "Khoản thanh toán của đơn này đã được ghi nhận và đang chờ bộ phận hỗ trợ đối soát/xử lý hoàn. Vui lòng KHÔNG thanh toán lại và không đặt lại — bộ phận hỗ trợ sẽ liên hệ với bạn." +
-          (ticketedTail ?? " Đơn này chưa có vé."),
+          (ticketedTail ?? unticketedTail)
+        : "Một phần tiền của đơn này đã được ghi nhận hoàn; phần " +
+          "còn lại bộ phận hỗ trợ đang xử lý, không cam kết trước " +
+          "số tiền/thời gian hoàn. Vui lòng KHÔNG thanh toán lại " +
+          "và không đặt lại — bộ phận hỗ trợ sẽ liên hệ với bạn." +
+          (ticketedTail ?? " Đơn này chưa có vé." + unticketedTail),
       actions: ["CONTACT_SUPPORT"],
     };
   }
