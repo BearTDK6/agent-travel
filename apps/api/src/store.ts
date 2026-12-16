@@ -290,8 +290,12 @@ export function parseProviderPaymentInstructions(
     return null;
   }
   const amount = rec.paymentAmountVnd;
+  // #171: mirror the worker amount() rule — a sub-đồng value that
+  // rounds to 0 (0.4) is no amount, not a 0đ QR invite, and an
+  // amount past MAX_SAFE_INTEGER cannot be matched exactly.
   if (typeof amount !== "number" || !Number.isFinite(amount) ||
-      amount <= 0) {
+      Math.round(amount) < 1 ||
+      Math.round(amount) > Number.MAX_SAFE_INTEGER) {
     return null;
   }
   // QA #289: mirror the worker parse (#171) on this defensive read —

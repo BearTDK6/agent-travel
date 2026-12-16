@@ -163,6 +163,10 @@ describe("#171 provider payment instructions exposure", () => {
       { ...INSTRUCTIONS, qrCodeUrl: "http://example.invalid/qr.png" },
       { ...INSTRUCTIONS, qrCodeUrl: "javascript:alert(1)" },
       { ...INSTRUCTIONS, paymentAmountVnd: 0 },
+      // #171: sub-đồng rounds to 0 — no 0đ QR; past
+      // MAX_SAFE_INTEGER cannot be matched exactly.
+      { ...INSTRUCTIONS, paymentAmountVnd: 0.4 },
+      { ...INSTRUCTIONS, paymentAmountVnd: 1e20 },
       { ...INSTRUCTIONS, paymentAmountVnd: "1940362" },
       { qrCodeUrl: INSTRUCTIONS.qrCodeUrl },
     ]) {

@@ -143,6 +143,9 @@ describe("enqueueAwaitingPaymentNotification (#171)", () => {
       { ...VALID_QR, qrCodeUrl: "" },
       { ...VALID_QR, paymentAmountVnd: 0 },
       { ...VALID_QR, paymentAmountVnd: -1 },
+      // #171: sub-đồng rounds to 0 — no notice pointing at a 0đ QR.
+      { ...VALID_QR, paymentAmountVnd: 0.4 },
+      { ...VALID_QR, paymentAmountVnd: 1e20 },
       { ...VALID_QR, paymentAmountVnd: Number.NaN },
       { ...VALID_QR, paymentAmountVnd: "920181" },
     ];
@@ -343,7 +346,8 @@ describe("enqueueDueReminders awaiting-QR backfill (#171)", () => {
     expect(backfillSql).toContain("COALESCE(pay_by, hold_until) > $2::timestamptz");
     expect(paramsSeen[idx][1]).toEqual(NOW);
     expect(backfillSql).toContain("provider_payment_instructions ->> 'qrCodeUrl' LIKE 'https://%'");
-    expect(backfillSql).toContain("(provider_payment_instructions ->> 'paymentAmountVnd')::numeric > 0");
+    expect(backfillSql).toContain("(provider_payment_instructions ->> 'paymentAmountVnd')::numeric >= 0.5");
+    expect(backfillSql).toContain("(provider_payment_instructions ->> 'paymentAmountVnd')::numeric <= 9007199254740991");
     expect(backfillSql).toContain("LIMIT 20");
     const bound = paramsSeen[idx][0] as Date;
     expect(NOW.getTime() - bound.getTime())

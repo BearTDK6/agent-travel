@@ -97,6 +97,9 @@ describe("awaitingPaymentPanelView (#171)", () => {
       { ...instructions, qrCodeUrl: "https://user:pass@example.invalid/qr.png" },
       { ...instructions, paymentAmountVnd: 0 },
       { ...instructions, paymentAmountVnd: -1 },
+      // #171: sub-đồng rounds to 0 — never a QR labelled 0đ.
+      { ...instructions, paymentAmountVnd: 0.4 },
+      { ...instructions, paymentAmountVnd: 1e20 },
     ]) {
       const v = awaitingPaymentPanelView(
         { ...draft, providerPaymentInstructions: bad }, now);

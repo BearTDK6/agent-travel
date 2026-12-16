@@ -754,10 +754,14 @@ export function awaitingPaymentPanelView(order: {
   let qrCodeUrl: string | null = null;
   // #171: payment already recorded — suppress the QR entirely, even
   // a still-valid one, so nothing on the page invites paying again.
+  // #171: a sub-đồng amount that rounds to 0 (0.4) is no amount —
+  // never render a QR labelled 0đ; past MAX_SAFE_INTEGER the
+  // figure cannot be matched exactly either.
   if (!providerPaid && instructions && typeof instructions.qrCodeUrl === "string" &&
       typeof instructions.paymentAmountVnd === "number" &&
       Number.isFinite(instructions.paymentAmountVnd) &&
-      instructions.paymentAmountVnd > 0) {
+      Math.round(instructions.paymentAmountVnd) >= 1 &&
+      Math.round(instructions.paymentAmountVnd) <= Number.MAX_SAFE_INTEGER) {
     try {
       const url = new URL(instructions.qrCodeUrl.trim());
       if (url.protocol === "https:" && url.hostname &&

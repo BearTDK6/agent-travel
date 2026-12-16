@@ -697,7 +697,13 @@ export function hasValidProviderQrInstructions(value: unknown): boolean {
     return false;
   }
   const amount = rec.paymentAmountVnd;
-  return typeof amount === "number" && Number.isFinite(amount) && amount > 0;
+  // #171: mirror the worker amount() rule — a sub-đồng value that
+  // rounds to 0 (0.4) is no amount, not a 0đ QR the notice points
+  // at (burning the dedupe), and an amount past MAX_SAFE_INTEGER
+  // cannot be matched exactly.
+  return typeof amount === "number" && Number.isFinite(amount) &&
+    Math.round(amount) >= 1 &&
+    Math.round(amount) <= Number.MAX_SAFE_INTEGER;
 }
 
 /**
@@ -963,7 +969,8 @@ export async function enqueueDueReminders(db: Db, now: Date = new Date()): Promi
          AND jsonb_typeof(provider_payment_instructions -> 'qrCodeUrl') = 'string'
          AND provider_payment_instructions ->> 'qrCodeUrl' LIKE 'https://%'
          AND jsonb_typeof(provider_payment_instructions -> 'paymentAmountVnd') = 'number'
-         AND (provider_payment_instructions ->> 'paymentAmountVnd')::numeric > 0
+         AND (provider_payment_instructions ->> 'paymentAmountVnd')::numeric >= 0.5
+         AND (provider_payment_instructions ->> 'paymentAmountVnd')::numeric <= 9007199254740991
          AND NOT EXISTS (
            SELECT 1 FROM notification_outbox n
            WHERE n.dedupe_key = 'order:' || orders.id::text || ':AWAITING_PAYMENT_QR'
