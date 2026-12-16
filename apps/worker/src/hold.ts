@@ -862,6 +862,9 @@ export function airdataHoldProvider(
         return {
           outcome: "rejected", pnr: null, confirmedTotalVnd: null,
           priceDeltaVnd: null, reason: result.reason,
+          // #171: PAID-then-cancelled keeps its payment evidence.
+          providerBookingCode: result.bookingCode ?? null,
+          providerPaymentStatus: result.paymentStatus,
           legs: airdataLegs(ctx, "REJECTED", result.reason),
         };
       }
@@ -913,6 +916,8 @@ export function airdataHoldProvider(
         return {
           outcome: "rejected", pnr: null, confirmedTotalVnd: null,
           priceDeltaVnd: null, reason: result.reason,
+          providerBookingCode: result.bookingCode,
+          providerPaymentStatus: result.paymentStatus,
           legs: airdataLegs(ctx, "REJECTED", result.reason),
         };
       }
@@ -963,6 +968,8 @@ export function airdataHoldProvider(
           found: true, status: "REJECTED", pnr: null,
           confirmedTotalVnd: null, priceDeltaVnd: null,
           reason: result.reason, sourceVersion: result.sourceVersion,
+          providerBookingCode: result.bookingCode,
+          providerPaymentStatus: result.paymentStatus,
           legs: airdataLegs(ctx, "REJECTED", result.reason),
         };
       }
@@ -2215,6 +2222,12 @@ async function processRetrieve(client: DbClient, now: Date, provider: HoldProvid
     return { ...outcome, scenario: order.scenario };
   }
   await client.query(MARK_COMMAND_DONE_KEEP_VERSION_SQL, [order.command_id]);
+  // #171: PAID-then-cancelled keeps its payment evidence; a null
+  // status never erases a stored PAID.
+  if (providerState.providerPaymentStatus) {
+    await recordProviderPaymentStatus(
+      client, order.id, providerState.providerPaymentStatus);
+  }
   await upsertLegs(client, order.id, providerState.legs, legPricing, now);
   await client.query(INSERT_EVENT_SQL, [
     order.id,
@@ -2414,6 +2427,18 @@ export async function processOnce(
           lookup.reason ?? "PROVIDER_REJECTED",
         ]);
         await upsertLegs(client, cmd.order_id, lookup.legs, pricing, now);
+        // #171: record PAID-then-cancelled evidence before the
+        // notice is queued (wording/support queue see the payment).
+        if (lookup.providerBookingCode) {
+          await client.query(
+            "UPDATE orders SET provider_booking_code = COALESCE(provider_booking_code, $2) WHERE id = $1",
+            [cmd.order_id, lookup.providerBookingCode],
+          );
+        }
+        if (lookup.providerPaymentStatus) {
+          await recordProviderPaymentStatus(
+            client, cmd.order_id, lookup.providerPaymentStatus);
+        }
         // OTA-041: rejection notice queued in the same transaction.
         await enqueueNotification(client, cmd.order_id, "ORDER_REJECTED", now);
         await client.query("COMMIT");
@@ -2671,6 +2696,18 @@ export async function processOnce(
         confirm.reason ?? "PROVIDER_REJECTED",
       ]);
       await upsertLegs(client, cmd.order_id, confirm.legs, pricing, now);
+      // #171: record PAID-then-cancelled evidence before the notice
+      // is queued, so its wording/support queue see the payment.
+      if (confirm.providerBookingCode) {
+        await client.query(
+          "UPDATE orders SET provider_booking_code = COALESCE(provider_booking_code, $2) WHERE id = $1",
+          [cmd.order_id, confirm.providerBookingCode],
+        );
+      }
+      if (confirm.providerPaymentStatus) {
+        await recordProviderPaymentStatus(
+          client, cmd.order_id, confirm.providerPaymentStatus);
+      }
       // OTA-041: rejection notice queued in the same transaction.
       await enqueueNotification(client, cmd.order_id, "ORDER_REJECTED", now);
       await client.query("COMMIT");

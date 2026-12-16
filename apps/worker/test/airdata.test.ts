@@ -441,6 +441,33 @@ describe("AirdataDevBookProvider (#162)", () => {
     });
   });
 
+  it("book cancelled/failed draft -> rejected, never QR invite or held (#171)", async () => {
+    // 200 + CANCELLED + QR fields + PNR + PAID: a dead draft must not
+    // become awaiting-payment (scan-the-QR) or held; the PAID
+    // evidence rides along for support/paid email wording.
+    const cancelled = new AirdataDevBookProvider(CONFIG, (async () => ({
+      ok: true, status: 200,
+      json: async () => ({
+        ...QR_ORDER_RESPONSE, status: "CANCELLED",
+        paymentStatus: "PAID", supplierPNRs: ["XYZ789"],
+      }),
+    })) as unknown as typeof fetch);
+    expect(await cancelled.book(INPUT)).toMatchObject({
+      kind: "rejected", reason: "AIRDATA_BOOK_CANCELLED",
+      bookingCode: "DRAFT-TEST1", paymentStatus: "PAID",
+    });
+    // paymentStatus FAILED alone (status still DRAFT) is dead too,
+    // mirroring retrieve.
+    const failed = new AirdataDevBookProvider(CONFIG, (async () => ({
+      ok: true, status: 200,
+      json: async () => ({ ...QR_ORDER_RESPONSE, paymentStatus: "FAILED" }),
+    })) as unknown as typeof fetch);
+    expect(await failed.book(INPUT)).toMatchObject({
+      kind: "rejected", reason: "AIRDATA_BOOK_CANCELLED",
+      paymentStatus: "FAILED",
+    });
+  });
+
   it("parsePaymentInstructions rejects non-https QR / bad amount (#171)", () => {
     expect(parsePaymentInstructions(QR_ORDER_RESPONSE)).toEqual(QR_INSTRUCTIONS);
     expect(parsePaymentInstructions({ booking: QR_ORDER_RESPONSE }))

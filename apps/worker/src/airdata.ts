@@ -82,7 +82,14 @@ export type AirdataBookOutcome =
       bookedTotalVnd: number | null;
       priceDeltaVnd: number | null;
     }
-  | { kind: "rejected"; reason: string }
+  | {
+      kind: "rejected"; reason: string;
+      /** #171: set when the provider answered 200 with a cancelled/
+       *  rejected/failed booking — PAID-then-cancelled must stay
+       *  visible (support queue, paid email wording), not vanish. */
+      bookingCode?: string;
+      paymentStatus?: string | null;
+    }
   | { kind: "unknown"; reason: string };
 
 export interface AirdataRetrieveResult {
@@ -526,6 +533,10 @@ export function parseBookingResponse(body: unknown): ParsedBooking | null {
   };
 }
 
+/** #171: provider says the booking is dead (cancelled/rejected/
+ *  failed) — same test on book and retrieve, never invite payment. */
+const CANCELLED_RE = /cancel|reject|fail/i;
+
 /** #171: normalize provider paymentStatus for storage/display. */
 export function normalizePaymentStatus(v: string): string | null {
   const s = v.trim().toUpperCase();
@@ -608,6 +619,17 @@ export class AirdataDevBookProvider {
     if (!parsed) {
       return { kind: "unknown", reason: "BOOK_RESPONSE_UNPARSEABLE" };
     }
+    // #171: mirror retrieve — a 200 whose status/paymentStatus says
+    // cancelled/rejected/failed is a dead draft, never an invitation
+    // to scan its QR (or a held PNR). Keep bookingCode/paymentStatus
+    // so PAID-then-cancelled stays visible to support.
+    if (CANCELLED_RE.test(`${parsed.status} ${parsed.paymentStatus}`)) {
+      return {
+        kind: "rejected", reason: "AIRDATA_BOOK_CANCELLED",
+        bookingCode: parsed.bookingCode,
+        paymentStatus: normalizePaymentStatus(parsed.paymentStatus),
+      };
+    }
     // #171: partner (2026-12-15) — after payment hold/issue gives a
     // PNR at once, timeHold defaults per airline. A PNR alone means
     // held; a missing/unparseable timeHold stays holdUntil=null
@@ -672,7 +694,7 @@ export class AirdataDevBookProvider {
         return inconclusive("RETRIEVE_FLIGHT_MISMATCH");
       }
     }
-    if (/cancel|reject|fail/i.test(`${parsed.status} ${parsed.paymentStatus}`)) {
+    if (CANCELLED_RE.test(`${parsed.status} ${parsed.paymentStatus}`)) {
       return {
         found: true, kind: "rejected", bookingCode: parsed.bookingCode,
         paymentStatus: normalizePaymentStatus(parsed.paymentStatus),
