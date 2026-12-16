@@ -31,6 +31,13 @@ Cờ `providerPaid` chụp vào payload lúc xếp hàng và hợp nhất OR v�
 `provider_payment_status` hiện tại lúc gửi (khách có thể quét QR sau
 khi thông báo đã xếp hàng) — một khi đã biết đã trả tiền, wording
 không bao giờ quay lại "chưa thu tiền". Đơn chưa trả giữ nguyên mẫu cũ.
+Hoàn agency đã ghi nhận (#349) thắng wording đã-trả-tiền (#361):
+`agencyRefundedTotalVnd`/`agencyRefundFullyRecorded` chụp lúc xếp
+hàng và hợp nhất max/OR lúc gửi (SQL mirror parser note
+`[agency-refund]`, chỉ kênh agency) — hoàn một phần nêu số tiền đã
+ghi nhận + phần còn lại hỗ trợ xử lý, hoàn đủ nêu đã ghi nhận hoàn
+toàn bộ, bỏ mời hủy/hoàn và cho đặt lại; không cam kết tiền đã về
+tài khoản/thời gian.
 
 Xếp hàng **cùng transaction** với thay đổi trạng thái đơn (như
 `order_events` OTA-029): đơn đã commit không bao giờ thiếu thông báo,

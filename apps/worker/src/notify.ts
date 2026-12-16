@@ -147,6 +147,17 @@ export interface NotificationPayload {
    *  switch to the recorded-payment variant. OR-merged at send
    *  time with the order's current transactions. */
   recordedPayment?: boolean;
+  /** #361: manual agency refund already recorded by support
+   *  (`[agency-refund] outcome=REFUNDED` notes, #349) when queued.
+   *  Templates must not keep inviting a manual cancel/refund or
+   *  forbid rebooking once the refund is recorded. Captured at
+   *  enqueue and max/OR-merged at send time like providerPaid —
+   *  the refund may be recorded after queueing. Only ever set on
+   *  the agency rail (provider-paid, no gateway money, #355). */
+  agencyRefundedTotalVnd?: number;
+  /** #361: recorded agency refund covers the agency-held sum
+   *  (booked ?? total, mirror of the API confirmation stage). */
+  agencyRefundFullyRecorded?: boolean;
 }
 
 export interface OutboundMessage {
@@ -398,13 +409,40 @@ export function renderNotification(
       "Vui lòng KHÔNG thanh toán lại và không đặt lại đơn này."
     : "Đơn đã được ghi nhận thanh toán. " +
       "Vui lòng KHÔNG thanh toán lại và không đặt lại đơn này.";
-  const paidManual = payload.providerPaid
+  // PROVIDER_PAID_* kinds imply the agency rail even when an older
+  // queued payload predates the providerPaid flag.
+  const agencyRail = payload.providerPaid === true ||
+    kind === "PROVIDER_PAID_HELD" || kind === "PROVIDER_PAID_NOT_HELD";
+  const paidManual = agencyRail
     ? "Nếu cần hủy/hoàn hoặc xử lý chênh lệch, việc xử lý thực hiện " +
       "thủ công qua agency theo điều kiện gói cước — không tự động " +
       "trên trang và không cam kết trước số tiền/thời gian hoàn."
     : "Nếu cần hủy/hoàn hoặc xử lý chênh lệch, bộ phận hỗ trợ sẽ " +
       "xử lý thủ công theo điều kiện gói cước — không tự động " +
       "trên trang và không cam kết trước số tiền/thời gian hoàn.";
+  // #361: a recorded manual agency refund (#349) outranks the paid
+  // variants above — never invite a cancel/refund that already
+  // happened, and a fully refunded order may be rebooked. Recorded
+  // is not proof the money reached the bank: no timing promise.
+  const agencyRefundedTotalVnd = agencyRail
+    ? Math.max(0, payload.agencyRefundedTotalVnd ?? 0) : 0;
+  const agencyRefundFully = agencyRefundedTotalVnd > 0 &&
+    payload.agencyRefundFullyRecorded === true;
+  const agencyRefundLine = agencyRefundFully
+    ? "Toàn bộ số tiền đã trả qua hãng/agency đã được ghi nhận " +
+      "hoàn thủ công qua agency. Thời điểm tiền về phụ thuộc " +
+      "hãng/agency xử lý. Nếu vẫn cần đi, vui lòng đặt lại chuyến mới."
+    : agencyRefundedTotalVnd > 0
+      ? `Một phần tiền đã trả qua hãng/agency (${formatVnd(agencyRefundedTotalVnd)}) ` +
+        "đã được ghi nhận hoàn thủ công qua agency; phần còn lại " +
+        "bộ phận hỗ trợ đang xử lý và sẽ liên hệ với bạn. Thời điểm " +
+        "tiền về phụ thuộc hãng/agency xử lý — vui lòng KHÔNG thanh " +
+        "toán lại cho đơn này."
+      : null;
+  const receiptLine = agencyRefundLine ?? paidReceipt;
+  const manualLine = agencyRefundLine
+    ? (agencyRefundFully ? null : paidManual)
+    : paidManual;
   switch (kind) {
     case "ORDER_HELD":
       return {
@@ -440,10 +478,10 @@ export function renderNotification(
         subject: `[${brand.brandName}] Đã ghi nhận thanh toán và giữ chỗ đơn ${payload.maskedOrderCode}`,
         body: [
           `Đơn ${payload.maskedOrderCode}${route}${depart} đã được ghi nhận thanh toán qua kênh của hãng/agency và đã giữ chỗ.`,
-          "Vui lòng KHÔNG thanh toán lại cho đơn này.",
+          ...(agencyRefundLine ? [agencyRefundLine] : ["Vui lòng KHÔNG thanh toán lại cho đơn này."]),
           total,
           "Mã đặt chỗ đầy đủ chỉ hiển thị khi bạn tra cứu đơn và xác thực OTP.",
-          "Nếu cần hủy/hoàn, việc xử lý thực hiện thủ công qua agency theo điều kiện gói cước — không tự động trên trang và không cam kết trước số tiền/thời gian hoàn.",
+          ...(manualLine ? [manualLine] : []),
           support,
           sign,
         ].join("\n"),
@@ -453,10 +491,12 @@ export function renderNotification(
         subject: `[${brand.brandName}] Đã ghi nhận thanh toán đơn ${payload.maskedOrderCode} — đang chờ hãng xác nhận giữ chỗ`,
         body: [
           `Đơn ${payload.maskedOrderCode}${route}${depart} đã được ghi nhận thanh toán qua kênh của hãng/agency, nhưng hãng chưa xác nhận giữ chỗ/mã đặt chỗ cho đơn này.`,
-          "Vui lòng KHÔNG thanh toán lại và không đặt lại đơn này. Hệ thống đang kiểm tra lại với hãng và bộ phận hỗ trợ sẽ liên hệ nếu cần.",
+          ...(agencyRefundLine
+            ? [agencyRefundLine]
+            : ["Vui lòng KHÔNG thanh toán lại và không đặt lại đơn này. Hệ thống đang kiểm tra lại với hãng và bộ phận hỗ trợ sẽ liên hệ nếu cần."]),
           total,
           "Tra cứu đơn và xác thực OTP để xem trạng thái mới nhất của đơn.",
-          "Nếu cần hủy/hoàn, việc xử lý thực hiện thủ công qua agency theo điều kiện gói cước — không tự động trên trang và không cam kết trước số tiền/thời gian hoàn.",
+          ...(manualLine ? [manualLine] : []),
           support,
           sign,
         ].join("\n"),
@@ -480,10 +520,10 @@ export function renderNotification(
         body: [
           `Rất tiếc, hãng chưa giữ được chỗ cho đơn ${payload.maskedOrderCode}${route}${depart}.`,
           anyPaid
-            ? paidReceipt
+            ? receiptLine
             : "Bạn chưa bị thu tiền cho đơn này. Vui lòng chọn chuyến khác.",
           ...(anyPaid
-            ? ["Bộ phận hỗ trợ sẽ liên hệ với bạn về khoản đã thanh toán.", paidManual]
+            ? ["Bộ phận hỗ trợ sẽ liên hệ với bạn về khoản đã thanh toán.", ...(manualLine ? [manualLine] : [])]
             : []),
           support,
           sign,
@@ -495,10 +535,10 @@ export function renderNotification(
         body: [
           `Đơn ${payload.maskedOrderCode}${route}${depart} mới giữ được một chiều; chiều còn lại hãng chưa giữ được.`,
           anyPaid
-            ? paidReceipt
+            ? receiptLine
             : "Vui lòng chưa thanh toán và không đặt lại — bộ phận hỗ trợ đang xử lý và sẽ liên hệ với bạn.",
           ...(anyPaid
-            ? ["Bộ phận hỗ trợ đang xử lý và sẽ liên hệ với bạn.", paidManual]
+            ? ["Bộ phận hỗ trợ đang xử lý và sẽ liên hệ với bạn.", ...(manualLine ? [manualLine] : [])]
             : []),
           support,
           sign,
@@ -510,10 +550,10 @@ export function renderNotification(
         body: [
           `Hãng đã thay đổi giờ khởi hành của đơn ${payload.maskedOrderCode}${route}.`,
           anyPaid
-            ? paidReceipt
+            ? receiptLine
             : "Vui lòng chưa thanh toán — bộ phận hỗ trợ sẽ liên hệ để xác nhận giờ bay mới với bạn.",
           ...(anyPaid
-            ? ["Bộ phận hỗ trợ sẽ liên hệ để xác nhận giờ bay mới với bạn.", paidManual]
+            ? ["Bộ phận hỗ trợ sẽ liên hệ để xác nhận giờ bay mới với bạn.", ...(manualLine ? [manualLine] : [])]
             : []),
           support,
           sign,
@@ -525,10 +565,10 @@ export function renderNotification(
         body: [
           `Tổng tiền hãng xác nhận cho đơn ${payload.maskedOrderCode}${route}${depart} khác với tổng tiền bạn đã đồng ý.`,
           anyPaid
-            ? paidReceipt
+            ? receiptLine
             : "Vui lòng chưa thanh toán và không đặt lại — bộ phận hỗ trợ đang kiểm tra chênh lệch và sẽ liên hệ với bạn trước khi thu tiền.",
           ...(anyPaid
-            ? ["Bộ phận hỗ trợ đang kiểm tra chênh lệch và sẽ liên hệ với bạn — vui lòng không thanh toán thêm phần chênh lệch.", paidManual]
+            ? ["Bộ phận hỗ trợ đang kiểm tra chênh lệch và sẽ liên hệ với bạn — vui lòng không thanh toán thêm phần chênh lệch.", ...(manualLine ? [manualLine] : [])]
             : []),
           support,
           sign,
@@ -540,10 +580,10 @@ export function renderNotification(
         body: [
           `Đơn ${payload.maskedOrderCode}${route}${depart} đã hết hạn giữ chỗ và chỗ đã được nhả.`,
           anyPaid
-            ? paidReceipt
+            ? receiptLine
             : "Nếu vẫn cần đi, vui lòng đặt lại chuyến mới.",
           ...(anyPaid
-            ? ["Bộ phận hỗ trợ sẽ liên hệ với bạn về khoản đã thanh toán.", paidManual]
+            ? ["Bộ phận hỗ trợ sẽ liên hệ với bạn về khoản đã thanh toán.", ...(manualLine ? [manualLine] : [])]
             : []),
           support,
           sign,
@@ -571,9 +611,14 @@ export function renderNotification(
           // manual agency flow (mirrors the web notice in #341 and
           // PROVIDER_PAID_HELD). Gateway-recorded money alone never
           // claims the agency holds it.
-          ...(payload.providerPaid
-            ? ["Khoản đã trả cho đơn này đang do hãng/agency giữ. Nếu cần hủy/hoàn, việc xử lý thực hiện thủ công qua agency theo điều kiện gói cước — không tự động trên trang và không cam kết trước số tiền/thời gian hoàn."]
-            : []),
+          ...(agencyRefundLine
+            ? [agencyRefundLine,
+               ...(agencyRefundFully
+                 ? ["Vui lòng không dựa vào vé/hành trình này để bay."]
+                 : [])]
+            : payload.providerPaid
+              ? ["Khoản đã trả cho đơn này đang do hãng/agency giữ. Nếu cần hủy/hoàn, việc xử lý thực hiện thủ công qua agency theo điều kiện gói cước — không tự động trên trang và không cam kết trước số tiền/thời gian hoàn."]
+              : []),
           support,
           sign,
         ].join("\n"),
@@ -610,6 +655,24 @@ interface OrderNotifyRow {
   provider_payment_status: string | null;
   /** #331: gateway money recorded (PAID/LATE_PAID/REFUNDED). */
   recorded_payment: boolean | null;
+  /** #361: recorded manual agency refund total / agency-held sum. */
+  agency_refunded_total_vnd: unknown;
+  agency_held_vnd: unknown;
+}
+
+// #361: recorded manual agency refund total for an order row,
+// mirroring the API derivation (#355/#356): provider-paid status
+// only, exact structured note shape with the 15-digit amount cap.
+// The no-gateway-money half of the agency rail is gated in JS on
+// the recorded-payment flag read alongside. `alias` = orders alias.
+function agencyRefundedTotalSql(alias: string): string {
+  return `CASE WHEN regexp_replace(upper(trim(COALESCE(${alias}.provider_payment_status, ''))), '[\\s_-]+', '_', 'g')
+             IN ('PAID', 'PAID_FULL', 'PAID_IN_FULL', 'FULLY_PAID', 'PAYMENT_IN_FULL', 'SUCCESS', 'SUCCESSFUL', 'PAYMENT_SUCCESS', 'PAYMENT_SUCCESSFUL', 'PAYMENT_PAID', 'PAYMENT_COMPLETED', 'PAYMENT_COMPLETE', 'PAYMENT_DONE', 'COMPLETED', 'COMPLETE', 'DONE', 'SETTLED', 'FULLY_SETTLED', 'PAYMENT_SETTLED')
+           THEN COALESCE((SELECT SUM(
+                  (substring(btrim(n.body) from
+                    '^\\[agency-refund\\] outcome=REFUNDED amountVnd=([0-9]{1,15}) evidenceRef=[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$'))::bigint)
+                  FROM support_notes n WHERE n.order_id = ${alias}.id), 0)
+           ELSE 0 END`;
 }
 
 const SELECT_ORDER_FOR_NOTIFY_SQL = `
@@ -618,7 +681,10 @@ const SELECT_ORDER_FOR_NOTIFY_SQL = `
          EXISTS (SELECT 1 FROM payment_transactions pt
                  WHERE pt.order_id = orders.id
                    AND pt.status IN ('PAID', 'LATE_PAID', 'REFUNDED'))
-           AS recorded_payment
+           AS recorded_payment,
+         ${agencyRefundedTotalSql("orders")} AS agency_refunded_total_vnd,
+         COALESCE(booked_total_price_vnd, total_price_vnd)
+           AS agency_held_vnd
   FROM orders WHERE id = $1`;
 
 const INSERT_NOTIFICATION_SQL = `
@@ -673,6 +739,12 @@ export async function enqueueNotification(
       : holdUntil)?.toISOString() ?? null,
     providerPaid: isProviderPaidStatus(row.provider_payment_status),
     recordedPayment: row.recorded_payment === true,
+    agencyRefundedTotalVnd: row.recorded_payment === true
+      ? 0 : Number(row.agency_refunded_total_vnd ?? 0),
+    agencyRefundFullyRecorded: row.recorded_payment !== true &&
+      Number(row.agency_refunded_total_vnd ?? 0) > 0 &&
+      Number(row.agency_refunded_total_vnd ?? 0) >=
+        Number(row.agency_held_vnd ?? 0),
   };
   const inserted = await client.query(INSERT_NOTIFICATION_SQL, [
     randomUUID(),
@@ -1091,6 +1163,9 @@ interface NotificationRow {
   pnr: string | null;
   /** #331: gateway money recorded now (send-time guard + wording). */
   gateway_recorded_payment: boolean | null;
+  /** #361: recorded agency refund now (send-time wording). */
+  agency_refunded_total_vnd: unknown;
+  agency_held_vnd: unknown;
 }
 
 const CLAIM_NOTIFICATION_SQL = `
@@ -1102,7 +1177,10 @@ const CLAIM_NOTIFICATION_SQL = `
          EXISTS (SELECT 1 FROM payment_transactions pt
                  WHERE pt.order_id = o.id
                    AND pt.status IN ('PAID', 'LATE_PAID', 'REFUNDED'))
-           AS gateway_recorded_payment
+           AS gateway_recorded_payment,
+         ${agencyRefundedTotalSql("o")} AS agency_refunded_total_vnd,
+         COALESCE(o.booked_total_price_vnd, o.total_price_vnd)
+           AS agency_held_vnd
   FROM notification_outbox n
   JOIN orders o ON o.id = n.order_id
   LEFT JOIN LATERAL (
@@ -1421,6 +1499,19 @@ export async function processNotificationOnce(
           recordedPayment:
             row.payload?.recordedPayment === true ||
             row.gateway_recorded_payment === true,
+          // #361: refund recorded after queueing wins the wording
+          // (max/OR merge, never back to "invite cancel/refund").
+          agencyRefundedTotalVnd: Math.max(
+            row.payload?.agencyRefundedTotalVnd ?? 0,
+            row.gateway_recorded_payment === true
+              ? 0 : Number(row.agency_refunded_total_vnd ?? 0),
+          ),
+          agencyRefundFullyRecorded:
+            row.payload?.agencyRefundFullyRecorded === true ||
+            (row.gateway_recorded_payment !== true &&
+              Number(row.agency_refunded_total_vnd ?? 0) > 0 &&
+              Number(row.agency_refunded_total_vnd ?? 0) >=
+                Number(row.agency_held_vnd ?? 0)),
         },
         brand,
         itinerary,
