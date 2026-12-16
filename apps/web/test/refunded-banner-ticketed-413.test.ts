@@ -38,7 +38,8 @@ describe("#413 partial-refund banner on a ticketed order", () => {
     const banner = recordedRefundBanner(order);
     expect(banner?.notice).not.toContain("Agency");
     expect(banner?.notice).not.toContain("agency");
-    expect(banner?.notice).toContain("đang chờ bộ phận hỗ trợ đối soát/xử lý hoàn");
+    // #439: gateway ticketed partial now names the partial refund.
+    expect(banner?.notice).toContain("Một phần tiền của đơn này đã được ghi nhận hoàn");
     expect(banner?.notice).toContain("KHÔNG thanh toán lại và không đặt lại");
     expect(banner?.notice).toContain("Vé đã xuất cho đơn này");
     expect(banner?.notice)

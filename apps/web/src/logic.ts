@@ -835,10 +835,14 @@ export function recordedRefundBanner(order: {
     notice: agency
       ? AGENCY_REFUND_PROCESSING_NOTICE + (ticketedTail ?? unticketedTail)
       : ticketedTail
-        ? "Khoản thanh toán của đơn này đã được ghi nhận và đang chờ " +
-          "bộ phận hỗ trợ đối soát/xử lý hoàn. Vui lòng KHÔNG thanh " +
-          "toán lại và không đặt lại — bộ phận hỗ trợ sẽ liên hệ với " +
-          "bạn." + ticketedTail
+        // #439: ticketed gateway partial must name the partial
+        // refund like the unticketed branch (#437), not read as
+        // plain payment reconciliation awaiting ticketing.
+        ? "Một phần tiền của đơn này đã được ghi nhận hoàn; phần " +
+          "còn lại bộ phận hỗ trợ đang xử lý, không cam kết trước " +
+          "số tiền/thời gian hoàn. Vui lòng KHÔNG thanh toán lại " +
+          "và không đặt lại — bộ phận hỗ trợ sẽ liên hệ với bạn." +
+          ticketedTail
         : "Một phần tiền của đơn này đã được ghi nhận hoàn; phần " +
           "còn lại bộ phận hỗ trợ đang xử lý, không cam kết trước " +
           "số tiền/thời gian hoàn. Vui lòng KHÔNG thanh toán lại " +
