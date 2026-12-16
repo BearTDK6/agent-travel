@@ -158,6 +158,18 @@ export interface NotificationPayload {
   /** #361: recorded agency refund covers the agency-held sum
    *  (booked ?? total, mirror of the API confirmation stage). */
   agencyRefundFullyRecorded?: boolean;
+  /** #383: gateway refund already recorded by support
+   *  (`payment_refunds`, OTA-055) when queued. Same contract as
+   *  the agency refund above, on the gateway rail: templates must
+   *  not keep inviting a cancel/refund or forbid rebooking once
+   *  the refund is recorded, and the wording must stay on the
+   *  gateway/bank rail — never claim the agency holds the money.
+   *  Captured at enqueue and max/OR-merged at send time. Only
+   *  ever set when gateway money was recorded. */
+  gatewayRefundedTotalVnd?: number;
+  /** #383: recorded gateway refund covers the recorded gateway
+   *  sum (PAID/LATE_PAID/REFUNDED transactions). */
+  gatewayRefundFullyRecorded?: boolean;
 }
 
 export interface OutboundMessage {
@@ -439,6 +451,34 @@ export function renderNotification(
         "tiền về phụ thuộc hãng/agency xử lý — vui lòng KHÔNG thanh " +
         "toán lại cho đơn này."
       : null;
+  // #383: the same recorded-refund rule on the gateway rail
+  // (`payment_refunds`, OTA-055) — an email queued before support
+  // recorded the gateway refund must not keep inviting a manual
+  // cancel/refund or forbid rebooking once it is fully recorded.
+  // Wording stays on the gateway/bank rail; recorded is not proof
+  // the money reached the bank, so no timing promise. The agency
+  // line above wins when both rails somehow carry a refund (the
+  // enqueue/claim gates already keep the rails apart, #355).
+  const gatewayRefundedTotalVnd = payload.recordedPayment === true
+    ? Math.max(0, payload.gatewayRefundedTotalVnd ?? 0) : 0;
+  const gatewayRefundFully = gatewayRefundedTotalVnd > 0 &&
+    payload.gatewayRefundFullyRecorded === true;
+  const gatewayRefundLine = agencyRefundLine ? null
+    : gatewayRefundFully
+      ? "Toàn bộ số tiền đã thanh toán qua cổng thanh toán đã được " +
+        "ghi nhận hoàn. Thời điểm tiền về tài khoản phụ thuộc " +
+        "ngân hàng/cổng thanh toán xử lý. Nếu vẫn cần đi, vui lòng " +
+        "đặt lại chuyến mới."
+      : gatewayRefundedTotalVnd > 0
+        ? `Một phần tiền đã thanh toán qua cổng thanh toán (${formatVnd(gatewayRefundedTotalVnd)}) ` +
+          "đã được ghi nhận hoàn; phần còn lại bộ phận hỗ trợ đang " +
+          "xử lý và sẽ liên hệ với bạn. Thời điểm tiền về tài khoản " +
+          "phụ thuộc ngân hàng/cổng thanh toán xử lý — vui lòng " +
+          "KHÔNG thanh toán lại cho đơn này."
+        : null;
+  const refundLine = agencyRefundLine ?? gatewayRefundLine;
+  const refundFully = agencyRefundLine
+    ? agencyRefundFully : gatewayRefundFully;
   // #379: the subject must follow the recorded agency refund too
   // (#361 only fixed the body) — a fully refunded traveller scanning
   // the inbox must not read "Đã ghi nhận thanh toán và giữ chỗ" /
@@ -447,10 +487,13 @@ export function renderNotification(
   const refundSubject = agencyRefundLine
     ? `[${brand.brandName}] Agency đã ghi nhận hoàn thủ công ` +
       `${agencyRefundFully ? "đủ" : "một phần"} đơn ${payload.maskedOrderCode}`
-    : null;
-  const receiptLine = agencyRefundLine ?? paidReceipt;
-  const manualLine = agencyRefundLine
-    ? (agencyRefundFully ? null : paidManual)
+    : gatewayRefundLine
+      ? `[${brand.brandName}] Đã ghi nhận hoàn tiền ` +
+        `${gatewayRefundFully ? "đủ" : "một phần"} đơn ${payload.maskedOrderCode}`
+      : null;
+  const receiptLine = refundLine ?? paidReceipt;
+  const manualLine = refundLine
+    ? (refundFully ? null : paidManual)
     : paidManual;
   switch (kind) {
     case "ORDER_HELD":
@@ -487,7 +530,7 @@ export function renderNotification(
         subject: refundSubject ?? `[${brand.brandName}] Đã ghi nhận thanh toán và giữ chỗ đơn ${payload.maskedOrderCode}`,
         body: [
           `Đơn ${payload.maskedOrderCode}${route}${depart} đã được ghi nhận thanh toán qua kênh của hãng/agency và đã giữ chỗ.`,
-          ...(agencyRefundLine ? [agencyRefundLine] : ["Vui lòng KHÔNG thanh toán lại cho đơn này."]),
+          ...(refundLine ? [refundLine] : ["Vui lòng KHÔNG thanh toán lại cho đơn này."]),
           total,
           "Mã đặt chỗ đầy đủ chỉ hiển thị khi bạn tra cứu đơn và xác thực OTP.",
           ...(manualLine ? [manualLine] : []),
@@ -500,8 +543,8 @@ export function renderNotification(
         subject: refundSubject ?? `[${brand.brandName}] Đã ghi nhận thanh toán đơn ${payload.maskedOrderCode} — đang chờ hãng xác nhận giữ chỗ`,
         body: [
           `Đơn ${payload.maskedOrderCode}${route}${depart} đã được ghi nhận thanh toán qua kênh của hãng/agency, nhưng hãng chưa xác nhận giữ chỗ/mã đặt chỗ cho đơn này.`,
-          ...(agencyRefundLine
-            ? [agencyRefundLine]
+          ...(refundLine
+            ? [refundLine]
             : ["Vui lòng KHÔNG thanh toán lại và không đặt lại đơn này. Hệ thống đang kiểm tra lại với hãng và bộ phận hỗ trợ sẽ liên hệ nếu cần."]),
           total,
           "Tra cứu đơn và xác thực OTP để xem trạng thái mới nhất của đơn.",
@@ -620,9 +663,9 @@ export function renderNotification(
           // manual agency flow (mirrors the web notice in #341 and
           // PROVIDER_PAID_HELD). Gateway-recorded money alone never
           // claims the agency holds it.
-          ...(agencyRefundLine
-            ? [agencyRefundLine,
-               ...(agencyRefundFully
+          ...(refundLine
+            ? [refundLine,
+               ...(refundFully
                  ? ["Vui lòng không dựa vào vé/hành trình này để bay."]
                  : [])]
             : payload.providerPaid
@@ -667,6 +710,9 @@ interface OrderNotifyRow {
   /** #361: recorded manual agency refund total / agency-held sum. */
   agency_refunded_total_vnd: unknown;
   agency_held_vnd: unknown;
+  /** #383: recorded gateway refund total / recorded gateway sum. */
+  gateway_refunded_total_vnd: unknown;
+  gateway_paid_vnd: unknown;
 }
 
 // #361: recorded manual agency refund total for an order row,
@@ -684,6 +730,21 @@ function agencyRefundedTotalSql(alias: string): string {
            ELSE 0 END`;
 }
 
+// #383: recorded gateway refund total / recorded gateway sum for
+// an order row, mirroring the API confirmation derivation: refunds
+// are the `payment_refunds` evidence rows (OTA-055), the paid sum
+// is every PAID/LATE_PAID/REFUNDED transaction. `alias` = orders.
+function gatewayRefundedTotalSql(alias: string): string {
+  return `COALESCE((SELECT SUM(r.amount_vnd) FROM payment_refunds r
+                    WHERE r.order_id = ${alias}.id), 0)`;
+}
+function gatewayPaidTotalSql(alias: string): string {
+  return `COALESCE((SELECT SUM(pt.amount_vnd)
+                    FROM payment_transactions pt
+                    WHERE pt.order_id = ${alias}.id
+                      AND pt.status IN ('PAID', 'LATE_PAID', 'REFUNDED')), 0)`;
+}
+
 const SELECT_ORDER_FOR_NOTIFY_SQL = `
   SELECT order_code, contact, offer, total_price_vnd, hold_until, pay_by,
          provider_payment_status,
@@ -693,7 +754,9 @@ const SELECT_ORDER_FOR_NOTIFY_SQL = `
            AS recorded_payment,
          ${agencyRefundedTotalSql("orders")} AS agency_refunded_total_vnd,
          COALESCE(booked_total_price_vnd, total_price_vnd)
-           AS agency_held_vnd
+           AS agency_held_vnd,
+         ${gatewayRefundedTotalSql("orders")} AS gateway_refunded_total_vnd,
+         ${gatewayPaidTotalSql("orders")} AS gateway_paid_vnd
   FROM orders WHERE id = $1`;
 
 const INSERT_NOTIFICATION_SQL = `
@@ -754,6 +817,13 @@ export async function enqueueNotification(
       Number(row.agency_refunded_total_vnd ?? 0) > 0 &&
       Number(row.agency_refunded_total_vnd ?? 0) >=
         Number(row.agency_held_vnd ?? 0),
+    gatewayRefundedTotalVnd: row.recorded_payment === true
+      ? Number(row.gateway_refunded_total_vnd ?? 0) : 0,
+    gatewayRefundFullyRecorded: row.recorded_payment === true &&
+      Number(row.gateway_refunded_total_vnd ?? 0) > 0 &&
+      Number(row.gateway_paid_vnd ?? 0) > 0 &&
+      Number(row.gateway_refunded_total_vnd ?? 0) >=
+        Number(row.gateway_paid_vnd ?? 0),
   };
   const inserted = await client.query(INSERT_NOTIFICATION_SQL, [
     randomUUID(),
@@ -1175,6 +1245,9 @@ interface NotificationRow {
   /** #361: recorded agency refund now (send-time wording). */
   agency_refunded_total_vnd: unknown;
   agency_held_vnd: unknown;
+  /** #383: recorded gateway refund now (send-time wording). */
+  gateway_refunded_total_vnd: unknown;
+  gateway_paid_vnd: unknown;
 }
 
 const CLAIM_NOTIFICATION_SQL = `
@@ -1189,7 +1262,9 @@ const CLAIM_NOTIFICATION_SQL = `
            AS gateway_recorded_payment,
          ${agencyRefundedTotalSql("o")} AS agency_refunded_total_vnd,
          COALESCE(o.booked_total_price_vnd, o.total_price_vnd)
-           AS agency_held_vnd
+           AS agency_held_vnd,
+         ${gatewayRefundedTotalSql("o")} AS gateway_refunded_total_vnd,
+         ${gatewayPaidTotalSql("o")} AS gateway_paid_vnd
   FROM notification_outbox n
   JOIN orders o ON o.id = n.order_id
   LEFT JOIN LATERAL (
@@ -1521,6 +1596,20 @@ export async function processNotificationOnce(
               Number(row.agency_refunded_total_vnd ?? 0) > 0 &&
               Number(row.agency_refunded_total_vnd ?? 0) >=
                 Number(row.agency_held_vnd ?? 0)),
+          // #383: gateway refund recorded after queueing wins the
+          // wording the same way (max/OR merge).
+          gatewayRefundedTotalVnd: Math.max(
+            row.payload?.gatewayRefundedTotalVnd ?? 0,
+            row.gateway_recorded_payment === true
+              ? Number(row.gateway_refunded_total_vnd ?? 0) : 0,
+          ),
+          gatewayRefundFullyRecorded:
+            row.payload?.gatewayRefundFullyRecorded === true ||
+            (row.gateway_recorded_payment === true &&
+              Number(row.gateway_refunded_total_vnd ?? 0) > 0 &&
+              Number(row.gateway_paid_vnd ?? 0) > 0 &&
+              Number(row.gateway_refunded_total_vnd ?? 0) >=
+                Number(row.gateway_paid_vnd ?? 0)),
         },
         brand,
         itinerary,
