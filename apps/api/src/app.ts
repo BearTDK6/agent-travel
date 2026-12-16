@@ -324,6 +324,9 @@ function orderPaymentBlocked(o: OrderRecord): boolean {
     // never charge it (real payment stays locked; pay-first flow is
     // the provider's, pending partner confirmation #3).
     o.status === "AWAITING_PAYMENT" ||
+    // #171: provider QR already took the money — our gateway must
+    // never collect again (store eligibility 409s the POST too).
+    providerPaymentRecorded(o) ||
     orderScheduleChanged(o) || orderPriceMismatch(o);
 }
 

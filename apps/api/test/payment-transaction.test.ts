@@ -440,3 +440,42 @@ describe("store expiry semantics with an explicit clock (OTA-053)", () => {
     expect(store.paymentTransactionsFor(order.orderId)).toEqual([]);
   });
 });
+
+describe("#171 provider QR already collected: no gateway session on top", () => {
+  let store: InMemoryStore;
+  let ctx: Awaited<ReturnType<typeof start>>;
+  beforeAll(async () => {
+    store = new InMemoryStore({ ...DEFAULT_SYSTEM_CONFIG, featureFlags: { hold: true, payment: true, ticketing: true } });
+    ctx = await start(store, { paymentGatewayMode: "fake" });
+  });
+
+  it("HELD + PAID-like provider status -> 409, nothing created, view blocked", async () => {
+    const { client, order, record } = await createOrder(store, ctx.newClient);
+    makeHeld(record, 60 * MIN);
+    record.pnr = "FAKEPN";
+    for (const status of ["PAID", " done ", "PAYMENT_SUCCESS"]) {
+      record.providerPaymentStatus = status;
+      const res = await client.call("POST", payPath(order.orderId), {});
+      expect(res.status, status).toBe(409);
+      expect(res.body.code, status).toBe("PAYMENT_ALREADY_COLLECTED");
+    }
+    expect(store.paymentTransactionsFor(order.orderId)).toEqual([]);
+    const view = await client.call("GET", `/api/v1/orders/${order.orderId}`);
+    expect(view.body.paymentBlocked).toBe(true);
+
+    // Unpaid HELD control still opens a session.
+    record.providerPaymentStatus = "PENDING_PAYMENT";
+    const ok = await client.call("POST", payPath(order.orderId), {});
+    expect(ok.status).toBe(201);
+    expect((await client.call("GET", `/api/v1/orders/${order.orderId}`))
+      .body.paymentBlocked).toBe(false);
+
+    // Provider records payment after the session opened: the live
+    // OPEN session is never handed back for a second payment.
+    record.providerPaymentStatus = "PAID";
+    const again = await client.call("POST", payPath(order.orderId), {});
+    expect(again.status).toBe(409);
+    expect(again.body.code).toBe("PAYMENT_ALREADY_COLLECTED");
+    expect(store.paymentTransactionsFor(order.orderId)).toHaveLength(1);
+  });
+});

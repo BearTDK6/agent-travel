@@ -1003,6 +1003,12 @@ export function orderTrackingView(order: {
       // never re-book; polling will not resolve it quickly.
       return { ...base, category: "partial", doNotRebook: true };
     case "HELD": {
+      // #171: provider already paid via QR — paymentBlocked now
+      // reports true for exactly that reason; it must not demote
+      // the order to partial or stop polling for ticketing.
+      if (isProviderPaid(order)) {
+        return { ...base, category: "held", shouldPoll: true, doNotRebook: true };
+      }
       if (order.paymentBlocked || order.scheduleChanged || order.priceMismatch) {
         // OTA-043/044: departure moved / price mismatch — hide payment.
         return { ...base, category: "partial", doNotRebook: true };
@@ -1013,11 +1019,6 @@ export function orderTrackingView(order: {
       if (typeof order.bookedTotalPriceVnd !== "number") missing.push("tổng tiền hãng xác nhận");
       if (missing.length > 0) {
         return { ...base, category: "partial", shouldPoll: true, doNotRebook: true, missingConfirmation: missing };
-      }
-      // #171: provider already paid via QR — no second payment UI,
-      // keep polling for ticketing, never re-book.
-      if (isProviderPaid(order)) {
-        return { ...base, category: "held", shouldPoll: true, doNotRebook: true };
       }
       return { ...base, category: "held", showPayment: true };
     }

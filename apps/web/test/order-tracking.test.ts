@@ -30,6 +30,19 @@ describe("orderTrackingView (OTA-035)", () => {
     expect(v.missingConfirmation).toContain(missing);
   });
 
+  it("#171 HELD provider-paid + paymentBlocked stays held and polls", () => {
+    // API now reports paymentBlocked=true precisely because the
+    // provider QR already collected; that must not demote the
+    // order to partial or stop polling for ticketing.
+    const v = orderTrackingView({
+      ...full, paymentBlocked: true, providerPaymentStatus: "PAID",
+    });
+    expect(v).toMatchObject({
+      category: "held", showPayment: false, shouldPoll: true,
+      doNotRebook: true,
+    });
+  });
+
   it("UNKNOWN hides payment, keeps polling, forbids re-booking", () => {
     const v = orderTrackingView({ status: "UNKNOWN" });
     expect(v).toMatchObject({ category: "unknown", showPayment: false, shouldPoll: true, doNotRebook: true });

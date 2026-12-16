@@ -2898,7 +2898,8 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
       </dl>
       {order.offer && (<><h3>Hành trình</h3><OfferSummary offer={order.offer} /></>)}
       <OrderLegsPanel legs={order.legs} offer={order.offer}
-        paymentBlocked={order.paymentBlocked} />
+        paymentBlocked={order.paymentBlocked && !isProviderPaid(order) &&
+          !isProviderPaidNotHeld(order)} />
       <RetrieveComparisonPanel order={order} />
       {order.passengers && order.passengers.length > 0 && (
         <>
@@ -3080,7 +3081,8 @@ function LookupScreen(p: { config: SystemConfig; onNewBooking: () => void }) {
               {p.config.supportEmail ? ` · ${p.config.supportEmail}` : ""}.</p>
           )}
         </div>
-        {(order.paymentBlocked || order.scheduleChanged || order.priceMismatch) && (
+        {(order.paymentBlocked || order.scheduleChanged || order.priceMismatch) &&
+          !isProviderPaid(order) && !isProviderPaidNotHeld(order) && (
           <p className="alert warn" role="alert">
             Đơn đang cần bộ phận hỗ trợ kiểm tra
             {order.scheduleChanged ? " (giờ bay đã thay đổi)" : ""}
@@ -3140,7 +3142,8 @@ function LookupScreen(p: { config: SystemConfig; onNewBooking: () => void }) {
             here; the lookup view carries whatever leg fields the API
             sends, masked contact stays masked). */}
         <OrderLegsPanel legs={order.legs} offer={order.offer}
-          paymentBlocked={order.paymentBlocked} />
+          paymentBlocked={order.paymentBlocked && !isProviderPaid(order) &&
+          !isProviderPaidNotHeld(order)} />
         {order.passengers.length > 0 && (
           <>
             <h3>Hành khách</h3>

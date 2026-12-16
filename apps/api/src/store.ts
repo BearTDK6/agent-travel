@@ -1068,8 +1068,8 @@ export function deriveSupportOperations(
   // was collected, so the two rails can never double-count. Support
   // must see the case (ticketing watch, manual agency cancel/refund)
   // instead of a misleading "nothing collected".
-  const providerPaidStatus = /^(PAID|PAID[_\s-]+(IN[_\s-]+)?FULL|FULLY[_\s-]+(PAID|SETTLED)|SUCCESS|SUCCESSFUL|PAYMENT[_\s-]+(SUCCESS(FUL)?|PAID|COMPLETED|COMPLETE|DONE|SETTLED|IN[_\s-]+FULL)|COMPLETED|COMPLETE|DONE|SETTLED)$/.test(
-    (order.providerPaymentStatus ?? "").trim().toUpperCase());
+  const providerPaidStatus =
+    isProviderPaymentRecordedStatus(order.providerPaymentStatus);
   // #171: whitespace-only PNR is not a confirmed hold.
   const providerPaid = order.status === "HELD" && Boolean(order.pnr?.trim()) &&
     providerPaidStatus;
@@ -1361,6 +1361,16 @@ export const errPaymentAlreadyCollected = () =>
  * EXPIRED sweep — and a still-live OPEN session is never handed
  * back for a second payment.
  */
+/** #171: provider (Airdata QR) paymentStatus spellings that mean
+ *  the money was already taken by the provider (mirror of the
+ *  app.ts/web/worker PAID-like checks). */
+function isProviderPaymentRecordedStatus(
+  status: string | null | undefined,
+): boolean {
+  return /^(PAID|PAID[_\s-]+(IN[_\s-]+)?FULL|FULLY[_\s-]+(PAID|SETTLED)|SUCCESS|SUCCESSFUL|PAYMENT[_\s-]+(SUCCESS(FUL)?|PAID|COMPLETED|COMPLETE|DONE|SETTLED|IN[_\s-]+FULL)|COMPLETED|COMPLETE|DONE|SETTLED)$/.test(
+    (status ?? "").trim().toUpperCase());
+}
+
 function assertNoNetCollectedPayment(netCollectedVnd: number): void {
   if (netCollectedVnd > 0) throw errPaymentAlreadyCollected();
 }
@@ -1381,6 +1391,9 @@ function paymentTransactionExpiresAt(input: {
   status: OrderStatus;
   scheduleChanged: boolean;
   priceMismatch: boolean;
+  /** #171: provider QR already took the money — a gateway session
+   *  on top would collect twice. */
+  providerPaymentRecorded?: boolean;
   payBy: string | null;
   holdUntil: string | null;
   nowMs: number;
@@ -1389,6 +1402,10 @@ function paymentTransactionExpiresAt(input: {
     throw errPaymentBlocked();
   }
   if (input.status !== "HELD") throw errPaymentOrderNotHeld();
+  // #171: checked before the deadline/reuse paths — the 409 writes
+  // nothing and a still-live OPEN session is never handed back for
+  // a second payment once the provider recorded its own.
+  if (input.providerPaymentRecorded) throw errPaymentAlreadyCollected();
   const deadlineIso = input.payBy ?? input.holdUntil;
   const deadlineMs = deadlineIso ? new Date(deadlineIso).getTime() : Number.NaN;
   if (Number.isNaN(deadlineMs)) throw errPaymentDeadlineMissing();
@@ -2226,6 +2243,8 @@ export class InMemoryStore implements Store {
       scheduleChanged:
         order.scheduleChangedAt !== null || order.legs.some((l) => l.scheduleChanged),
       priceMismatch: order.priceMismatchAt !== null,
+      providerPaymentRecorded:
+        isProviderPaymentRecordedStatus(order.providerPaymentStatus),
       payBy: order.payBy,
       holdUntil: order.holdUntil,
       nowMs: new Date(nowIso).getTime(),
@@ -3955,7 +3974,8 @@ export class PgStore implements Store {
       // same 404 as a missing order, and nothing is written.
       const locked = await client.query(
         `SELECT status, total_price_vnd, pay_by, hold_until,
-                schedule_changed_at, price_mismatch_at
+                schedule_changed_at, price_mismatch_at,
+                provider_payment_status
          FROM orders WHERE id = $1 AND session_id = $2 FOR UPDATE`,
         [orderId, sessionId],
       );
@@ -3979,6 +3999,8 @@ export class PgStore implements Store {
           o.schedule_changed_at !== null ||
           (leg.rows[0] as Row).schedule_changed === true,
         priceMismatch: o.price_mismatch_at !== null,
+        providerPaymentRecorded: isProviderPaymentRecordedStatus(
+          o.provider_payment_status as string | null),
         payBy: iso(o.pay_by),
         holdUntil: iso(o.hold_until),
         nowMs: new Date(nowIso).getTime(),
