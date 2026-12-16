@@ -139,6 +139,36 @@ describe("#171 provider payment instructions exposure", () => {
     expect(lookup.body.actions).toEqual([]);
   });
 
+  it("QA #315: awaiting provider deadline reaches order+lookup, own payment stays blocked", async () => {
+    const { client, order, record, getOrder } = await awaitingOrder();
+    // Worker slice fb3926c stores the draft timeHold in pay_by with
+    // hold_until NULL; masking it (paymentBlocked includes
+    // AWAITING_PAYMENT) left the QR panel with no deadline at all.
+    record.payBy = "2027-01-01T00:00:00.000Z";
+    record.holdUntil = null;
+    const view = await getOrder();
+    expect(view.payBy).toBe("2027-01-01T00:00:00.000Z");
+    expect(view.paymentBlocked).toBe(true);
+
+    const device = await ctx.newClient();
+    const challenge = await device.call("POST", "/api/v1/order-lookup/challenges", {
+      code: order.orderCode, contact: "a@example.com",
+    });
+    const verified = await device.call("POST", "/api/v1/order-lookup/verify", {
+      challengeId: challenge.body.challengeId, otp: sent[sent.length - 1].otp,
+    });
+    const lookup = await device.call("GET", "/api/v1/order-lookup/order", undefined,
+      { "x-lookup-grant": verified.body.grant });
+    expect(lookup.body.payBy).toBe("2027-01-01T00:00:00.000Z");
+    expect(lookup.body.paymentBlocked).toBe(true);
+    void client;
+
+    // Price mismatch stops payment: no deadline inviting a scan at
+    // either total (support still sees it via its own view rule).
+    record.priceMismatchAt = "2026-12-16T00:00:00.000Z";
+    expect((await getOrder()).payBy).toBeNull();
+  });
+
   it("hides instructions once HELD/paid or EXPIRED — never re-show QR", async () => {
     const { record, getOrder } = await awaitingOrder();
     expect((await getOrder()).providerPaymentInstructions)

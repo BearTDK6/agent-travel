@@ -327,6 +327,27 @@ function orderPaymentBlocked(o: OrderRecord): boolean {
     orderScheduleChanged(o) || orderPriceMismatch(o);
 }
 
+/** #171 QA #315: the pay-by deadline a view may show. Our own
+ *  payment flow stays blocked for an AWAITING_PAYMENT draft
+ *  (paymentBlocked above), but the provider QR deadline the worker
+ *  stored in pay_by (draft timeHold) is a different fact — masking
+ *  it left the web QR panel permanently at "no deadline issued"
+ *  and the QR visible past the provider deadline. Customer/lookup
+ *  views still hide it on price-mismatch/schedule-change (payment
+ *  stopped, support owns it); the support console always sees the
+ *  awaiting deadline so cases sort by urgency. Other statuses keep
+ *  the OTA-043 rule: no deadline while payment is blocked, never a
+ *  holdUntil fallback that would invite paying a half trip. */
+function payByView(o: OrderRecord, support = false): string | null {
+  if (o.status === "AWAITING_PAYMENT") {
+    if (!support && (orderPriceMismatch(o) || orderScheduleChanged(o))) {
+      return null;
+    }
+    return o.payBy ?? o.holdUntil;
+  }
+  return orderPaymentBlocked(o) ? null : (o.payBy ?? o.holdUntil);
+}
+
 /** OTA-RT-01: legs with the RT fields guaranteed (legacy records
  *  mutated/stored before the fields existed read nulls). */
 function orderLegsView(o: OrderRecord): OrderLeg[] {
@@ -413,9 +434,9 @@ function orderView(o: OrderRecord, confirmation: OrderConfirmationSummary): Orde
     serviceFeeVnd: o.serviceFeeVnd,
     holdCode: o.holdCode,
     holdUntil: o.holdUntil,
-    // OTA-043: no payment deadline while payment is blocked — never
-    // fall back to holdUntil, that would invite paying a half trip.
-    payBy: paymentBlocked ? null : (o.payBy ?? o.holdUntil),
+    // OTA-043/#171: payByView owns the deadline rule (blocked =
+    // null, except the provider QR deadline while awaiting).
+    payBy: payByView(o),
     // OTA-030: provider confirmation (null until the worker books).
     pnr: o.pnr,
     providerBookingCode: o.providerBookingCode ?? null,
@@ -566,7 +587,7 @@ function lookupOrderView(
     serviceFeeVnd: o.serviceFeeVnd,
     bookedTotalPriceVnd: o.bookedTotalPriceVnd,
     holdUntil: o.holdUntil,
-    payBy: paymentBlocked ? null : (o.payBy ?? o.holdUntil),
+    payBy: payByView(o),
     pnr: o.pnr,
     providerPaymentStatus: o.providerPaymentStatus ?? null,
     providerPaymentInstructions: providerPaymentInstructionsView(o),
@@ -783,9 +804,9 @@ function supportOrderView(
     bookedTotalPriceVnd: o.bookedTotalPriceVnd,
     holdUntil: o.holdUntil,
     // OTA-047: the console sorts cases by deadline and shows the last
-    // provider check, so the masked view carries both. Same payBy rule
-    // as orderView: no payment deadline while payment is blocked.
-    payBy: orderPaymentBlocked(o) ? null : (o.payBy ?? o.holdUntil),
+    // provider check, so the masked view carries both (#171: the
+    // awaiting provider deadline included, see payByView).
+    payBy: payByView(o, true),
     lastRetrievedAt: o.lastRetrievedAt,
     pnrMasked: maskPnr(o.pnr),
     contactMasked: maskContact(o.contact),
