@@ -468,6 +468,47 @@ describe("AirdataDevBookProvider (#162)", () => {
     });
   });
 
+  it("expired/voided/refunded draft -> rejected, never QR or held (#171)", async () => {
+    // bookingStatus has no enum (adapter §3.3): EXPIRED (hold
+    // lapsed), VOIDED and REFUNDED are dead like CANCELLED — they
+    // used to parse as awaiting-payment/held with a scannable QR.
+    for (const dead of ["EXPIRED", "HOLD_EXPIRED", "VOIDED",
+      "REFUNDED", "REFUND_PENDING"]) {
+      const provider = new AirdataDevBookProvider(CONFIG, (async () => ({
+        ok: true, status: 200,
+        json: async () => ({
+          ...QR_ORDER_RESPONSE, bookingStatus: dead,
+          supplierPNRs: ["XYZ789"],
+        }),
+      })) as unknown as typeof fetch);
+      expect(await provider.book(INPUT)).toMatchObject({
+        kind: "rejected", reason: "AIRDATA_BOOK_CANCELLED",
+      });
+      expect(await provider.retrieve("DRAFT-TEST1", {
+        orderTotalVnd: INPUT.orderTotalVnd,
+        serviceFeeVnd: INPUT.serviceFeeVnd,
+      })).toMatchObject({
+        found: true, kind: "rejected", paymentInstructions: null,
+        pnr: null, reason: "AIRDATA_BOOKING_CANCELLED",
+      });
+    }
+    // Terminal in a later candidate beats a stale HELD wrapper,
+    // and REFUNDED + isPaidFull stays REFUNDED for support.
+    expect(parseBookingResponse({
+      data: { booking: { bookingCode: "DRAFT-TEST1", status: "HELD" } },
+      booking: { bookingCode: "DRAFT-TEST1", bookingStatus: "EXPIRED" },
+    })?.status).toBe("EXPIRED");
+    expect(parseBookingResponse({
+      bookingCode: "DRAFT-TEST1", paymentStatus: "REFUNDED",
+      isPaidFull: true,
+    })?.paymentStatus).toBe("REFUNDED");
+    // Ordinary/paid statuses are untouched.
+    expect(parseBookingResponse({
+      bookingCode: "DRAFT-TEST1", bookingStatus: "HELD",
+      paymentStatus: "PENDING_PAYMENT",
+    })).toMatchObject({ status: "HELD", paymentStatus: "PENDING_PAYMENT" });
+  });
+
   it("parsePaymentInstructions rejects non-https QR / bad amount (#171)", () => {
     expect(parsePaymentInstructions(QR_ORDER_RESPONSE)).toEqual(QR_INSTRUCTIONS);
     expect(parsePaymentInstructions({ booking: QR_ORDER_RESPONSE }))

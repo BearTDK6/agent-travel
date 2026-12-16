@@ -999,8 +999,13 @@ export function parseBookingResponse(body: unknown): ParsedBooking | null {
 }
 
 /** #171: provider says the booking is dead (cancelled/rejected/
- *  failed) — same test on book and retrieve, never invite payment. */
-const CANCELLED_RE = /cancel|reject|fail/i;
+ *  failed) — same test on book and retrieve, never invite payment.
+ *  bookingStatus is a free string with no enum (adapter §3.3), so
+ *  the other dead spellings count too: an EXPIRED hold, a VOIDED
+ *  ticket or a REFUNDED/REFUND_PENDING payment is just as dead —
+ *  matching only cancel/reject/fail reported it awaiting-payment
+ *  with a scannable QR (or held, behind a stale HELD wrapper). */
+const CANCELLED_RE = /cancel|reject|fail|expir|void|refund/i;
 
 /** #171: normalize provider paymentStatus for storage/display. */
 export function normalizePaymentStatus(v: string): string | null {
