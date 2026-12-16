@@ -2628,9 +2628,10 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
               : heldPaid
               ? "✓ Đã ghi nhận thanh toán — đang chờ xuất vé"
               : "✓ Đã giữ chỗ thành công"}</h2>
-            <p>Mã giữ chỗ: <strong className="hold-code">{order.holdCode ?? "—"}</strong></p>
+            {/* #489: code labels reference-only after recorded refund. */}
+            <p>{orderTotalLabel(order, "Mã giữ chỗ")}: <strong className="hold-code">{order.holdCode ?? "—"}</strong></p>
             {order.pnr?.trim() && (
-              <p>Mã đặt chỗ (PNR): <strong className="hold-code">{order.pnr.trim()}</strong></p>
+              <p>{orderTotalLabel(order, "Mã đặt chỗ (PNR)")}: <strong className="hold-code">{order.pnr.trim()}</strong></p>
             )}
             {refundBanner ? null : heldPaid ? (
               <p>{isProviderPaid(order)
@@ -2685,7 +2686,7 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
           <div className="status-banner success">
             <h2>{refundBanner ? refundBanner.label : "✓ Đã có vé"}</h2>
             {order.pnr?.trim() && (
-              <p>Mã đặt chỗ (PNR): <strong className="hold-code">{order.pnr.trim()}</strong></p>
+              <p>{orderTotalLabel(order, "Mã đặt chỗ (PNR)")}: <strong className="hold-code">{order.pnr.trim()}</strong></p>
             )}
             {refundBanner ? (
               <p><strong>{refundBanner.notice}</strong></p>
@@ -2719,8 +2720,8 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
               hệ thống đang đối soát
               {polling ? "…" : ", bạn có thể bấm “Tải lại trạng thái” để kiểm tra lại."}</p>
             )}
-            {order.holdCode && <p>Mã giữ chỗ: <strong className="hold-code">{order.holdCode}</strong></p>}
-            {order.pnr?.trim() && <p>Mã đặt chỗ (PNR): <strong className="hold-code">{order.pnr.trim()}</strong></p>}
+            {order.holdCode && <p>{orderTotalLabel(order, "Mã giữ chỗ")}: <strong className="hold-code">{order.holdCode}</strong></p>}
+            {order.pnr?.trim() && <p>{orderTotalLabel(order, "Mã đặt chỗ (PNR)")}: <strong className="hold-code">{order.pnr.trim()}</strong></p>}
             <p>Nếu cần hỗ trợ, liên hệ {p.config.supportChannelLabel}
               {p.config.supportPhone ? ` · ${p.config.supportPhone}` : ""}
               {p.config.supportEmail ? ` · ${p.config.supportEmail}` : ""} và cung cấp mã đơn bên dưới.</p>
@@ -2859,7 +2860,7 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
                 <div><dt>Mã đơn</dt><dd>{awaitingPanel.orderCode}</dd></div>
               )}
               {awaitingPanel.providerBookingCode && (
-                <div><dt>Mã đơn phía hãng</dt>
+                <div><dt>{orderTotalLabel(order, "Mã đơn phía hãng")}</dt>
                   <dd className="hold-code">{awaitingPanel.providerBookingCode}</dd></div>
               )}
               {!awaitingPanel.recordedPayment && (
