@@ -398,22 +398,25 @@ function payByView(
  *  the order turns TICKETED / price-mismatch / PARTIAL (the worker
  *  only clears orders.pay_by), and showing "hạn thanh toán" per leg
  *  then invites paying an order that must not be paid again. */
+/** #369/#373: a recorded refund (either channel) ends the hold
+ *  story — printing a "hạn giữ" (per-leg or order-level) next to
+ *  the refund notice invites relying on a refunded order to fly.
+ *  Unrefunded orders keep it (provider-paid HELD awaiting ticketing
+ *  still shows the deadline, exactly like the held banner). */
+function refundRecorded(confirmation?: OrderConfirmationSummary): boolean {
+  return confirmation?.stage === "refunded" ||
+    confirmation?.stage === "refund-processing";
+}
+
 function orderLegsView(
   o: OrderRecord, confirmation?: OrderConfirmationSummary,
 ): OrderLeg[] {
   const deadlineVisible = payByDeadlineVisible(o, false, confirmation);
-  // #369: a recorded refund (either channel) ends the hold story —
-  // printing a per-leg "hạn giữ" next to the refund notice invites
-  // relying on a refunded order to fly. Unrefunded orders keep it
-  // (provider-paid HELD awaiting ticketing still shows the deadline,
-  // exactly like the held banner).
-  const refundRecorded = confirmation?.stage === "refunded" ||
-    confirmation?.stage === "refund-processing";
   return o.legs.map((l) => ({
     ...l,
     holdCode: l.holdCode ?? null,
     totalPriceVnd: l.totalPriceVnd ?? null,
-    holdUntil: refundRecorded ? null : (l.holdUntil ?? null),
+    holdUntil: refundRecorded(confirmation) ? null : (l.holdUntil ?? null),
     payBy: deadlineVisible ? (l.payBy ?? null) : null,
   }));
 }
@@ -507,7 +510,7 @@ function orderView(o: OrderRecord, confirmation: OrderConfirmationSummary): Orde
     totalPriceVnd: o.totalPriceVnd,
     serviceFeeVnd: o.serviceFeeVnd,
     holdCode: o.holdCode,
-    holdUntil: o.holdUntil,
+    holdUntil: refundRecorded(confirmation) ? null : o.holdUntil,
     // OTA-043/#171: payByView owns the deadline rule (blocked =
     // null, except the provider QR deadline while awaiting).
     payBy: payByView(o, false, confirmation),
@@ -689,7 +692,7 @@ function lookupOrderView(
     totalPriceVnd: o.totalPriceVnd,
     serviceFeeVnd: o.serviceFeeVnd,
     bookedTotalPriceVnd: o.bookedTotalPriceVnd,
-    holdUntil: o.holdUntil,
+    holdUntil: refundRecorded(confirmation) ? null : o.holdUntil,
     payBy: payByView(o, false, confirmation),
     pnr: o.pnr,
     providerPaymentStatus: o.providerPaymentStatus ?? null,
