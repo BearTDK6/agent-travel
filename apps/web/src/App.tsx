@@ -80,7 +80,7 @@ import {
   RECORDED_PAYMENT_SUPPORT_NOTICE,
   isProviderPaid, isProviderPaidNotHeld, isRecordedPayment, lookupProviderPaid,
   providerPaidCancelRefundVisible,
-  recordedPaymentStage,
+  recordedPaymentStage, recordedRefundBanner,
   partialBannerCheckSuffix, paymentBlockedException, serviceFeeNote,
   AWAITING_PAYMENT_QR_IMAGE_ERROR_NOTICE, AWAITING_PAYMENT_QR_NOTICE,
   AWAITING_PAYMENT_QR_REMAINDER_NOTICE, AWAITING_PAYMENT_QR_SCAN_NOTICE,
@@ -2573,6 +2573,9 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
   const recordedSupportOwned = recordedStage !== null &&
     recordedStage !== "payment-received" && recordedStage !== "ticketing";
   const heldPaid = isProviderPaid(order) || recordedStage !== null;
+  // #363: a recorded refund outranks the held/ticketed banner
+  // success wording, exactly like guidance (#359).
+  const refundBanner = recordedRefundBanner(order);
   const paidNotHeld = isProviderPaidNotHeld(order) || isRecordedPayment(order);
   return (
     <section className="card order">
@@ -2584,7 +2587,9 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
       <div>
         {tracking.category === "held" && (
           <div className="status-banner success">
-            <h2>{recordedSupportOwned
+            <h2>{refundBanner
+              ? refundBanner.label
+              : recordedSupportOwned
               ? "Đã ghi nhận thanh toán — đang chờ hỗ trợ đối soát"
               : heldPaid
               ? "✓ Đã ghi nhận thanh toán — đang chờ xuất vé"
@@ -2593,7 +2598,7 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
             {order.pnr?.trim() && (
               <p>Mã đặt chỗ (PNR): <strong className="hold-code">{order.pnr.trim()}</strong></p>
             )}
-            {heldPaid ? (
+            {refundBanner ? null : heldPaid ? (
               <p>{isProviderPaid(order)
                 ? "Thanh toán qua QR đã được hãng ghi nhận"
                 : "Thanh toán đã được hệ thống ghi nhận"}
@@ -2609,7 +2614,9 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
                 {p.config.supportPhone ? ` · ${p.config.supportPhone}` : ""}
                 {p.config.supportEmail ? ` · ${p.config.supportEmail}` : ""} kèm mã đơn.</p>
             )}
-            <p><strong>{recordedSupportOwned
+            <p><strong>{refundBanner
+              ? refundBanner.notice
+              : recordedSupportOwned
               ? RECORDED_PAYMENT_SUPPORT_NOTICE
               : isProviderPaid(order)
               ? PROVIDER_PAID_NOT_TICKETED_NOTICE
@@ -2623,11 +2630,13 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
                 )}
               </p>
             )}
+            {refundBanner ? null : (
             <p>{recordedSupportOwned
               ? "Bộ phận hỗ trợ đang đối soát khoản thanh toán này — vui lòng không thanh toán lại."
               : heldPaid
               ? "Vé đang được xử lý xuất — trạng thái sẽ tự cập nhật tại đây."
               : order.nextStep ?? "Vui lòng thanh toán trước hạn giữ để xuất vé (bản demo không thu tiền thật)."}</p>
+            )}
             {providerPaidCancelRefundVisible(order) && (
               <p>{PROVIDER_PAID_CANCEL_REFUND_NOTICE}{" "}
                 {p.config.supportChannelLabel}
@@ -2638,12 +2647,16 @@ function OrderScreen(p: { config: SystemConfig; orderId: string; onNewBooking: (
         )}
                 {tracking.category === "ticketed" && (
           <div className="status-banner success">
-            <h2>✓ Đã có vé</h2>
+            <h2>{refundBanner ? refundBanner.label : "✓ Đã có vé"}</h2>
             {order.pnr?.trim() && (
               <p>Mã đặt chỗ (PNR): <strong className="hold-code">{order.pnr.trim()}</strong></p>
             )}
+            {refundBanner ? (
+              <p><strong>{refundBanner.notice}</strong></p>
+            ) : (
             <p>Chứng từ từng chặng/khách ở mục xác nhận bên dưới; bản hành trình
               được gửi qua kênh liên hệ đã đăng ký (không có liên kết công khai).</p>
+            )}
             {providerPaidCancelRefundVisible(order) && (
               <p>{PROVIDER_PAID_CANCEL_REFUND_NOTICE}{" "}
                 {p.config.supportChannelLabel}
@@ -3118,11 +3131,12 @@ function LookupScreen(p: { config: SystemConfig; onNewBooking: () => void }) {
             dùng để tra cứu lại hoặc cung cấp cho hỗ trợ.</p>
           <p><strong>Bước tiếp theo:</strong> {orderStatusGuidance({ ...order, confirmationComplete: Boolean(order.pnr?.trim() && order.bookedTotalPriceVnd !== null) }).nextStep}</p>
           {order.status === "HELD" && !isProviderPaidNotHeld(order) && (
-            <p><strong>{isProviderPaid(order)
+            <p><strong>{recordedRefundBanner(order)?.notice ??
+              (isProviderPaid(order)
               ? PROVIDER_PAID_NOT_TICKETED_NOTICE
               : isRecordedPayment(order)
               ? RECORDED_PAYMENT_NOT_TICKETED_NOTICE
-              : HELD_NOT_PAID_NOT_TICKETED_NOTICE}</strong></p>
+              : HELD_NOT_PAID_NOT_TICKETED_NOTICE)}</strong></p>
           )}
           {providerPaidCancelRefundVisible(order) && (
             <p>{PROVIDER_PAID_CANCEL_REFUND_NOTICE}{" "}

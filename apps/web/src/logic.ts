@@ -774,6 +774,40 @@ export const AGENCY_REFUND_PROCESSING_NOTICE =
   "gói cước, không cam kết trước số tiền/thời gian hoàn. Vui lòng " +
   "KHÔNG thanh toán lại và không đặt lại — bộ phận hỗ trợ sẽ " +
   "liên hệ với bạn.";
+/** #363: status-banner copy for a recorded refund. Guidance
+ *  (#359) already outranks provider-paid/ticketed, but the HELD /
+ *  TICKETED banners and the lookup HELD sub-notice still read
+ *  "đang chờ hỗ trợ đối soát" / "✓ Đã có vé" / "chứng từ sẽ gửi"
+ *  after a manual agency refund was recorded — a fully refunded
+ *  traveller must not think the ticket is still usable. Channel
+ *  is true: the agency claim only when an agency refund was
+ *  recorded (#349), never for gateway money. Null when no refund
+ *  stage, so every non-refund banner keeps its prior wording. */
+export function recordedRefundBanner(order: {
+  confirmation?: {
+    stage?: string; agencyRefundedTotalVnd?: number;
+  } | null;
+}): { label: string; notice: string } | null {
+  const stage = order.confirmation?.stage;
+  if (stage !== "refunded" && stage !== "refund-processing") return null;
+  const agency = (order.confirmation?.agencyRefundedTotalVnd ?? 0) > 0;
+  if (stage === "refunded") {
+    return {
+      label: agency
+        ? "Agency đã ghi nhận hoàn thủ công đủ"
+        : "Đã ghi nhận hoàn tiền đầy đủ",
+      notice: agency ? AGENCY_REFUNDED_NOTICE : REFUNDED_NOTICE,
+    };
+  }
+  return {
+    label: agency
+      ? "Agency đã ghi nhận hoàn thủ công một phần"
+      : "Đã ghi nhận thanh toán — đang chờ hỗ trợ đối soát",
+    notice: agency
+      ? AGENCY_REFUND_PROCESSING_NOTICE
+      : RECORDED_PAYMENT_SUPPORT_NOTICE,
+  };
+}
 /** #171: cancel/refund for provider-paid (Airdata QR) orders is a
  *  manual agency flow — the partner has no cancel/refund API and the
  *  money sits with the agency/airline, not the OTA gateway. The page
@@ -1851,27 +1885,11 @@ export function orderStatusGuidance(order: {
   // ticketed fallback — a fully agency-refunded order must not
   // read "đang chờ xuất vé" / "đã xuất vé thành công" or invite a
   // second manual cancel/refund request (mirrors API nextStep).
-  const refundStage = order.confirmation?.stage;
-  if (refundStage === "refunded" ||
-      refundStage === "refund-processing") {
-    const agency = (order.confirmation?.agencyRefundedTotalVnd ?? 0) > 0;
-    if (refundStage === "refunded") {
-      return {
-        label: agency
-          ? "Agency đã ghi nhận hoàn thủ công đủ"
-          : "Đã ghi nhận hoàn tiền đầy đủ",
-        nextStep: agency ? AGENCY_REFUNDED_NOTICE : REFUNDED_NOTICE,
-        doNotRebook: true,
-        mayPay: false,
-      };
-    }
+  const refundBanner = recordedRefundBanner(order);
+  if (refundBanner) {
     return {
-      label: agency
-        ? "Agency đã ghi nhận hoàn thủ công một phần"
-        : "Đã ghi nhận thanh toán — đang chờ hỗ trợ đối soát",
-      nextStep: agency
-        ? AGENCY_REFUND_PROCESSING_NOTICE
-        : RECORDED_PAYMENT_SUPPORT_NOTICE,
+      label: refundBanner.label,
+      nextStep: refundBanner.notice,
       doNotRebook: true,
       mayPay: false,
     };
