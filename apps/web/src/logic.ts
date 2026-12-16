@@ -972,19 +972,25 @@ export function lookupRefundFooterWording(order: {
   const stage = order.confirmation?.stage;
   if (stage !== "refunded" && stage !== "refund-processing") return null;
   const agency = (order.confirmation?.agencyRefundedTotalVnd ?? 0) > 0;
+  // #419: the lookup screen still prints the PNR in its facts
+  // table, so this footer — its last word — must also warn not
+  // to fly on the codes/order (full) or not yet (partial),
+  // mirroring the per-leg note #389/#417 and the banner #413.
   if (stage === "refunded") {
     return "Tra cứu chỉ để xem đơn — " + (agency
       ? "agency đã ghi nhận hoàn thủ công đủ"
       : "khoản hoàn đã được ghi nhận đầy đủ") +
-      " cho đơn này, vui lòng không thanh toán lại cho đơn này. " +
-      "Nếu vẫn cần đi, bạn có thể đặt chuyến mới.";
+      " cho đơn này, vui lòng không thanh toán lại và không dựa " +
+      "vào các mã/đơn này để làm thủ tục bay. Nếu vẫn cần đi, " +
+      "bạn có thể đặt chuyến mới.";
   }
   return "Tra cứu chỉ để xem đơn — " + (agency
     ? "agency đã ghi nhận hoàn thủ công một phần"
     : "một phần tiền đã được ghi nhận hoàn") +
     " cho đơn này; phần còn lại bộ phận hỗ trợ đang xử lý, vui " +
-    "lòng không thanh toán lại và chưa đặt lại cho tới khi bộ " +
-    "phận hỗ trợ xác nhận.";
+    "lòng không thanh toán lại, chưa dựa vào các mã/đơn này để " +
+    "làm thủ tục bay và chưa đặt lại cho tới khi bộ phận hỗ trợ " +
+    "xác nhận.";
 }
 /** #171: cancel/refund for provider-paid (Airdata QR) orders is a
  *  manual agency flow — the partner has no cancel/refund API and the
