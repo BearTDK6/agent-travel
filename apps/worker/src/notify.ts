@@ -669,7 +669,11 @@ export function renderNotification(
       return {
         subject: refundSubject ?? `[${brand.brandName}] Đơn ${payload.maskedOrderCode} mới giữ được một chiều`,
         body: [
-          `Đơn ${payload.maskedOrderCode}${route}${depart} mới giữ được một chiều; chiều còn lại hãng chưa giữ được.`,
+          // #453: with a recorded refund the opening must not read
+          // as a still-usable held leg (mirrors TICKET_ISSUED #451).
+          refundLine
+            ? `Đơn ${payload.maskedOrderCode}${route}${depart} mới giữ được một chiều, nhưng đơn đã có khoản hoàn được ghi nhận.`
+            : `Đơn ${payload.maskedOrderCode}${route}${depart} mới giữ được một chiều; chiều còn lại hãng chưa giữ được.`,
           anyPaid
             ? receiptLine
             : "Vui lòng chưa thanh toán và không đặt lại — bộ phận hỗ trợ đang xử lý và sẽ liên hệ với bạn.",
@@ -690,7 +694,11 @@ export function renderNotification(
       return {
         subject: refundSubject ?? `[${brand.brandName}] Giờ bay của đơn ${payload.maskedOrderCode} đã thay đổi`,
         body: [
-          `Hãng đã thay đổi giờ khởi hành của đơn ${payload.maskedOrderCode}${route}.`,
+          // #453: a new departure time is not an invitation to fly
+          // once a refund is recorded — name it in the opening.
+          refundLine
+            ? `Hãng đã thay đổi giờ khởi hành của đơn ${payload.maskedOrderCode}${route}, nhưng đơn đã có khoản hoàn được ghi nhận.`
+            : `Hãng đã thay đổi giờ khởi hành của đơn ${payload.maskedOrderCode}${route}.`,
           anyPaid
             ? receiptLine
             : "Vui lòng chưa thanh toán — bộ phận hỗ trợ sẽ liên hệ để xác nhận giờ bay mới với bạn.",
@@ -712,7 +720,11 @@ export function renderNotification(
       return {
         subject: refundSubject ?? `[${brand.brandName}] Giá xác nhận của đơn ${payload.maskedOrderCode} có thay đổi`,
         body: [
-          `Tổng tiền hãng xác nhận cho đơn ${payload.maskedOrderCode}${route}${depart} khác với tổng tiền bạn đã đồng ý.`,
+          // #453: a confirmed-price difference is not a sum to
+          // settle once a refund is recorded — name it up front.
+          refundLine
+            ? `Tổng tiền hãng xác nhận cho đơn ${payload.maskedOrderCode}${route}${depart} khác với tổng tiền bạn đã đồng ý, nhưng đơn đã có khoản hoàn được ghi nhận.`
+            : `Tổng tiền hãng xác nhận cho đơn ${payload.maskedOrderCode}${route}${depart} khác với tổng tiền bạn đã đồng ý.`,
           anyPaid
             ? receiptLine
             : "Vui lòng chưa thanh toán và không đặt lại — bộ phận hỗ trợ đang kiểm tra chênh lệch và sẽ liên hệ với bạn trước khi thu tiền.",
