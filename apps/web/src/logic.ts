@@ -217,10 +217,11 @@ export function orderLegRows(
     pnr: leg.pnr ?? null,
     holdCode: leg.holdCode ?? null,
     totalPriceVnd: typeof leg.totalPriceVnd === "number" ? leg.totalPriceVnd : null,
-    // #369: recorded refund — never print a per-leg hold deadline
-    // (API masks it too; this guards older payloads).
+    // #369/#375: recorded refund — never print a per-leg hold or
+    // pay deadline next to the refund notice (API masks both too;
+    // this guards older payloads still carrying leg payBy).
     holdUntil: opts.hideHoldUntil ? null : (leg.holdUntil ?? null),
-    payBy: leg.payBy ?? null,
+    payBy: opts.hideHoldUntil ? null : (leg.payBy ?? null),
     departureAt: leg.departureAt ?? flightOf(leg.direction)?.departureAt ?? null,
     scheduleChanged: leg.scheduleChanged,
     previousDepartureAt: leg.previousDepartureAt ?? null,

@@ -14,15 +14,19 @@ describe("#369 per-leg hold deadline follows recorded refund", () => {
     previousDepartureAt: null, scheduleChanged: false,
   }] as never;
 
-  it("unrefunded keeps the hold deadline", () => {
+  it("unrefunded keeps the hold and pay deadlines", () => {
     const rows = orderLegRows({ legs, offer: null } as never);
     expect(rows[0].holdUntil).toBe("2026-12-20T00:00:00.000Z");
+    expect(rows[0].payBy).toBe("2026-12-20T00:00:00.000Z");
   });
 
-  it("recorded refund hides hold deadline, keeps leg facts", () => {
+  it("recorded refund hides hold/pay deadlines, keeps leg facts", () => {
     const rows = orderLegRows(
       { legs, offer: null } as never, { hideHoldUntil: true });
     expect(rows[0].holdUntil).toBeNull();
+    // #375: a stale leg payBy must not print "hạn thanh toán"
+    // next to the refund notice either.
+    expect(rows[0].payBy).toBeNull();
     expect(rows[0].pnr).toBe("FAKEPN");
     expect(rows[0].totalPriceVnd).toBe(1_940_362);
     expect(rows[0].status).toBe("HELD");
