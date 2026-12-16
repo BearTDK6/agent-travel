@@ -883,7 +883,13 @@ export function renderNotification(
                refundFully
                  ? "Vui lòng không dựa vào vé/hành trình này để bay."
                  : "Vui lòng chưa dựa vào vé/hành trình này để bay " +
-                   "cho tới khi bộ phận hỗ trợ xác nhận."]
+                   "cho tới khi bộ phận hỗ trợ xác nhận.",
+               // #471: a partial recorded refund names the
+               // remaining refund's manual handling, same manual
+               // line as every other kind (#469) — TICKET_ISSUED
+               // was excluded from that slice. Full: manualLine
+               // is null, nothing added.
+               ...(manualLine ? [manualLine] : [])]
             : payload.providerPaid
               ? ["Khoản đã trả cho đơn này đang do hãng/agency giữ. Nếu cần hủy/hoàn, việc xử lý thực hiện thủ công qua agency theo điều kiện gói cước — không tự động trên trang và không cam kết trước số tiền/thời gian hoàn."]
               : []),
