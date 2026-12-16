@@ -926,14 +926,20 @@ export function recordedRefundLegsCodeNote(order: {
       "vui lòng không dựa vào các mã này để làm thủ tục bay. " +
       "Nếu vẫn cần đi, bạn có thể đặt chuyến mới.";
   }
+  // #417: the partial branch warned only against paying/rebooking
+  // — next to the printed per-leg codes it must also say not to
+  // fly on them yet (mirrors the Retrieve note #415, the ticketed
+  // banner #413 and the itinerary #411). Full-refund wording and
+  // the null case are unchanged.
   return (agency
     ? "Agency đã ghi nhận hoàn thủ công một phần cho đơn này; " +
       "phần còn lại (nếu có) vẫn xử lý thủ công qua agency"
     : "Một phần tiền của đơn này đã được ghi nhận hoàn; phần " +
       "còn lại bộ phận hỗ trợ đang xử lý") +
     " — PNR/mã giữ chỗ từng chiều ở trên chỉ để đối chiếu, vui " +
-    "lòng chưa thanh toán thêm và không đặt lại cho tới khi bộ " +
-    "phận hỗ trợ xác nhận.";
+    "lòng chưa dựa vào các mã/đơn này để làm thủ tục bay, chưa " +
+    "thanh toán thêm và không đặt lại cho tới khi bộ phận hỗ " +
+    "trợ xác nhận.";
 }
 /** #387: confirmation-panel support line. The refunded banner /
  *  guidance (#359/#363) tell a fully refunded traveller to contact
