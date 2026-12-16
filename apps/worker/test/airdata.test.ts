@@ -1169,6 +1169,45 @@ describe("AirdataDevBookProvider (#162)", () => {
     })?.fareTotalVnd).toBe(1500000);
   });
 
+  it("pricingInfo netFare+tax counts when total is absent (#171)", () => {
+    // Spec §3.3 pricingInfo is {currency, netFare, tax, total}:
+    // net+tax with no usable total still yields the fare total,
+    // at booking level and summed per passenger.
+    expect(parseBookingResponse({
+      bookingCode: "DRAFT-TEST1",
+      pricingInfo: { currency: "VND", netFare: 698000, tax: 1242362 },
+    })?.fareTotalVnd).toBe(1940362);
+    expect(parseBookingResponse({
+      bookingCode: "DRAFT-TEST1",
+      paxLists: [
+        { pricingInfo: { netFare: 349000, tax: 621181 } },
+        { pricingInfo: { netFare: "349000", tax: 621181, total: -1 } },
+      ],
+    })?.fareTotalVnd).toBe(1940362);
+    // Explicit zero tax counts; a positive total still wins.
+    expect(parseBookingResponse({
+      bookingCode: "DRAFT-TEST1",
+      pricingInfo: { netFare: 970181, tax: 0 },
+    })?.fareTotalVnd).toBe(970181);
+    expect(parseBookingResponse({
+      bookingCode: "DRAFT-TEST1",
+      pricingInfo: { netFare: 1, tax: 1, total: 1500000 },
+    })?.fareTotalVnd).toBe(1500000);
+    // Discount/surcharge or garbage tax: net+tax is not the
+    // total, so priceHold wins instead of an invented delta.
+    for (const pricingInfo of [
+      { netFare: 698000, tax: 1242362, discount: 50000 },
+      { netFare: 698000, tax: 1242362, surcharge: "10000" },
+      { netFare: 698000, tax: "garbage" },
+      { netFare: 698000 },
+      { currency: "USD", netFare: 50, tax: 30 },
+    ]) {
+      expect(parseBookingResponse({
+        bookingCode: "DRAFT-TEST1", pricingInfo, priceHold: 1200000,
+      })?.fareTotalVnd).toBe(1200000);
+    }
+  });
+
   it("non-VND booking pricingInfo never counts as đồng (#171)", () => {
     // Booking-level pricingInfo carries a currency too: USD 80 is
     // not an 80đ fare — it falls through to priceHold / the pax

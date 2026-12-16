@@ -328,6 +328,37 @@ function amount(v: unknown): number {
   return rounded > 0 && rounded <= Number.MAX_SAFE_INTEGER ? rounded : 0;
 }
 
+/** #171: a pricingInfo record's fare total, or 0. Spec §3.3
+ *  pricingInfo is {currency, netFare, tax, total}, but only
+ *  `total` was read: a book/retrieve carrying netFare+tax with
+ *  total absent/garbage parsed fareTotalVnd=null (or fell to
+ *  priceHold), losing price-mismatch detection after QR payment.
+ *  A positive total still wins; otherwise netFare+tax counts only
+ *  when netFare is positive and tax is an explicit non-negative
+ *  amount (garbage tax is not 0), and never when a discount or
+ *  surcharge is present — then net+tax is not the total and
+ *  using it would invent a price delta. */
+function pricingTotal(rec: Rec): number {
+  const total = amount(rec.total);
+  if (total) return total;
+  const nonNegative = (v: unknown): number | null => {
+    const n = amount(v);
+    if (n) return n;
+    if (v === 0) return 0;
+    return typeof v === "string" && /^0+(?:[.,]0+)?$/.test(v.trim())
+      ? 0 : null;
+  };
+  for (const key of ["discount", "surcharge"]) {
+    if (rec[key] !== undefined && rec[key] !== null &&
+        nonNegative(rec[key]) !== 0) return 0;
+  }
+  const net = amount(rec.netFare);
+  const tax = nonNegative(rec.tax);
+  if (!net || tax === null) return 0;
+  const sum = net + tax;
+  return sum <= Number.MAX_SAFE_INTEGER ? sum : 0;
+}
+
 /** #171: QR instructions from one record, or null unless the QR URL
  *  is a valid https URL (no credentials) and the amount is positive. */
 function instructionsFrom(rec: Rec): ProviderPaymentInstructions | null {
@@ -711,8 +742,8 @@ export function parseBookingResponse(body: unknown): ParsedBooking | null {
     let complete = true;
     for (const p of pax) {
       const pricing = recList(p.pricingInfo).find(
-        (r) => amount(r.total) > 0 && isVndCurrency(r.currency)) ?? null;
-      const total = pricing ? amount(pricing.total) : 0;
+        (r) => pricingTotal(r) > 0 && isVndCurrency(r.currency)) ?? null;
+      const total = pricing ? pricingTotal(pricing) : 0;
       if (!total || !isVndCurrency(pricing?.currency)) {
         complete = false;
         break;
@@ -742,7 +773,7 @@ export function parseBookingResponse(body: unknown): ParsedBooking | null {
     // already had this guard).
     pricingRecs.reduce(
       (acc, s) => acc || (isVndCurrency(s.currency)
-        ? amount(s.total) : 0), 0) ||
+        ? pricingTotal(s) : 0), 0) ||
     paxFareTotal ||
     sources.reduce((acc, s) => acc || amount(s.priceHold), 0);
   // #171: a non-empty but contentless array is still no data —
