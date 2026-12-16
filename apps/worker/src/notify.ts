@@ -500,13 +500,19 @@ export function renderNotification(
   // #401: a gateway-rail partial refund keeps the generic manual
   // follow-up — PROVIDER_PAID_* kinds imply the agency rail for the
   // paid wording, but must not claim the agency holds gateway money.
+  // #469: a partial recorded refund must not keep inviting a fresh
+  // cancel/refund request ("Nếu cần hủy/hoàn...") while the refund
+  // is already being processed — name the remaining refund instead
+  // (mirrors the #465/#467 follow-ups), no amount/timing promise.
   const manualLine = refundLine
     ? (refundFully ? null
       : gatewayRefundLine
-        ? "Nếu cần hủy/hoàn hoặc xử lý chênh lệch, bộ phận hỗ trợ sẽ " +
-          "xử lý thủ công theo điều kiện gói cước — không tự động " +
-          "trên trang và không cam kết trước số tiền/thời gian hoàn."
-        : paidManual)
+        ? "Phần hoàn còn lại được bộ phận hỗ trợ xử lý thủ công " +
+          "theo điều kiện gói cước — không tự động trên trang và " +
+          "không cam kết trước số tiền/thời gian hoàn."
+        : "Phần hoàn còn lại được xử lý thủ công qua agency theo " +
+          "điều kiện gói cước — không tự động trên trang và không " +
+          "cam kết trước số tiền/thời gian hoàn.")
     : paidManual;
   // #401: hold-asserting emails (ORDER_HELD / PROVIDER_PAID_*) must
   // not read as a still-usable hold once a refund is recorded —
