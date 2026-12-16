@@ -338,25 +338,32 @@ function orderPaymentBlocked(o: OrderRecord): boolean {
  *  awaiting deadline so cases sort by urgency. Other statuses keep
  *  the OTA-043 rule: no deadline while payment is blocked, never a
  *  holdUntil fallback that would invite paying a half trip. */
-function payByView(o: OrderRecord, support = false): string | null {
+function payByDeadlineVisible(o: OrderRecord, support = false): boolean {
   if (o.status === "AWAITING_PAYMENT") {
-    if (!support && (orderPriceMismatch(o) || orderScheduleChanged(o))) {
-      return null;
-    }
-    return o.payBy ?? o.holdUntil;
+    return support || !(orderPriceMismatch(o) || orderScheduleChanged(o));
   }
-  return orderPaymentBlocked(o) ? null : (o.payBy ?? o.holdUntil);
+  return !orderPaymentBlocked(o);
+}
+
+function payByView(o: OrderRecord, support = false): string | null {
+  return payByDeadlineVisible(o, support) ? (o.payBy ?? o.holdUntil) : null;
 }
 
 /** OTA-RT-01: legs with the RT fields guaranteed (legacy records
- *  mutated/stored before the fields existed read nulls). */
+ *  mutated/stored before the fields existed read nulls). #171: a
+ *  leg's payBy follows the same visibility gate as the order-level
+ *  deadline — a HELD leg keeps its stored pay_by in order_pnrs after
+ *  the order turns TICKETED / price-mismatch / PARTIAL (the worker
+ *  only clears orders.pay_by), and showing "hạn thanh toán" per leg
+ *  then invites paying an order that must not be paid again. */
 function orderLegsView(o: OrderRecord): OrderLeg[] {
+  const deadlineVisible = payByDeadlineVisible(o);
   return o.legs.map((l) => ({
     ...l,
     holdCode: l.holdCode ?? null,
     totalPriceVnd: l.totalPriceVnd ?? null,
     holdUntil: l.holdUntil ?? null,
-    payBy: l.payBy ?? null,
+    payBy: deadlineVisible ? (l.payBy ?? null) : null,
   }));
 }
 

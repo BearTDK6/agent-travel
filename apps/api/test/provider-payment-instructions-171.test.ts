@@ -169,6 +169,34 @@ describe("#171 provider payment instructions exposure", () => {
     expect((await getOrder()).payBy).toBeNull();
   });
 
+  it("#171: leg payBy follows the order deadline gate (no per-leg invite once blocked)", async () => {
+    const { record, getOrder } = await awaitingOrder();
+    // A stored per-leg deadline (order_pnrs.pay_by) is shown while
+    // the order-level deadline is, and masked with it: the worker
+    // only clears orders.pay_by on mismatch/ticketing, so an
+    // unmasked leg would keep printing "hạn thanh toán" for an
+    // order that must not be paid (again).
+    record.payBy = "2027-01-01T00:00:00.000Z";
+    record.legs[0].payBy = "2027-01-01T00:00:00.000Z";
+    expect((await getOrder()).legs[0].payBy)
+      .toBe("2027-01-01T00:00:00.000Z");
+
+    record.priceMismatchAt = "2026-12-16T00:00:00.000Z";
+    const mismatch = await getOrder();
+    expect(mismatch.payBy).toBeNull();
+    expect(mismatch.legs[0].payBy).toBeNull();
+    record.priceMismatchAt = null;
+
+    record.status = "HELD";
+    expect((await getOrder()).legs[0].payBy)
+      .toBe("2027-01-01T00:00:00.000Z");
+
+    record.status = "TICKETED";
+    const ticketed = await getOrder();
+    expect(ticketed.payBy).toBeNull();
+    expect(ticketed.legs[0].payBy).toBeNull();
+  });
+
   it("hides instructions once HELD/paid or EXPIRED — never re-show QR", async () => {
     const { record, getOrder } = await awaitingOrder();
     expect((await getOrder()).providerPaymentInstructions)
