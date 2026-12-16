@@ -3805,7 +3805,15 @@ export class PgStore implements Store {
           OR pay.open_collected_count > 1
           OR (${ticketed} AND ${fullyRefunded})
           OR (o.status = 'AWAITING_PAYMENT'
-              AND COALESCE(o.pay_by, o.hold_until) <= ${nowParam})
+              AND COALESCE(o.pay_by, o.hold_until) <= ${nowParam}
+              -- #337 mirror: gateway money already recorded drops
+              -- the QR-expired reason in deriveSupportOperations
+              -- (PAID still surfaces via paid-not-ticketed below;
+              -- fully refunded is resolved and drops out entirely).
+              AND NOT EXISTS (SELECT 1 FROM payment_transactions gt
+                              WHERE gt.order_id = o.id
+                                AND gt.status IN
+                                  ('PAID', 'LATE_PAID', 'REFUNDED')))
           OR (regexp_replace(upper(trim(COALESCE(o.provider_payment_status, ''))), '[\\s_-]+', '_', 'g')
                 IN ('PAID', 'PAID_FULL', 'PAID_IN_FULL', 'FULLY_PAID', 'PAYMENT_IN_FULL', 'SUCCESS', 'SUCCESSFUL', 'PAYMENT_SUCCESS', 'PAYMENT_SUCCESSFUL', 'PAYMENT_PAID', 'PAYMENT_COMPLETED', 'PAYMENT_COMPLETE', 'PAYMENT_DONE', 'COMPLETED', 'COMPLETE', 'DONE', 'SETTLED', 'FULLY_SETTLED', 'PAYMENT_SETTLED')
               AND NOT ${providerPaidSql}
