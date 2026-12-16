@@ -1312,9 +1312,9 @@ async function recordProviderPaymentStatus(
   await client.query(
     `UPDATE orders SET provider_payment_status = CASE
        WHEN upper(trim(COALESCE(provider_payment_status, '')))
-              IN ('PAID', 'SUCCESS', 'COMPLETED')
+              IN ('PAID', 'SUCCESS', 'COMPLETED', 'DONE')
             AND upper(trim(COALESCE($2, '')))
-              NOT IN ('PAID', 'SUCCESS', 'COMPLETED')
+              NOT IN ('PAID', 'SUCCESS', 'COMPLETED', 'DONE')
          THEN provider_payment_status
        ELSE $2
      END

@@ -270,7 +270,7 @@ describe("enqueueDueReminders sweep (#171)", () => {
     expect(kinds).toEqual(["HOLD_EXPIRY_REMINDER", "PROVIDER_PAID_HELD"]);
     const reminderSql = sql.find((s) => s.includes("hold_until >")) ?? "";
     expect(reminderSql).toContain("NOT (upper(trim(COALESCE(provider_payment_status, '')))");
-    expect(reminderSql).toContain("'PAID', 'SUCCESS', 'COMPLETED'");
+    expect(reminderSql).toContain("'PAID', 'SUCCESS', 'COMPLETED', 'DONE'");
     const backfillSql = sql.find((s) => s.includes("':PROVIDER_PAID_HELD'")) ?? "";
     expect(backfillSql).toContain("status = 'HELD'");
     expect(backfillSql).toContain("btrim(pnr) <> ''");

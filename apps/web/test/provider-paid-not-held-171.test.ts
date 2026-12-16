@@ -49,6 +49,13 @@ describe("isProviderPaidNotHeld (#171)", () => {
     expect(isProviderPaidNotHeld(
       { status: "HELD", pnr: "", providerPaymentStatus: "COMPLETED" }),
     ).toBe(true);
+    // DONE is the Airdata Order enum's paid state — same protection.
+    expect(isProviderPaidNotHeld(
+      { status: "AWAITING_PAYMENT", providerPaymentStatus: " done " }),
+    ).toBe(true);
+    expect(isProviderPaidNotHeld(
+      { status: "AWAITING_PAYMENT", providerPaymentStatus: "CONFIRMING" }),
+    ).toBe(false);
   });
 
   it("HELD+PNR paid and TICKETED are not paid-not-held", () => {

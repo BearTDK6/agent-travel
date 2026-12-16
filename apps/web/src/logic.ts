@@ -640,11 +640,14 @@ export interface OrderTrackingView {
 }
 
 /** #171: provider paymentStatus values that mean the airline/agency
- * already took the money (mirrors the API/worker PAID-like checks). */
+ * already took the money (mirrors the API/worker PAID-like checks).
+ * DONE is the Airdata Order enum's paid state (spec: PENDING_PAYMENT|
+ * DONE|CANCELED|CONFIRMING) — without it a paid QR order still
+ * invited a second payment. */
 export function isProviderPaidStatus(
   status: string | null | undefined,
 ): boolean {
-  return /^(PAID|SUCCESS|COMPLETED)$/.test(
+  return /^(PAID|SUCCESS|COMPLETED|DONE)$/.test(
     (status ?? "").trim().toUpperCase());
 }
 /** #171: provider (Airdata QR) already took the money — HELD with

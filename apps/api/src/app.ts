@@ -499,7 +499,7 @@ async function confirmationFor(
 function providerPaid(o: OrderRecord): boolean {
   // #171: whitespace-only PNR is not a confirmed hold.
   return o.status === "HELD" && Boolean(o.pnr?.trim()) &&
-    /^(PAID|SUCCESS|COMPLETED)$/.test(
+    /^(PAID|SUCCESS|COMPLETED|DONE)$/.test(
       (o.providerPaymentStatus ?? "").trim().toUpperCase());
 }
 

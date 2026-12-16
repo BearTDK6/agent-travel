@@ -655,11 +655,14 @@ export async function enqueueNotification(
 }
 
 /** #171: provider paymentStatus values that mean the airline/agency
- *  already took the money (mirrors the API/web PAID-like checks). */
+ *  already took the money (mirrors the API/web PAID-like checks).
+ *  DONE is the Airdata Order enum's paid state (spec: PENDING_PAYMENT|
+ *  DONE|CANCELED|CONFIRMING) — without it a paid QR order still
+ *  invited a second payment. */
 export function isProviderPaidStatus(
   status: string | null | undefined,
 ): boolean {
-  return /^(PAID|SUCCESS|COMPLETED)$/.test(
+  return /^(PAID|SUCCESS|COMPLETED|DONE)$/.test(
     (status ?? "").trim().toUpperCase(),
   );
 }
@@ -898,7 +901,7 @@ export async function enqueueDueReminders(db: Db, now: Date = new Date()): Promi
     await client.query("BEGIN");
     // SQL mirror of isProviderPaidStatus (keep the two in step).
     const providerPaidSql =
-      "upper(trim(COALESCE(provider_payment_status, ''))) IN ('PAID', 'SUCCESS', 'COMPLETED')";
+      "upper(trim(COALESCE(provider_payment_status, ''))) IN ('PAID', 'SUCCESS', 'COMPLETED', 'DONE')";
     const { rows } = await client.query<{ id: string }>(
       `SELECT id FROM orders
        WHERE status = 'HELD' AND schedule_changed_at IS NULL AND price_mismatch_at IS NULL AND hold_until IS NOT NULL

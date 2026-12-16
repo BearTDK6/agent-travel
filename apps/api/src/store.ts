@@ -1064,7 +1064,7 @@ export function deriveSupportOperations(
   // was collected, so the two rails can never double-count. Support
   // must see the case (ticketing watch, manual agency cancel/refund)
   // instead of a misleading "nothing collected".
-  const providerPaidStatus = /^(PAID|SUCCESS|COMPLETED)$/.test(
+  const providerPaidStatus = /^(PAID|SUCCESS|COMPLETED|DONE)$/.test(
     (order.providerPaymentStatus ?? "").trim().toUpperCase());
   // #171: whitespace-only PNR is not a confirmed hold.
   const providerPaid = order.status === "HELD" && Boolean(order.pnr?.trim()) &&
@@ -3655,7 +3655,7 @@ export class PgStore implements Store {
     const providerPaidSql = `(o.status = 'HELD'
       AND btrim(COALESCE(o.pnr, '')) <> ''
       AND upper(trim(COALESCE(o.provider_payment_status, '')))
-        IN ('PAID', 'SUCCESS', 'COMPLETED'))`;
+        IN ('PAID', 'SUCCESS', 'COMPLETED', 'DONE'))`;
     let queueJoins = "";
     if (criteria.queue !== undefined) {
       queueJoins = `
@@ -3770,7 +3770,7 @@ export class PgStore implements Store {
           OR (o.status = 'AWAITING_PAYMENT'
               AND COALESCE(o.pay_by, o.hold_until) <= ${nowParam})
           OR (upper(trim(COALESCE(o.provider_payment_status, '')))
-                IN ('PAID', 'SUCCESS', 'COMPLETED')
+                IN ('PAID', 'SUCCESS', 'COMPLETED', 'DONE')
               AND NOT ${providerPaidSql}
               AND o.status <> 'TICKETED')
           OR (${paidNotTicketed} AND NOT ${ticketingEligible}

@@ -104,7 +104,7 @@ describe("enqueueAwaitingPaymentNotification (#171)", () => {
   });
 
   it("provider-paid: never invites another QR payment, confirms receipt instead", async () => {
-    for (const s of ["PAID", " success ", "COMPLETED"]) {
+    for (const s of ["PAID", " success ", "COMPLETED", "DONE"]) {
       const { client, kinds } = mockClient({ provider_payment_status: s });
       await enqueueAwaitingPaymentNotification(client, "o-1", NOW);
       expect(kinds, s).toEqual(["PROVIDER_PAID_NOT_HELD"]);

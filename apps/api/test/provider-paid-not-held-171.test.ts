@@ -61,7 +61,7 @@ describe("#171 provider-paid-not-held support operations", () => {
   });
 
   it("PAID-like spellings are trimmed/case-insensitive, others are not paid", () => {
-    for (const providerPaymentStatus of [" paid ", "Success", "COMPLETED"]) {
+    for (const providerPaymentStatus of [" paid ", "Success", "COMPLETED", " done "]) {
       const ops = deriveSupportOperations(
         order({ providerPaymentStatus }), NO_FACTS, NOW,
       );
