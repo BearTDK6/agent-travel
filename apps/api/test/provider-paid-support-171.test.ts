@@ -147,4 +147,29 @@ describe("#171 provider-paid support operations", () => {
     expect(ticketed.discrepancyReasons).toEqual([]);
     expect(ticketed.refundTransactionId).toBeNull();
   });
+
+  it("#343 ticketed provider-paid without a PNR still reads paid", () => {
+    // Ticketing is the confirmed end state: a missing/blank PNR must
+    // not drop the agency-held sum back to "none" / đã thu 0đ with
+    // no queue (provider-paid-not-held excludes TICKETED), which hid
+    // the manual agency-refund recording.
+    for (const pnr of [null, "  "]) {
+      const ops = deriveSupportOperations(
+        order({ status: "TICKETED", pnr }), NO_FACTS, NOW);
+      expect(ops.paymentState).toBe("paid");
+      expect(ops.providerPaidAmountVnd).toBe(1_940_362);
+      expect(ops.paidAmountVnd).toBe(1_940_362);
+      expect(ops.refundableVnd).toBe(1_940_362);
+      expect(ops.queues).toEqual([]);
+      expect(ops.discrepancyReasons).toEqual([]);
+      expect(ops.refundTransactionId).toBeNull();
+    }
+    // HELD without a PNR is unchanged: no amount asserted, staff
+    // see PROVIDER_PAID_NOT_HELD instead.
+    const held = deriveSupportOperations(
+      order({ pnr: "  " }), NO_FACTS, NOW);
+    expect(held.paymentState).toBe("provider-paid-not-held");
+    expect(held.providerPaidAmountVnd).toBe(0);
+    expect(held.discrepancyReasons).toEqual(["PROVIDER_PAID_NOT_HELD"]);
+  });
 });

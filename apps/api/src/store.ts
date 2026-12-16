@@ -1074,12 +1074,18 @@ export function deriveSupportOperations(
   // order the provider already collected and ticketed. The
   // paid-not-ticketed queue and the gateway refund candidate stay
   // closed for ticketed orders below.
+  // #343: TICKETED needs no PNR for that fact — ticketing is the
+  // confirmed end state (the customer cancel/refund notice in #341
+  // already gates on TICKETED + PAID-like alone). Requiring a PNR
+  // dropped a ticketed QR-paid order with a missing/blank PNR back
+  // to "none" with no queue, since provider-paid-not-held excludes
+  // TICKETED. HELD still requires a non-blank PNR.
   const providerPaidStatus =
     isProviderPaymentRecordedStatus(order.providerPaymentStatus);
   // #171: whitespace-only PNR is not a confirmed hold.
-  const providerPaid =
-    (order.status === "HELD" || order.status === "TICKETED") &&
-    Boolean(order.pnr?.trim()) && providerPaidStatus;
+  const providerPaid = providerPaidStatus &&
+    (order.status === "TICKETED" ||
+      (order.status === "HELD" && Boolean(order.pnr?.trim())));
   const providerPaidAmountVnd = providerPaid && collected.length === 0
     ? (order.bookedTotalPriceVnd ?? order.totalPriceVnd)
     : 0;
@@ -3696,8 +3702,8 @@ export class PgStore implements Store {
     // lateral aggregates only run their joins for queue searches.
     // #171: provider-collected money (Airdata QR) — SQL mirror of the
     // providerPaid test in deriveSupportOperations.
-    const providerPaidSql = `(o.status IN ('HELD', 'TICKETED')
-      AND btrim(COALESCE(o.pnr, '')) <> ''
+    const providerPaidSql = `((o.status = 'TICKETED'
+        OR (o.status = 'HELD' AND btrim(COALESCE(o.pnr, '')) <> ''))
       AND regexp_replace(upper(trim(COALESCE(o.provider_payment_status, ''))), '[\\s_-]+', '_', 'g')
         IN ('PAID', 'PAID_FULL', 'PAID_IN_FULL', 'FULLY_PAID', 'PAYMENT_IN_FULL', 'SUCCESS', 'SUCCESSFUL', 'PAYMENT_SUCCESS', 'PAYMENT_SUCCESSFUL', 'PAYMENT_PAID', 'PAYMENT_COMPLETED', 'PAYMENT_COMPLETE', 'PAYMENT_DONE', 'COMPLETED', 'COMPLETE', 'DONE', 'SETTLED', 'FULLY_SETTLED', 'PAYMENT_SETTLED'))`;
     let queueJoins = "";
