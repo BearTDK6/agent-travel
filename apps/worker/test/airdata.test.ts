@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 import {
   AirdataDevBookProvider,
   buildBookRequest,
+  normalizePaymentStatus,
   parseBookingResponse,
   parsePaymentInstructions,
   type AirdataBookInput,
@@ -523,6 +524,38 @@ describe("AirdataDevBookProvider (#162)", () => {
       })) as unknown as typeof fetch);
       const booked = await provider.book(INPUT);
       expect(booked.kind).not.toBe("rejected");
+      expect(booked).toMatchObject({
+        paymentInstructions: expect.objectContaining({
+          qrCodeUrl: expect.any(String),
+        }),
+      });
+    }
+  });
+
+  it("full-payment spellings are paid, never a second QR (#171)", async () => {
+    // Booking paymentStatus is a free string: PAID_FULL /
+    // FULLY_PAID / SUCCESSFUL / PAYMENT_SUCCESS(FUL), any
+    // separator, mean the money was taken. Stored canonicalized
+    // to "_" so the SQL PAID-like mirrors match.
+    for (const paid of ["PAID_FULL", "Paid Full", "PAID-FULL",
+      "FULLY_PAID", "fully paid", "SUCCESSFUL", "PAYMENT_SUCCESS",
+      "Payment Successful", "COMPLETE"]) {
+      const provider = new AirdataDevBookProvider(CONFIG, (async () => ({
+        ok: true, status: 200,
+        json: async () => ({ ...QR_ORDER_RESPONSE, paymentStatus: paid }),
+      })) as unknown as typeof fetch);
+      const booked = await provider.book(INPUT);
+      expect(booked).toMatchObject({ paymentInstructions: null });
+      expect(normalizePaymentStatus(paid)).toMatch(
+        /^(PAID_FULL|FULLY_PAID|SUCCESSFUL|PAYMENT_SUCCESS|PAYMENT_SUCCESSFUL|COMPLETE)$/);
+    }
+    // Part payment / unpaid still invite the QR as usual.
+    for (const unpaid of ["PAID_PARTIAL", "UNPAID", "PENDING_PAYMENT"]) {
+      const provider = new AirdataDevBookProvider(CONFIG, (async () => ({
+        ok: true, status: 200,
+        json: async () => ({ ...QR_ORDER_RESPONSE, paymentStatus: unpaid }),
+      })) as unknown as typeof fetch);
+      const booked = await provider.book(INPUT);
       expect(booked).toMatchObject({
         paymentInstructions: expect.objectContaining({
           qrCodeUrl: expect.any(String),

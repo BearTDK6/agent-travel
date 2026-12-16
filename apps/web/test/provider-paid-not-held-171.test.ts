@@ -88,7 +88,13 @@ describe("isProviderPaidNotHeld (#171)", () => {
   });
 
   it("unpaid / unknown provider statuses are not paid", () => {
-    for (const s of [null, undefined, "", "PENDING", "UNPAID", "FAILED"]) {
+    for (const s of ["PAID_FULL", "Paid Full", "FULLY-PAID",
+      "SUCCESSFUL", "PAYMENT_SUCCESS", "Payment Successful",
+      "COMPLETE"]) {
+      expect(isProviderPaidStatus(s)).toBe(true);
+    }
+    for (const s of [null, undefined, "", "PENDING", "UNPAID",
+      "PAID_PARTIAL", "FAILED"]) {
       expect(isProviderPaidStatus(s)).toBe(false);
       expect(isProviderPaidNotHeld(
         { status: "AWAITING_PAYMENT", providerPaymentStatus: s })).toBe(false);

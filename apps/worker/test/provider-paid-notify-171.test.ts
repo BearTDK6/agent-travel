@@ -63,7 +63,9 @@ function mockClient(providerPaymentStatus: string | null) {
 
 describe("isProviderPaidStatus (#171)", () => {
   it("PAID-like only, case/space tolerant", () => {
-    for (const s of ["PAID", " success ", "Completed"]) {
+    for (const s of ["PAID", " success ", "Completed", "PAID_FULL",
+      "Paid Full", "FULLY-PAID", "SUCCESSFUL", "PAYMENT_SUCCESS",
+      "Payment Successful", "COMPLETE"]) {
       expect(isProviderPaidStatus(s)).toBe(true);
     }
     for (const s of [null, undefined, "", "PENDING_PAYMENT", "UNPAID", "PAID_PARTIAL"]) {
@@ -270,7 +272,7 @@ describe("enqueueDueReminders sweep (#171)", () => {
     expect(kinds).toEqual(["HOLD_EXPIRY_REMINDER", "PROVIDER_PAID_HELD"]);
     const reminderSql = sql.find((s) => s.includes("hold_until >")) ?? "";
     expect(reminderSql).toContain("NOT (upper(trim(COALESCE(provider_payment_status, '')))");
-    expect(reminderSql).toContain("'PAID', 'SUCCESS', 'COMPLETED', 'DONE'");
+    expect(reminderSql).toContain("'PAID', 'PAID_FULL'");
     const backfillSql = sql.find((s) => s.includes("':PROVIDER_PAID_HELD'")) ?? "";
     expect(backfillSql).toContain("status = 'HELD'");
     expect(backfillSql).toContain("btrim(pnr) <> ''");

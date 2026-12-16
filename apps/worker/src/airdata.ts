@@ -649,8 +649,13 @@ function firstCode(max: number, ...values: unknown[]): string | null {
 
 /** #171: provider paymentStatus values that mean the money was
  *  already taken (mirror of notify.isProviderPaidStatus; DONE is
- *  the Airdata Order enum's paid state). */
-const PAID_STATUS_RE = /^(PAID|SUCCESS|COMPLETED|DONE)$/;
+ *  the Airdata Order enum's paid state). The booking paymentStatus
+ *  is a free string, so the full-payment spellings count too —
+ *  PAID_FULL/FULLY_PAID/SUCCESSFUL/PAYMENT_SUCCESS(FUL) (any
+ *  separator) read as unpaid invited a second QR scan for money
+ *  already taken. PAID_PARTIAL stays unpaid: part payment is not
+ *  enough. Keep every mirror (notify/hold/api/web + SQL) in step. */
+const PAID_STATUS_RE = /^(PAID|PAID[_ -]FULL|FULLY[_ -]PAID|SUCCESS|SUCCESSFUL|PAYMENT[_ -]SUCCESS(FUL)?|COMPLETED|COMPLETE|DONE)$/;
 const isPaidStatus = (s: string): boolean =>
   PAID_STATUS_RE.test(s.trim().toUpperCase());
 
@@ -1014,9 +1019,12 @@ export function parseBookingResponse(body: unknown): ParsedBooking | null {
 const CANCELLED_RE =
   /cancel(?!l?ab(?:le|ility))|reject|fail|expir(?!ing)|void(?!ab(?:le|ility))|(?<!non[-_ ]?)refund(?!ab(?:le|ility))/i;
 
-/** #171: normalize provider paymentStatus for storage/display. */
+/** #171: normalize provider paymentStatus for storage/display.
+ *  Separator runs canonicalize to "_" ("Payment Success" ->
+ *  PAYMENT_SUCCESS) so the SQL PAID-like mirrors match what the
+ *  TS regexes accepted. */
 export function normalizePaymentStatus(v: string): string | null {
-  const s = v.trim().toUpperCase();
+  const s = v.trim().toUpperCase().replace(/[\s-]+/g, "_");
   return s ? s.slice(0, 64) : null;
 }
 

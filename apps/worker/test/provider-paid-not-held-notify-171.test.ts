@@ -232,7 +232,7 @@ describe("enqueueDueReminders provider-paid-not-held backfill (#171)", () => {
     expect(await enqueueDueReminders(db, NOW)).toBe(1);
     expect(kinds).toEqual(["PROVIDER_PAID_NOT_HELD"]);
     const backfillSql = sql.find((s) => s.includes("':PROVIDER_PAID_NOT_HELD'")) ?? "";
-    expect(backfillSql).toContain("'PAID', 'SUCCESS', 'COMPLETED', 'DONE'");
+    expect(backfillSql).toContain("'PAID', 'PAID_FULL'");
     expect(backfillSql).toContain("status = 'AWAITING_PAYMENT'");
     expect(backfillSql).toContain("pnr IS NULL OR btrim(pnr) = ''");
     expect(backfillSql).toContain("price_mismatch_at IS NULL");

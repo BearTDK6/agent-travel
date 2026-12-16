@@ -662,7 +662,7 @@ export async function enqueueNotification(
 export function isProviderPaidStatus(
   status: string | null | undefined,
 ): boolean {
-  return /^(PAID|SUCCESS|COMPLETED|DONE)$/.test(
+  return /^(PAID|PAID[_ -]FULL|FULLY[_ -]PAID|SUCCESS|SUCCESSFUL|PAYMENT[_ -]SUCCESS(FUL)?|COMPLETED|COMPLETE|DONE)$/.test(
     (status ?? "").trim().toUpperCase(),
   );
 }
@@ -901,7 +901,7 @@ export async function enqueueDueReminders(db: Db, now: Date = new Date()): Promi
     await client.query("BEGIN");
     // SQL mirror of isProviderPaidStatus (keep the two in step).
     const providerPaidSql =
-      "upper(trim(COALESCE(provider_payment_status, ''))) IN ('PAID', 'SUCCESS', 'COMPLETED', 'DONE')";
+      "upper(trim(COALESCE(provider_payment_status, ''))) IN ('PAID', 'PAID_FULL', 'PAID FULL', 'PAID-FULL', 'FULLY_PAID', 'FULLY PAID', 'FULLY-PAID', 'SUCCESS', 'SUCCESSFUL', 'PAYMENT_SUCCESS', 'PAYMENT SUCCESS', 'PAYMENT-SUCCESS', 'PAYMENT_SUCCESSFUL', 'PAYMENT SUCCESSFUL', 'PAYMENT-SUCCESSFUL', 'COMPLETED', 'COMPLETE', 'DONE')";
     const { rows } = await client.query<{ id: string }>(
       `SELECT id FROM orders
        WHERE status = 'HELD' AND schedule_changed_at IS NULL AND price_mismatch_at IS NULL AND hold_until IS NOT NULL
