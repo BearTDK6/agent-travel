@@ -2309,7 +2309,8 @@ function ConfirmationPanel(p: {
       </ol>
       <p><strong>{view.label}.</strong> {view.detail}</p>
       {c.payment && (
-        <p>Số tiền máy chủ ghi nhận: <strong>{formatVnd(c.payment.amountVnd)}</strong>
+        <p>{orderTotalLabel({ confirmation: c }, "Số tiền máy chủ ghi nhận")}:{" "}
+          <strong>{formatVnd(c.payment.amountVnd)}</strong>
           {c.payment.resultAt && (
             <> · ghi nhận lúc <strong>{formatDateTimeVi(c.payment.resultAt)}</strong></>
           )}.</p>
