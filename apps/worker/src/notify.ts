@@ -693,9 +693,13 @@ export function renderNotification(
           ...(refundLookupLine ? [refundLookupLine] : []),
           // #393: fully recorded refund — no paid amount left for
           // support to contact about; the refund line above already
-          // says to book a new trip. Partial keeps the follow-up.
+          // says to book a new trip. #467: partial keeps a follow-up,
+          // but about the remaining refund, not the paid amount.
           ...(anyPaid && !refundFully
-            ? ["Bộ phận hỗ trợ sẽ liên hệ với bạn về khoản đã thanh toán.", ...(manualLine ? [manualLine] : [])]
+            ? [refundLine
+                ? "Bộ phận hỗ trợ sẽ liên hệ với bạn về phần hoàn còn lại của đơn này."
+                : "Bộ phận hỗ trợ sẽ liên hệ với bạn về khoản đã thanh toán.",
+              ...(manualLine ? [manualLine] : [])]
             : []),
           support,
           sign,
@@ -721,9 +725,13 @@ export function renderNotification(
           // for the refund status (mirrors #459/#461).
           ...(refundLookupLine ? [refundLookupLine] : []),
           // #393: fully recorded refund — nothing left to process
-          // on this order; partial keeps the follow-up.
+          // on this order. #467: partial keeps a follow-up naming
+          // the remaining refund instead of a vague processing note.
           ...(anyPaid && !refundFully
-            ? ["Bộ phận hỗ trợ đang xử lý và sẽ liên hệ với bạn.", ...(manualLine ? [manualLine] : [])]
+            ? [refundLine
+                ? "Bộ phận hỗ trợ sẽ liên hệ với bạn về phần hoàn còn lại của đơn này."
+                : "Bộ phận hỗ trợ đang xử lý và sẽ liên hệ với bạn.",
+              ...(manualLine ? [manualLine] : [])]
             : []),
           support,
           sign,
@@ -816,9 +824,13 @@ export function renderNotification(
           // for the refund status (mirrors #459/#461).
           ...(refundLookupLine ? [refundLookupLine] : []),
           // #393: fully recorded refund — no paid amount left for
-          // support to contact about; partial keeps the follow-up.
+          // support to contact about. #467: partial keeps a
+          // follow-up about the remaining refund.
           ...(anyPaid && !refundFully
-            ? ["Bộ phận hỗ trợ sẽ liên hệ với bạn về khoản đã thanh toán.", ...(manualLine ? [manualLine] : [])]
+            ? [refundLine
+                ? "Bộ phận hỗ trợ sẽ liên hệ với bạn về phần hoàn còn lại của đơn này."
+                : "Bộ phận hỗ trợ sẽ liên hệ với bạn về khoản đã thanh toán.",
+              ...(manualLine ? [manualLine] : [])]
             : []),
           support,
           sign,
