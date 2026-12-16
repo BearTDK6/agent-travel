@@ -616,6 +616,10 @@ export function renderNotification(
         body: refundLine ? [
           `Đơn ${payload.maskedOrderCode}${route}${depart} không cần thanh toán để giữ chỗ nữa.`,
           refundLine,
+          // #407: the reminded order does hold a seat/code — a
+          // recorded refund must warn not to fly on it, same as
+          // ORDER_HELD (#401); #399 only dropped the pay-urging.
+          ...(refundHoldWarning ? [refundHoldWarning] : []),
           ...(manualLine ? [manualLine] : []),
           total,
           support,
