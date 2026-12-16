@@ -14,9 +14,12 @@ const slice = css.slice(css.indexOf("#170 slice 37"));
 describe("#170 slice 37 lưới thông tin ca hỗ trợ mobile", () => {
   it("giữ nguyên markup hai lưới order-facts trong chi tiết ca", () => {
     expect(support).toContain('<dl className="order-facts">');
-    expect(support).toContain("<dt>PNR (đã che)</dt>");
+    // #491/#503: labels are reference-only after a recorded refund.
+    expect(support).toContain(
+      '<dt>{supportTotalLabel(detail.operations.payment, "PNR (đã che)")}</dt>');
     expect(support).toContain("<dt>Liên hệ (đã che)</dt>");
-    expect(support).toContain("<h4>Vận hành tiền / vé</h4>");
+    expect(support).toContain(
+      '<h4>{supportTotalLabel(detail.operations.payment, "Vận hành tiền / vé")}</h4>');
     // #171: refundable label is conditional — agency-held QR money
     // (manual agency refund) vs gateway money recordable in-system.
     // #367: the conditional label comes from supportAgencyMoneyView.

@@ -14,7 +14,9 @@ describe("#170 slice 51 support lists mobile", () => {
     expect(support).toContain('<ul className="support-passengers">');
     expect(support).toContain('<ul className="support-legs">');
     expect(support).toContain("{x.nameMasked} — {PASSENGER_LABEL[x.type] ?? x.type}");
-    expect(support).toContain("leg.pnrMasked ? ` · PNR ${leg.pnrMasked}`");
+    // #493: per-leg PNR label is reference-only after a recorded refund.
+    expect(support).toContain(
+      '? ` · ${supportTotalLabel(detail.operations.payment, "PNR")} ${leg.pnrMasked}`');
   });
 
   it("chỉ mobile <=767px, lưới một cột gap 10 không bullet", () => {

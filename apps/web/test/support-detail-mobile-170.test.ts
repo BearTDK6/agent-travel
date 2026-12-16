@@ -14,7 +14,9 @@ const slice = css.slice(css.indexOf("#170 slice 36"));
 describe("#170 slice 36 chi tiết ca hỗ trợ mobile", () => {
   it("giữ nguyên markup timeline/ghi chú và ô thêm ghi chú", () => {
     expect(support).toContain('<ol className="support-timeline">');
-    expect(support).toContain("<h4>Dòng thời gian</h4>");
+    // #503: heading is reference-only after a recorded refund.
+    expect(support).toContain(
+      '<h4>{supportTotalLabel(detail.operations.payment, "Dòng thời gian")}</h4>');
     expect(support).toContain("<h4>Ghi chú</h4>");
     expect(support).toContain('<ul className="support-notes">');
     expect(support).toContain('<label htmlFor="support-note">Thêm ghi chú</label>');
