@@ -651,6 +651,10 @@ export function renderNotification(
           anyPaid
             ? receiptLine
             : "Bạn chưa bị thu tiền cho đơn này. Vui lòng chọn chuyến khác.",
+          // #449: a paid-then-rejected order may already carry an
+          // airline-side code — a recorded refund must warn not to
+          // fly on it, same as ORDER_HELD (#401) / QR (#447).
+          ...(refundHoldWarning ? [refundHoldWarning] : []),
           // #393: fully recorded refund — no paid amount left for
           // support to contact about; the refund line above already
           // says to book a new trip. Partial keeps the follow-up.
@@ -733,6 +737,10 @@ export function renderNotification(
           anyPaid
             ? receiptLine
             : "Nếu vẫn cần đi, vui lòng đặt lại chuyến mới.",
+          // #449: the expired order once carried a hold code/PNR
+          // from an earlier email — a recorded refund must warn
+          // not to fly on it, same as HOLD_EXPIRY_REMINDER (#407).
+          ...(refundHoldWarning ? [refundHoldWarning] : []),
           // #393: fully recorded refund — no paid amount left for
           // support to contact about; partial keeps the follow-up.
           ...(anyPaid && !refundFully
