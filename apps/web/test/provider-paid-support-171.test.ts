@@ -1,9 +1,11 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
-  SUPPORT_PROVIDER_PAID_NOTICE, supportProviderPaidAmountVnd,
-  supportProviderPaidNotHeld,
+  SUPPORT_PROVIDER_PAID_NOTICE, supportPayByLabel,
+  supportProviderPaidAmountVnd, supportProviderPaidNotHeld,
+  supportTimeline,
 } from "../src/logic.js";
+import type { SupportOrderDetail } from "../src/types.js";
 
 /** #171: support must tell agency-held QR money (manual agency
  *  cancel/refund, no API) apart from gateway money that can be
@@ -44,6 +46,31 @@ describe("#171 provider-paid support notice", () => {
     // manual-agency notice is not gated on a positive amount.
     expect(screen).toContain("Chưa xác nhận số tiền agency giữ");
     expect(screen).toContain("supportProviderPaidNotHeld(");
+  });
+
+  it("payBy deadline is never a payment deadline once provider-paid", () => {
+    // The stored deadline is the provider timeHold: staff must get
+    // the hold confirmed by then, not chase the customer to pay.
+    expect(supportPayByLabel({ state: "provider-paid-not-held" }))
+      .toBe("Hạn xác nhận giữ chỗ");
+    for (const state of ["none", "open", "expired", "paid", undefined]) {
+      expect(supportPayByLabel(state ? { state } : undefined))
+        .toBe("Hạn thanh toán");
+    }
+    const detail = {
+      createdAt: "2026-12-16T01:00:00.000Z",
+      supportEscalatedAt: null, lastRetrievedAt: null,
+      holdUntil: null, payBy: "2026-12-16T18:00:00.000Z",
+      operations: { payment: { state: "provider-paid-not-held",
+        resultAt: null } },
+      notes: [],
+    } as unknown as SupportOrderDetail;
+    expect(supportTimeline(detail).map((e) => e.label))
+      .toEqual(["Tạo đơn", "Hạn xác nhận giữ chỗ"]);
+    const screen = readFileSync(
+      new URL("../src/SupportScreen.tsx", import.meta.url), "utf8");
+    // List + detail both label the deadline through the helper.
+    expect(screen.match(/supportPayByLabel\(/g)).toHaveLength(2);
   });
 
   it("console labels agency-held money instead of recordable refund", () => {

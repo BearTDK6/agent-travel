@@ -10,7 +10,8 @@ import {
   parseSupportRefundAmount, sortSupportCasesByDeadline, supportDeadline,
   supportDeadlineState, supportDiscrepancyReasonLabel, supportErrorMessage,
   supportAgencyRefundSummary, supportLastCheckedAt, supportPaymentStateLabel,
-  supportProviderPaidAmountVnd, supportProviderPaidNotHeld,
+  supportPayByLabel, supportProviderPaidAmountVnd,
+  supportProviderPaidNotHeld,
   supportRefundFingerprint,
   supportStatusLabel, supportTicketingFingerprint, supportTicketingStateLabel,
   supportTimeline, validateAgencyRefund, validateSupportFilters,
@@ -391,7 +392,9 @@ export default function SupportScreen(p: { onExit: () => void }) {
                       {c.pnrMasked ? ` · PNR ${c.pnrMasked}` : ""}</small>
                     <small>
                       {deadline
-                        ? `${deadline.kind === "payBy" ? "Hạn thanh toán" : "Hạn giữ chỗ"}: ${formatDateTimeVi(deadline.at)}`
+                        ? `${deadline.kind === "payBy"
+                            ? supportPayByLabel(c.operations.payment)
+                            : "Hạn giữ chỗ"}: ${formatDateTimeVi(deadline.at)}`
                         : "Không có hạn chót"}
                       {" · "}{c.assignee ? `Phụ trách: ${c.assignee}` : "Chưa ai nhận"}
                     </small>
@@ -462,7 +465,8 @@ export default function SupportScreen(p: { onExit: () => void }) {
                 )}
                 <div><dt>Hạn giữ chỗ</dt><dd>{detail.holdUntil
                   ? formatDateTimeVi(detail.holdUntil) : "—"}</dd></div>
-                <div><dt>Hạn thanh toán</dt><dd>{detail.payBy
+                <div><dt>{supportPayByLabel(detail.operations.payment)}</dt>
+                  <dd>{detail.payBy
                   ? formatDateTimeVi(detail.payBy) : "—"}</dd></div>
                 <div><dt>Lần kiểm tra cuối</dt><dd>{supportLastCheckedAt(detail)
                   ? formatDateTimeVi(supportLastCheckedAt(detail) as string)

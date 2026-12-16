@@ -90,7 +90,8 @@ Mọi dòng danh sách và chi tiết đều kèm `operations` do máy chủ suy
   `provider-paid-not-held` — hãng/agency đã ghi nhận thu tiền QR
   nhưng chưa xác nhận giữ chỗ, không khẳng định số tiền nên
   `paidAmountVnd`/`providerPaidAmountVnd` bằng 0, tuyệt đối không đọc
-  là chưa thu tiền), `paidAmountVnd` (tổng
+  là chưa thu tiền; deadline `payBy` của ca này hiện là “Hạn xác
+  nhận giữ chỗ”, không phải “Hạn thanh toán”), `paidAmountVnd` (tổng
   đã thu), `refundedTotalVnd` (tổng đã ghi hoàn), `refundableVnd`
   (còn có thể ghi hoàn), `resultAt` (lúc ghi nhận thu tiền);
 - `ticketing`: `state` (`not-started`/`issuing`/`unknown`/`failed`/

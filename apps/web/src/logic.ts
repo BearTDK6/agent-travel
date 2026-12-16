@@ -1343,7 +1343,8 @@ export function supportTimeline(detail: SupportOrderDetail): SupportTimelineEven
   push(supportLastCheckedAt(detail), "Kiểm tra cuối với hãng");
   push(detail.holdUntil, "Hạn giữ chỗ");
   if (detail.payBy && detail.payBy !== detail.holdUntil)
-    push(detail.payBy, "Hạn thanh toán");
+    push(detail.payBy,
+      supportPayByLabel(detail.operations?.payment));
   for (const note of detail.notes)
     push(note.createdAt, `Ghi chú của ${note.author}`, note.body);
   return events.sort((a, b) => a.at.localeCompare(b.at));
@@ -1399,6 +1400,18 @@ export function supportProviderPaidNotHeld(
   payment: { state?: string } | undefined,
 ): boolean {
   return payment?.state === "provider-paid-not-held";
+}
+/** #171: label for the payBy deadline in the support console. For
+ *  provider-paid-not-held the customer already paid the provider QR,
+ *  so the stored deadline (provider timeHold) is the limit to get
+ *  the hold confirmed / re-checked, never a payment deadline staff
+ *  should chase the customer for. The instant itself, the urgency
+ *  badge and the queue sort are unchanged. */
+export function supportPayByLabel(
+  payment: { state?: string } | undefined,
+): string {
+  return supportProviderPaidNotHeld(payment)
+    ? "Hạn xác nhận giữ chỗ" : "Hạn thanh toán";
 }
 /** #171: recorded manual agency refund summary from the detail view;
  *  tolerant of older payloads without the field. */
