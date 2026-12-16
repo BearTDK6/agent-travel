@@ -574,7 +574,10 @@ export function renderNotification(
           anyPaid
             ? receiptLine
             : "Bạn chưa bị thu tiền cho đơn này. Vui lòng chọn chuyến khác.",
-          ...(anyPaid
+          // #393: fully recorded refund — no paid amount left for
+          // support to contact about; the refund line above already
+          // says to book a new trip. Partial keeps the follow-up.
+          ...(anyPaid && !refundFully
             ? ["Bộ phận hỗ trợ sẽ liên hệ với bạn về khoản đã thanh toán.", ...(manualLine ? [manualLine] : [])]
             : []),
           support,
@@ -589,7 +592,9 @@ export function renderNotification(
           anyPaid
             ? receiptLine
             : "Vui lòng chưa thanh toán và không đặt lại — bộ phận hỗ trợ đang xử lý và sẽ liên hệ với bạn.",
-          ...(anyPaid
+          // #393: fully recorded refund — nothing left to process
+          // on this order; partial keeps the follow-up.
+          ...(anyPaid && !refundFully
             ? ["Bộ phận hỗ trợ đang xử lý và sẽ liên hệ với bạn.", ...(manualLine ? [manualLine] : [])]
             : []),
           support,
@@ -639,7 +644,9 @@ export function renderNotification(
           anyPaid
             ? receiptLine
             : "Nếu vẫn cần đi, vui lòng đặt lại chuyến mới.",
-          ...(anyPaid
+          // #393: fully recorded refund — no paid amount left for
+          // support to contact about; partial keeps the follow-up.
+          ...(anyPaid && !refundFully
             ? ["Bộ phận hỗ trợ sẽ liên hệ với bạn về khoản đã thanh toán.", ...(manualLine ? [manualLine] : [])]
             : []),
           support,
