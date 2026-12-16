@@ -1193,6 +1193,11 @@ describe("AirdataDevBookProvider (#162)", () => {
       bookingCode: "DRAFT-TEST1",
       pricingInfo: { netFare: 1, tax: 1, total: 1500000 },
     })?.fareTotalVnd).toBe(1500000);
+    // QA #303: explicit-zero extra components do not block.
+    expect(parseBookingResponse({
+      bookingCode: "DRAFT-TEST1",
+      pricingInfo: { netFare: 698000, tax: 1242362, fee: 0, discountAmount: "0" },
+    })?.fareTotalVnd).toBe(1940362);
     // Discount/surcharge or garbage tax: net+tax is not the
     // total, so priceHold wins instead of an invented delta.
     for (const pricingInfo of [
@@ -1201,6 +1206,15 @@ describe("AirdataDevBookProvider (#162)", () => {
       { netFare: 698000, tax: "garbage" },
       { netFare: 698000 },
       { currency: "USD", netFare: 50, tax: 30 },
+      // QA #303: extra components under other names, and a
+      // conflicting explicit total, also block net+tax.
+      { netFare: 698000, tax: 1242362, fee: 50000 },
+      { netFare: 698000, tax: 1242362, serviceFee: 50000 },
+      { netFare: 698000, tax: 1242362, discountAmount: 50000 },
+      { netFare: 698000, tax: 1242362, surchargeAmount: 10000 },
+      { netFare: 698000, tax: 1242362, customFeeService: 50000 },
+      { netFare: 698000, tax: 0, taxAmount: 50000 },
+      { netFare: 698000, tax: 1242362, totalFare: 1890362 },
     ]) {
       expect(parseBookingResponse({
         bookingCode: "DRAFT-TEST1", pricingInfo, priceHold: 1200000,

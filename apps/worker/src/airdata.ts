@@ -348,9 +348,17 @@ function pricingTotal(rec: Rec): number {
     return typeof v === "string" && /^0+(?:[.,]0+)?$/.test(v.trim())
       ? 0 : null;
   };
-  for (const key of ["discount", "surcharge"]) {
-    if (rec[key] !== undefined && rec[key] !== null &&
-        nonNegative(rec[key]) !== 0) return 0;
+  // QA #303: an extra money component under any other name
+  // (fee/serviceFee/customFeeService, discountAmount,
+  // surchargeAmount, a tax* variant beside tax, or a conflicting
+  // explicit total* such as totalFare) also means net+tax is not
+  // the total. Only an explicit 0 lets net+tax through.
+  for (const [key, value] of Object.entries(rec)) {
+    const k = key.toLowerCase();
+    if (["currency", "total", "netfare", "tax"].includes(k)) continue;
+    if (!/(discount|surcharge|fee|charge|extra|addon|additional|tax|total)/.test(k)) continue;
+    if (value !== undefined && value !== null &&
+        nonNegative(value) !== 0) return 0;
   }
   const net = amount(rec.netFare);
   const tax = nonNegative(rec.tax);
